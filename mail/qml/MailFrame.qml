@@ -86,9 +86,16 @@ PanelSurface {
             onDoubleClicked: frame.host.toggleMaximised()
         }
 
-        Row {
+        MacButtons {
+            host: frame.host
             anchors.left: parent.left
             anchors.leftMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Row {
+            anchors.left: parent.left
+            anchors.leftMargin: Appearance.macButtons ? 14 + 58 + 16 : 14
             anchors.verticalCenter: parent.verticalCenter
             spacing: 11
             Rectangle {
@@ -140,7 +147,7 @@ PanelSurface {
             }
             Item { width: 8; height: 1 }
             Repeater {
-                model: [
+                model: Appearance.macButtons ? [] : [
                     { glyph: "minus",  danger: false, act: () => frame.host.minimise() },
                     { glyph: "square", danger: false, act: () => frame.host.toggleMaximised() },
                     { glyph: "x",      danger: true,  act: () => frame.host.close() }

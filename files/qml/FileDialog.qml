@@ -52,7 +52,9 @@ Window {
             if (p.indexOf("/") >= 0) {
                 for (const e of (FilesService.mimeSuffixes(p) || [])) out.push("." + e);
             } else if (p !== "") {
-                out.push(p.replace(/^\*\./, "."));
+                // "*.[pP][nN][gG]", as GTK writes a case-insensitive one, reads ".png".
+                out.push(p.replace(/\[([A-Za-z])([A-Za-z])\]/g, (m, a, b) => a.toLowerCase() === b.toLowerCase() ? a.toLowerCase() : m)
+                          .replace(/^\*\./, "."));
             }
         }
         return out.filter((e, i) => out.indexOf(e) === i);

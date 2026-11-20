@@ -60,7 +60,7 @@ set_source_files_properties(qml/Appearance.qml PROPERTIES QT_QML_SINGLETON_TYPE 
 # The physics the shell and the other apps move with (files/qml), so the
 # terminal's menus and fades are the same springs.
 set(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../files)
-foreach(f Spring.qml ColorSpring.qml)
+foreach(f Spring.qml ColorSpring.qml MacButtons.qml)
     set_source_files_properties(${FILES}/qml/${f} PROPERTIES QT_RESOURCE_ALIAS qml/${f})
 endforeach()
 
@@ -77,6 +77,7 @@ qt_add_qml_module(hyprshell-term
         qml/StyledText.qml
         ${FILES}/qml/Spring.qml
         ${FILES}/qml/ColorSpring.qml
+        ${FILES}/qml/MacButtons.qml
     RESOURCES
         qml/IconPaths.js
 )

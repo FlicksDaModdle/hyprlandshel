@@ -42,6 +42,8 @@ QtObject {
     // critically damped), and how much give. 0 speed is no animation.
     readonly property int animSpeed: typeof root.theme.animSpeed === "number" ? root.theme.animSpeed : 100
     readonly property bool animated: animSpeed > 0
+    // Window buttons at the left, as three dots (Settings → Desktop style → macOS).
+    readonly property bool macButtons: root.theme.windowButtons === "left"
     readonly property bool springy: (root.theme.motionStyle || "springy") !== "smooth"
     readonly property int motionBounce: typeof root.theme.motionBounce === "number" ? root.theme.motionBounce : 100
 

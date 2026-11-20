@@ -60,7 +60,21 @@ export const Theme = {
     this.current = next;
     this.text = text;
     this.followScheme(text);
+    this.mac = /hs-mac-buttons:\s*1/.test(text || "");
+    for (const win of this.windows) this.markMac(win);
     for (const f of this.listeners) f(text);
+  },
+
+  // The window buttons at the left, as dots (the shell's macOS style): the
+  // palette carries a marker when Settings puts them there, and the windows
+  // get an attribute for chrome.css to go by.
+  mac: false,
+  markMac(win) {
+    try {
+      const root = win.document.documentElement;
+      if (this.mac) root.setAttribute("hs-mac", "true");
+      else root.removeAttribute("hs-mac");
+    } catch (e) {}
   },
 
   // Web pages follow the shell's light or dark too, not only the toolbar.
@@ -92,6 +106,7 @@ export const Theme = {
     if (this.current) u.loadSheetUsingURIString(this.current, u.AUTHOR_SHEET);
     u.loadSheetUsingURIString(sheet, u.AUTHOR_SHEET);
     this.windows.add(win);
+    this.markMac(win);
     win.addEventListener("unload", () => this.windows.delete(win), { once: true });
   },
 };

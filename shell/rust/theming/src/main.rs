@@ -457,6 +457,10 @@ fn apply_firefox(p: &Palette) {
         p.font,
         if p.dark { "dark" } else { "light" }
     );
+    // Window buttons at the left (macOS style): the browser's chrome moves its buttons over and
+    // draws them as dots; it reads this as a marker, since CSS cannot branch on a variable.
+    let mac = std::fs::read_to_string(theme_path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["windowButtons"].as_str() == Some("left"));
+    let text = if mac { format!("{text}\n/* hs-mac-buttons: 1 */\n") } else { text };
     put(&theme_path().with_file_name("firefox-colors.css"), &text);
 }
 

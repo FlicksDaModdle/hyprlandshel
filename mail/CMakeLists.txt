@@ -58,7 +58,7 @@ endif()
 
 qt_add_executable(hyprshell-mail src/main.cpp)
 
-set(SHARED_QML Appearance.qml MonoIcon.qml PanelSurface.qml StyledText.qml DialogButton.qml
+set(SHARED_QML Appearance.qml MacButtons.qml MonoIcon.qml PanelSurface.qml StyledText.qml DialogButton.qml
                ScrollBar.qml SmoothScroll.qml Spring.qml ColorSpring.qml)
 set(SHARED_PATHS "")
 foreach(f ${SHARED_QML})

@@ -254,6 +254,42 @@
 :root[hyprshell] :is(.titlebar-max, .titlebar-restore) { list-style-image: url("resource://hyprshell/icons/win-maximize.svg") !important; }
 :root[hyprshell] .titlebar-close { list-style-image: url("resource://hyprshell/icons/win-close.svg") !important; }
 
+/* The shell's macOS style: the buttons at the left, as three dots in the
+ * shell's colours rather than a traffic light's (close in the accent, the
+ * other two in quiet greys), their glyphs there while the pointer is over
+ * any of them. The row moves to the front whatever the GTK button layout
+ * says, close first. */
+:root[hyprshell][hs-mac] .titlebar-buttonbox-container { order: -1 !important; }
+:root[hyprshell][hs-mac] .titlebar-buttonbox {
+  gap: 8px;
+  margin-inline: 12px 6px;
+  flex-direction: row;
+}
+:root[hyprshell][hs-mac] .titlebar-close { order: 0; }
+:root[hyprshell][hs-mac] .titlebar-min { order: 1; }
+:root[hyprshell][hs-mac] :is(.titlebar-max, .titlebar-restore) { order: 2; }
+:root[hyprshell][hs-mac] .titlebar-button {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  border: 1px solid var(--hs-edge) !important;
+  background: var(--hs-ink2) !important;
+  color: var(--hs-chrome) !important;
+}
+:root[hyprshell][hs-mac] .titlebar-close { background: var(--hs-accent) !important; color: var(--hs-on-accent) !important; }
+:root[hyprshell][hs-mac] :is(.titlebar-max, .titlebar-restore) { background: var(--hs-ink3) !important; }
+:root[hyprshell][hs-mac] .titlebar-button:hover { background: var(--hs-ink2) !important; }
+:root[hyprshell][hs-mac] .titlebar-close:hover { background: var(--hs-accent) !important; }
+:root[hyprshell][hs-mac] :is(.titlebar-max, .titlebar-restore):hover { background: var(--hs-ink3) !important; }
+:root[hyprshell][hs-mac] .titlebar-button > .toolbarbutton-icon {
+  width: 8px !important;
+  height: 8px !important;
+  opacity: 0;
+}
+:root[hyprshell][hs-mac] .titlebar-buttonbox:hover .titlebar-button > .toolbarbutton-icon { opacity: 1; }
+
 /* ══ toolbar ══════════════════════════════════════════════════════════════ */
 /* 44px between two rules, 8px in from each side. */
 

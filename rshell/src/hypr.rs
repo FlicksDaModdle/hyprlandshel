@@ -65,6 +65,13 @@ pub fn dispatch(lua: &str, legacy: &str) {
     }
 }
 
+/// Where the pointer is, in the layout's coordinates.
+pub fn cursor_pos() -> Option<(f64, f64)> {
+    let t = ask("cursorpos")?;
+    let (x, y) = t.trim().split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
 /// A Lua string literal.
 pub fn lua_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))

@@ -177,10 +177,17 @@ Rectangle {
             onDoubleClicked: root.host.toggleMaximised()
         }
 
+        MacButtons {
+            host: root.host
+            anchors.left: parent.left
+            anchors.leftMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
         Row {
             id: titleLeft
             anchors.left: parent.left
-            anchors.leftMargin: 14
+            anchors.leftMargin: Appearance.macButtons ? 14 + 58 + 16 : 14
             anchors.right: tools.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
@@ -260,7 +267,7 @@ Rectangle {
             ToolButton { icon: "eye"; onClicked: root.host.toggleFullscreen() }
             Item { width: 6; height: 1 }
             Repeater {
-                model: [
+                model: Appearance.macButtons ? [] : [
                     { glyph: "minus",  danger: false, act: () => root.host.minimise() },
                     { glyph: "square", danger: false, act: () => root.host.toggleMaximised() },
                     { glyph: "x",      danger: true,  act: () => root.host.close() }

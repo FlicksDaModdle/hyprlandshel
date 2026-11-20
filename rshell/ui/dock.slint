@@ -126,6 +126,8 @@ component DockTile inherits Rectangle {
     in property <float> mag: 1;
     // On the left edge: the name comes out to the right instead of above.
     in property <bool> left;
+    // On Windows 11's taskbar: a small rounded square, filled (no ring), as Windows draws it.
+    in property <bool> taskbar;
     // Where the pointer is across it, 0 to 1.
     callback pointed(float);
     callback activated(length);
@@ -146,11 +148,13 @@ component DockTile inherits Rectangle {
     // Quick while magnifying, so the icons stay under the pointer; the usual spring otherwise.
     animate width { duration: root.mag > 1.001 ? 70ms : 330ms; easing: root.mag > 1.001 ? ease-out : cubic-bezier(0.25, 1.3, 0.4, 1); }
     height: tile;
-    border-radius: Theme.r-cap;
-    background: data.accent ? Theme.accent : data.active ? Theme.sel : t.has-hover ? Theme.hover : transparent;
+    border-radius: root.taskbar ? 6px : Theme.r-cap;
+    background: data.accent ? Theme.accent
+        : root.taskbar ? (data.active ? (t.has-hover ? Theme.sel.mix(Theme.ink, 0.9) : Theme.sel) : t.has-hover ? Theme.hover : transparent)
+        : data.active ? Theme.sel : t.has-hover ? Theme.hover : transparent;
     animate background { duration: 160ms; }
     // The ring round the focused app's tile: a stroked path, smooth at a fractional scale.
-    if data.active && !data.accent: Outline { width: 100%; height: 100%; radius: Theme.r-cap; thickness: 1px; ink: Theme.seam; }
+    if data.active && !data.accent && !root.taskbar: Outline { width: 100%; height: 100%; radius: Theme.r-cap; thickness: 1px; ink: Theme.seam; }
 
     HorizontalLayout {
         x: (parent.width - self.preferred-width) / 2;
@@ -390,6 +394,7 @@ export component Dock inherits Window {
                     tile := DockTile {
                         visible: d.kind != "divider";
                         data: d;
+                        taskbar: root.taskbar;
                         mag: root.mag-of(i);
                         pointed(f) => { root.pointer-pos = i + f; }
                         tile: root.tile;

@@ -175,6 +175,8 @@ pub struct Shell {
     mods: Modifiers,
     /// Where the pointer last was on that surface, logical.
     pub pointer_at: (f32, f32),
+    /// Screen-corner surfaces by id: (which corner, radius). The pointer is not allowed on them.
+    pub guards: std::collections::HashMap<usize, (i32, i32)>,
     /// Right clicks on a wallpaper: (picture id, x, y) logical, for the shell to answer.
     pub desktop_clicks: Vec<(usize, f64, f64)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -239,6 +241,7 @@ impl Shell {
             pointer_on: None,
             mods: Modifiers::default(),
             pointer_at: (0.0, 0.0),
+            guards: std::collections::HashMap::new(),
             desktop_clicks: Vec::new(),
             keyboard: None,
             cursor_shapes,
@@ -588,6 +591,31 @@ impl Shell {
         self.set_input_rects(id, r.as_slice());
     }
 
+    /// Makes a screen-corner surface a wall: it takes the pointer over the black
+    /// (outside the quarter circle), and the pointer is put back at the curve's
+    /// edge when it gets there. `turn`: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left.
+    pub fn guard_corner(&mut self, id: usize, turn: i32, r: i32) {
+        // The black, a row at a time: what is farther from the circle's centre than r.
+        let mut rects = Vec::new();
+        for y in 0..r {
+            let dy = (r - y) as f32 - 0.5;
+            let clear = ((r * r) as f32 - dy * dy).max(0.0).sqrt();
+            let w = ((r as f32 - clear).ceil() as i32).clamp(0, r);
+            if w > 0 {
+                // Top-left: the black is at the left of each row.
+                let (x, yy) = match turn {
+                    0 => (0, y),
+                    1 => (r - w, y),
+                    2 => (r - w, r - 1 - y),
+                    _ => (0, r - 1 - y),
+                };
+                rects.push((x, yy, w, 1));
+            }
+        }
+        self.set_input_rects(id, &rects);
+        self.guards.insert(id, (turn, r));
+    }
+
     /// The parts of a surface that take the pointer (the dock's pill and, over it, its preview card).
     pub fn set_input_rects(&mut self, id: usize, rects: &[(i32, i32, i32, i32)]) {
         let Some(Some(s)) = self.surfaces.get(id) else { return };
@@ -881,6 +909,27 @@ impl PointerHandler for Shell {
                 continue;
             }
             let Some(i) = self.index_of(&ev.surface) else { continue };
+            if let Some(&(turn, r)) = self.guards.get(&i) {
+                if matches!(ev.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
+                    // Back to the curve's edge, along the line from its centre.
+                    let r = r as f64;
+                    let (cx, cy) = match turn {
+                        0 => (r, r),
+                        1 => (0.0, r),
+                        2 => (0.0, 0.0),
+                        _ => (r, 0.0),
+                    };
+                    let (dx, dy) = (ev.position.0 - cx, ev.position.1 - cy);
+                    let len = dx.hypot(dy).max(0.001);
+                    let k = (r - 1.5) / len;
+                    let (tx, ty) = (cx + dx * k, cy + dy * k);
+                    if let Some((gx, gy)) = crate::hypr::cursor_pos() {
+                        let (nx, ny) = ((gx + (tx - ev.position.0)).round() as i32, (gy + (ty - ev.position.1)).round() as i32);
+                        crate::hypr::dispatch(&format!("hl.dsp.cursor.move({{ x = {nx}, y = {ny} }})"), &format!("movecursor {nx} {ny}"));
+                    }
+                }
+                continue;
+            }
             let at = LogicalPosition::new(ev.position.0 as f32, ev.position.1 as f32);
             self.pointer_at = (at.x, at.y);
             let adapter = self.at(i).adapter.clone();

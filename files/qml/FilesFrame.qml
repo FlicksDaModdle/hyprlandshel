@@ -220,10 +220,17 @@ PanelSurface {
             onDoubleClicked: frame.host.toggleMaximised()
         }
 
+        MacButtons {
+            host: frame.host
+            anchors.left: parent.left
+            anchors.leftMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
         Row {
             id: titleRow
             anchors.left: parent.left
-            anchors.leftMargin: 14
+            anchors.leftMargin: Appearance.macButtons ? 14 + 58 + 16 : 14
             anchors.verticalCenter: parent.verticalCenter
             spacing: 11
 
@@ -363,7 +370,7 @@ PanelSurface {
             // than on any shell state — minimise and maximise are its
             // visibility, close ends the application.
             Repeater {
-                model: frame.host.tiled
+                model: frame.host.tiled && !Appearance.macButtons
                     ? [
                     { glyph: "minus",  danger: false, act: () => frame.host.minimise() },
                     { glyph: "square", danger: false, act: () => frame.host.toggleMaximised() },

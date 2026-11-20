@@ -303,12 +303,31 @@ QtObject {
     }
 
     // A glob as a regular expression. Everything a regex would read as
-    // syntax is escaped first, so "file(1).*" cannot become a group.
+    // syntax is escaped first, so "file(1).*" cannot become a group — except
+    // a character class, "[aA]", which a glob has too: GTK and Firefox write
+    // a case-insensitive filter that way ("*.[pP][nG][gG]"), so reading the
+    // brackets as plain characters matched nothing at all.
     function globRe(glob) {
+        const g = Array.from(String(glob));
         let out = "";
-        for (const ch of String(glob)) {
+        for (let i = 0; i < g.length; i++) {
+            const ch = g[i];
             if (ch === "*") out += ".*";
             else if (ch === "?") out += ".";
+            else if (ch === "[") {
+                // Up to the ] that closes it (a ] straight after the [ or its ! belongs to it).
+                let j = i + 1;
+                if (g[j] === "!" || g[j] === "^") j++;
+                if (g[j] === "]") j++;
+                while (j < g.length && g[j] !== "]") j++;
+                if (j >= g.length) { out += "\\["; continue; }
+                let body = g.slice(i + 1, j);
+                let neg = false;
+                if (body[0] === "!" || body[0] === "^") { neg = true; body = body.slice(1); }
+                const inner = body.map(c => (c === "\\" || c === "]" || c === "[" || c === "^") ? "\\" + c : c).join("");
+                out += "[" + (neg ? "^" : "") + inner + "]";
+                i = j;
+            }
             else out += ch.replace(/[.\\+^$|()\[\]{}]/g, "\\$&");
         }
         return new RegExp("^" + out + "$", "i");

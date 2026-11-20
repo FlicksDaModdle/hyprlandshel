@@ -60,6 +60,7 @@ qt_add_qml_module(hyprshell-files
     QML_FILES
         qml/Main.qml
         qml/Appearance.qml
+        qml/MacButtons.qml
         qml/FilesService.qml
         qml/Files.qml
         qml/FilesFrame.qml

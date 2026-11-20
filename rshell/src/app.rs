@@ -1960,6 +1960,9 @@ impl App {
             }
         }
         let card_held = self.prev_card_hover;
+        // A panel (calendar, notifications, control center…) open on this screen keeps the dock
+        // — the taskbar — in view until it has closed.
+        let panel_on = self.open.as_ref().map(|o| o.0);
         for (i, b) in self.bars.iter_mut().enumerate() {
             if b.hide_at.is_some_and(|t| now >= t) && !card_held {
                 b.hide_at = None;
@@ -1967,7 +1970,7 @@ impl App {
             }
             let g = b.dock_geom;
             let hides = g.hides || b.fullscreen;
-            let revealed = !hides || b.latch || launcher_here == Some(i) || (held && focused == i);
+            let revealed = !hides || b.latch || launcher_here == Some(i) || (held && focused == i) || panel_on == Some(i) || b.panel_surface.is_some();
             b.dock.set_covered(covering && focused == i);
             if !revealed && b.dock.get_preview_open() || (launcher_here == Some(i) && self.prev_show.is_some()) {
                 close_prev = true;
@@ -2118,7 +2121,7 @@ impl App {
 
     /// Screen corners (modules/corners/ScreenCorners.qml): a small black
     /// surface in each corner chosen, on the overlay layer over everything,
-    /// taking no clicks; on the built-in screen or on all of them; away
+    /// the pointer kept out of them; on the built-in screen or on all of them; away
     /// while a window is fullscreen there, if Settings says so.
     fn step_corners(&mut self, shell: &mut wl::Shell, qh: &QueueHandle<wl::Shell>) {
         let l = &self.look;
@@ -2137,6 +2140,7 @@ impl App {
             return;
         }
         for (_, _, _, id) in self.corners.drain(..) {
+            shell.guards.remove(&id);
             shell.remove(id);
         }
         for (monitor, _) in &want.0 {
@@ -2162,7 +2166,8 @@ impl App {
                     exclusive: -1,
                     keyboard: KeyboardInteractivity::None,
                 });
-                shell.set_input_rect(id, None);
+                // A wall: the pointer can't go onto the black.
+                shell.guard_corner(id, turn, r as i32);
                 self.corners.push((monitor.clone(), turn, c, id));
             }
         }
