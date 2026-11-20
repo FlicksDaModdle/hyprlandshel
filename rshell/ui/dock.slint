@@ -5,6 +5,7 @@
 // or when a window is fullscreen, and comes back on the pointer.
 import { Icons, GlyphData } from "icons.slint";
 import { Theme } from "theme.slint";
+import { Outline } from "outline.slint";
 import { Glyph } from "glyph.slint";
 import { BarRight } from "bar.slint";
 import { TrayItem, BarModule } from "types.slint";
@@ -31,6 +32,8 @@ component PreviewCard inherits Rectangle {
     in property <[PreviewWin]> wins;
     in property <GlyphData> glyph;
     in property <float> us: 1;
+    // Settings → Dock → Preview size: 0.6 to 1.6 times the usual.
+    in property <float> scale: 1;
     in property <length> max-w;
     callback pick(int);
     callback close(int);
@@ -40,14 +43,13 @@ component PreviewCard inherits Rectangle {
     property <length> gap: u(6);
     property <length> title-h: u(28);
     property <int> n: max(1, root.wins.length);
-    property <length> thumb-w: round(max(u(112), min(u(200), (root.max-w - root.pad * 2 - root.gap * (root.n - 1)) / root.n)) / 1px) * 1px;
+    property <length> thumb-w: round(max(u(112 * root.scale), min(u(200 * root.scale), (root.max-w - root.pad * 2 - root.gap * (root.n - 1)) / root.n)) / 1px) * 1px;
     property <length> image-h: round(root.thumb-w * 0.6 / 1px) * 1px;
     width: min(root.max-w, root.n * root.thumb-w + (root.n - 1) * root.gap + root.pad * 2);
     height: root.pad * 2 + root.title-h + root.image-h + u(6);
     border-radius: Theme.r-cap;
     background: Theme.panel;
-    border-width: 1px;
-    border-color: Theme.edge;
+    Outline { width: 100%; height: 100%; radius: Theme.r-cap; thickness: 1px; ink: Theme.edge; }
     TouchArea { changed has-hover => { root.hovered(self.has-hover); } }
     for w[i] in root.wins: cell := Rectangle {
         x: root.pad + i * (root.thumb-w + root.gap);
@@ -68,20 +70,19 @@ component PreviewCard inherits Rectangle {
                 if (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle) { root.close(i); }
             }
         }
-        HorizontalLayout {
-            x: u(7);
-            width: parent.width - u(7) - u(20) - u(13);
+        // The app's glyph and the window's title, placed rather than laid out.
+        Glyph { x: u(8); y: round((root.title-h - self.height) / 2 / 1px) * 1px; data: root.glyph; size: u(15); ink: w.current ? Theme.ink : Theme.ink2; }
+        Text {
+            x: u(8) + u(15) + u(6);
+            y: 0;
+            width: max(0px, parent.width - self.x - u(30));
             height: root.title-h;
-            spacing: u(6);
-            Glyph { y: (root.title-h - self.height) / 2; data: root.glyph; size: u(15); ink: w.current ? Theme.ink : Theme.ink2; }
-            Text {
-                vertical-alignment: center;
-                text: w.title;
-                overflow: elide;
-                font-size: Theme.fs(max(10, u(12) / 1px));
-                font-weight: w.current ? 600 : 500;
-                color: w.current ? Theme.ink : Theme.ink2;
-            }
+            vertical-alignment: center;
+            text: w.title;
+            overflow: elide;
+            font-size: Theme.fs(12);
+            font-weight: w.current ? 600 : 500;
+            color: w.current ? Theme.ink : Theme.ink2;
         }
         Rectangle {
             x: u(5);
@@ -120,8 +121,13 @@ component DockTile inherits Rectangle {
     in property <length> tile;
     in property <length> icon;
     in property <length> label-size;
+    // How much larger than usual it is while the pointer is near (1 is as usual): the macOS
+    // dock's magnification.
+    in property <float> mag: 1;
     // On the left edge: the name comes out to the right instead of above.
     in property <bool> left;
+    // Where the pointer is across it, 0 to 1.
+    callback pointed(float);
     callback activated(length);
     callback secondary(length);
     callback middle();
@@ -136,14 +142,15 @@ component DockTile inherits Rectangle {
         font-size: Theme.fs(root.label-size / 1px);
         font-weight: 600;
     }
-    width: data.named ? round((tile + measure.preferred-width + 21px) / 1px) * 1px : tile;
-    animate width { duration: 330ms; easing: cubic-bezier(0.25, 1.3, 0.4, 1); }
+    width: data.named ? round((tile + measure.preferred-width + 21px) / 1px) * 1px : tile * root.mag;
+    // Quick while magnifying, so the icons stay under the pointer; the usual spring otherwise.
+    animate width { duration: root.mag > 1.001 ? 70ms : 330ms; easing: root.mag > 1.001 ? ease-out : cubic-bezier(0.25, 1.3, 0.4, 1); }
     height: tile;
     border-radius: Theme.r-cap;
     background: data.accent ? Theme.accent : data.active ? Theme.sel : t.has-hover ? Theme.hover : transparent;
     animate background { duration: 160ms; }
-    border-width: data.active && !data.accent ? 1px : 0px;
-    border-color: Theme.seam;
+    // The ring round the focused app's tile: a stroked path, smooth at a fractional scale.
+    if data.active && !data.accent: Outline { width: 100%; height: 100%; radius: Theme.r-cap; thickness: 1px; ink: Theme.seam; }
 
     HorizontalLayout {
         x: (parent.width - self.preferred-width) / 2;
@@ -151,10 +158,10 @@ component DockTile inherits Rectangle {
         spacing: 9px;
         Glyph {
             // A little bigger under the pointer, smaller while pressed.
-            property <length> s: t.pressed ? root.icon * 0.86 : (root.hovered && !root.data.named ? root.icon * 1.12 : root.icon);
+            property <length> s: t.pressed ? root.icon * 0.86 * root.mag : (root.hovered && !root.data.named && root.mag <= 1.001 ? root.icon * 1.12 : root.icon * root.mag);
             y: (root.tile - self.height) / 2;
             size: round(self.s / 1px) * 1px;
-            animate size { duration: 200ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
+            animate size { duration: root.mag > 1.001 ? 70ms : 200ms; easing: root.mag > 1.001 ? ease-out : cubic-bezier(0.3, 1.4, 0.5, 1); }
             data: root.data.glyph;
             ink: root.data.accent ? Theme.ink-on-accent : Theme.ink;
             accent: root.data.accent ? Theme.ink-on-accent : Theme.accent;
@@ -219,6 +226,7 @@ component DockTile inherits Rectangle {
     t := TouchArea {
         mouse-cursor: pointer;
         changed has-hover => { root.hover(self.has-hover, root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2); }
+        moved => { root.pointed(self.mouse-x / max(1px, self.width)); }
         clicked => { root.activated(root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2); }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
@@ -237,6 +245,18 @@ export component Dock inherits Window {
     in property <length> pad-v: 5px;
     in property <length> gap: 3px;
     in property <length> label-size: 12px;
+    // The taskbar's status area: how wide it is, so the centred tiles keep clear of it.
+    property <length> tb-status-w: 0px;
+    // Icons grow as the pointer nears them (the macOS dock): how much larger the nearest gets,
+    // as a fraction (0 for none). The pointer's place is in tiles across the row.
+    in property <float> magnify: 0;
+    property <float> pointer-pos: -100;
+    property <bool> pointing: hover.has-hover;
+    pure function mag-of(i: int) -> float {
+        if (root.magnify <= 0 || !root.pointing) { return 1; }
+        let d = abs(i + 0.5 - root.pointer-pos) / 2.4;
+        return d >= 1 ? 1 : 1 + root.magnify * pow(1 - d, 2);
+    }
     // Windows 11's taskbar (Dock.qml's `taskbar`): the pill is the whole width of the screen, square,
     // with a hairline on top, the tiles centred or at the left, and the bar's status area at its right end.
     in property <bool> taskbar;
@@ -294,6 +314,10 @@ export component Dock inherits Window {
     out property <length> pill-width: pill.width;
     out property <length> pill-height: pill.height;
     out property <length> pill-x: pill.x;
+    // Where the tiles sit, for the minimise animation to aim at an app's icon.
+    out property <length> row-x: row.absolute-position.x;
+    out property <length> row-y: row.absolute-position.y;
+    out property <length> win-h: root.height;
     out property <length> pill-y: pill.y;
     callback activate(int, length);
     callback secondary(int, length);
@@ -304,6 +328,7 @@ export component Dock inherits Window {
     // its tile is across, the shell's scale.
     in property <[PreviewWin]> preview;
     in property <bool> preview-open;
+    in property <float> preview-scale: 1;
     in property <GlyphData> preview-glyph;
     in property <length> preview-anchor;
     in property <float> us: 1;
@@ -347,7 +372,8 @@ export component Dock inherits Window {
                 visible: !root.left && self.opacity > 0.01;
                 opacity: root.covered ? 0 : 1;
                 animate opacity { duration: root.covered ? 140ms : 240ms; }
-                x: root.taskbar ? (root.tb-left ? root.pad-h : round((root.width - self.preferred-width) / 2 / 1px) * 1px) : root.pad-h;
+                x: root.taskbar ? (root.tb-left ? root.pad-h : max(root.pad-h, min(round((root.width - self.preferred-width) / 2 / 1px) * 1px, root.width - root.tb-status-w - 28px - self.preferred-width))) : root.pad-h;
+                animate x { duration: 200ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
                 y: root.pad-v;
                 width: self.preferred-width;
                 height: root.tile;
@@ -364,6 +390,8 @@ export component Dock inherits Window {
                     tile := DockTile {
                         visible: d.kind != "divider";
                         data: d;
+                        mag: root.mag-of(i);
+                        pointed(f) => { root.pointer-pos = i + f; }
                         tile: root.tile;
                         icon: root.icon-size;
                         label-size: root.label-size;
@@ -413,6 +441,10 @@ export component Dock inherits Window {
     // (with the show-desktop sliver after it).
     if root.taskbar: Rectangle { x: 0; y: pill.y; width: root.width; height: 1px; background: Theme.edge; }
     if root.taskbar: tb-right := BarRight {
+        stacked-clock: true;
+        icons-only: true;
+        init => { root.tb-status-w = self.preferred-width; }
+        changed preferred-width => { root.tb-status-w = self.preferred-width; }
         x: root.width - self.preferred-width - 12px;
         y: pill.y;
         width: self.preferred-width;
@@ -453,6 +485,7 @@ export component Dock inherits Window {
         wins: root.preview;
         glyph: root.preview-glyph;
         us: root.us;
+        scale: root.preview-scale;
         max-w: root.width - max(1, round(24 * root.us)) * 1px;
         x: round(max(max(1, round(12 * root.us)) * 1px, min(root.width - self.width - max(1, round(12 * root.us)) * 1px, root.preview-anchor - self.width / 2)) / 1px) * 1px;
         y: round((pill.y - self.height - max(1, round(10 * root.us)) * 1px) / 1px) * 1px;

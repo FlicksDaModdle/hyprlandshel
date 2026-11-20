@@ -53,6 +53,16 @@ wait_wifi() {
     done
     return 1
 }
+# The saved Wi-Fi networks that sign in with 802.1X (a university's, an
+# office's): their names, one a line. iwd takes those only from its own
+# provisioning files (/var/lib/iwd/<name>.8021x), never from NetworkManager's
+# profile, so with the iwd backend they cannot be joined at all.
+enterprise_networks() {
+    nmcli -t -f NAME,TYPE connection show 2>/dev/null | awk -F: '$NF == "802-11-wireless" || $NF == "wifi" { sub(/:[^:]*$/, ""); print }' \
+        | while IFS= read -r name; do
+            [ "$(nmcli -g 802-11-wireless-security.key-mgmt connection show "$name" 2>/dev/null)" = wpa-eap ] && printf '%s\n' "$name"
+        done
+}
 wifi_device() {
     nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2 == "wifi" { print $1; exit }'
 }
@@ -63,6 +73,7 @@ case ${1:-} in
         command -v iwctl >/dev/null 2>&1 || [ -x /usr/lib/iwd/iwd ] || [ -x /usr/libexec/iwd ] \
             && printf 'iwd\tyes\n' || printf 'iwd\tno\n'
         printf 'powersave\t%s\n' "$(powersave)"
+        printf 'enterprise\t%s\n' "$(enterprise_networks | paste -sd, - | sed 's/,/, /g')"
         dev=$(wifi_device)
         [ -n "$dev" ] && printf 'device\t%s\n' "$dev"
         exit 0 ;;
@@ -72,6 +83,10 @@ case ${1:-} in
         mkdir -p "$CONF"
         case ${2:-} in
             on)
+                # 802.1X networks can't be joined through iwd from NetworkManager's
+                # profile: refuse rather than take the Wi-Fi away from them.
+                ent=$(enterprise_networks | paste -sd, - | sed 's/,/, /g')
+                [ -z "$ent" ] || die "not switched: $ent sign in with 802.1X, which iwd can't join (it needs its own provisioning files). Wi-Fi stays on wpa_supplicant"
                 if ! command -v iwctl >/dev/null 2>&1 && ! [ -x /usr/lib/iwd/iwd ]; then
                     command -v pacman >/dev/null 2>&1 || die "iwd isn't installed: install it with your package manager, then try again"
                     echo "Installing iwd…"

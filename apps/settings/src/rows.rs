@@ -256,6 +256,7 @@ pub fn parse_hex(s: &str) -> Option<Color> {
 
 /// (name, icon, title, note) — Settings.qml's paneMeta.
 pub const PANES: &[(&str, &str, &str, &str)] = &[
+    ("Desktop style", "palette", "", "Make the whole desktop work like Windows 11 or macOS: windows, dock or taskbar, menu bar, buttons and shortcuts together."),
     ("Display", "monitor", "", "Every connected display, with its own resolution, refresh rate, scale and colour."),
     ("Keyboard", "keyboard", "", "Layout, key repeat and the modifier behaviour libinput exposes."),
     ("Mouse", "mouse", "", "Pointer speed, acceleration profile, buttons and wheel."),
@@ -304,12 +305,14 @@ pub fn categories() -> Vec<Category> {
             items: [&["Display", "Sound", "Notifications", "Power"][..], if rog { &["Laptop"] } else { &[] }].concat(),
         },
         Category { id: "Connections", icon: "wifi", note: "Wi-Fi and Bluetooth.", items: vec!["Network", "Bluetooth"] },
-        Category { id: "Input", icon: "keyboard", note: "Keyboard, shortcuts, mouse and touchpad.", items: vec!["Keyboard", "Keybinds", "Mouse", "Touchpad"] },
+        Category { id: "Input", icon: "keyboard", note: "Keyboard, mouse and touchpad.", items: vec!["Keyboard", "Mouse", "Touchpad"] },
+        // On its own in the sidebar: one pane, so the entry opens it directly.
+        Category { id: "Keybinds", icon: "zap", note: "Every shortcut the shell listens for, and the keys that run them.", items: vec!["Keybinds"] },
         Category {
             id: "Personalization",
             icon: "palette",
             note: "How the shell looks: colours, wallpaper, fonts and icons, and theming other apps.",
-            items: vec!["Appearance", "Wallpaper", "Fonts", "Icons", "App theming"],
+            items: vec!["Desktop style", "Appearance", "Wallpaper", "Fonts", "Icons", "App theming"],
         },
         Category { id: "Taskbar & menus", icon: "dock", note: "The bar, the dock, the launcher, and the shortcuts on the control center.", items: vec!["Bar", "Dock", "Launcher", "Shortcuts"] },
         Category {
@@ -365,6 +368,7 @@ pub fn rows_for(pane: &str, c: &Ctx) -> Vec<Spec> {
             .unwrap_or_default();
     }
     match pane {
+        "Desktop style" => desktop_style(p),
         "Appearance" => appearance(p),
         "Wallpaper" => wallpaper(c),
         "Login screen" => login(c),
@@ -405,6 +409,27 @@ fn frame(c: &mut Ctx) {
     hypr::apply_frame(&c.p);
 }
 
+fn desktop_style(p: &Prefs) -> Vec<Spec> {
+    let now = crate::styles::current(p);
+    let mut r = vec![header("Style", "Each is a set of ordinary settings applied together. You can still change any of them afterwards, and Default puts back what you had")];
+    for (id, name, blurb) in crate::styles::STYLES {
+        let id = *id;
+        let on = id == now;
+        r.push(action(
+            name,
+            blurb,
+            if on { "In use" } else { "Use" },
+            move |c| crate::styles::apply(c, id),
+        ));
+    }
+    r.push(header("What a style sets", "").adv());
+    r.push(info("Windows", "How they open and move, and where their buttons are", "Window behaviour, Window buttons").adv());
+    r.push(info("Dock or taskbar", "Its look and position; the macOS dock also magnifies under the pointer", "Dock").adv());
+    r.push(info("Top bar", "Which modules show, and in what order", "Bar").adv());
+    r.push(info("Shortcuts", "Windows: Win+A, Win+I, Alt+F4. macOS: Command (Super) shortcuts; apps get Ctrl for them", "Keybinds").adv());
+    r
+}
+
 fn appearance(p: &Prefs) -> Vec<Spec> {
     let mut r = vec![
         panel("preview"),
@@ -443,9 +468,19 @@ fn appearance(p: &Prefs) -> Vec<Spec> {
                     }
                     _ => {}
                 }
+                // The window borders take the accent too.
+                frame(c);
             })
         },
-        toggle(p, "Accent from wallpaper", "Follow the most vivid colour in the wallpaper", "accentFromWallpaper"),
+        toggle_with(
+            "Accent from wallpaper",
+            "Follow the most vivid colour in the wallpaper",
+            p.b("accentFromWallpaper"),
+            |c, v| {
+                c.set("accentFromWallpaper", json!(v));
+                frame(c);
+            },
+        ),
         header("Surfaces", ""),
         slider(p, "Translucency", "How much of the desktop shows through the bar, dock and panels", 0.0, 100.0, "%", "translucency"),
         toggle(p, "Frosted menus", "Blur what is behind a dropdown inside a window", "menuBlur"),
@@ -1436,6 +1471,8 @@ fn dock(p: &Prefs) -> Vec<Spec> {
             },
             "dockPreviews",
         ),
+        slider(p, "Preview size", "How big the window pictures are when you hover a running app. 100% is the usual size", 60.0, 160.0, "%", "dockPreviewSize"),
+        toggle(p, "Magnify icons", "Icons grow as the pointer nears them, like the macOS dock. Not on the taskbar", "dockMagnify"),
         seg(
             p,
             "Show windows from",
@@ -1552,7 +1589,22 @@ fn fonts(p: &Prefs) -> Vec<Spec> {
         header("Scale", "One multiplier over every text size in the shell"),
         slider(p, "Interface scale", "The bar, dock, launcher, panels and this window. 100% is the design's size", 75.0, 150.0, "%", "fontScale"),
         header("Typefaces", "Edit theme.json to change these — the shell reloads them live"),
-        info("Interface", "Everything but the readouts below. Inter, or the system sans without it", "Inter"),
+        text(
+            "Interface",
+            "Everything but the readouts below: any installed family, such as SF Pro Display. Empty means Inter. Apps pick it up when they start",
+            &p.s("uiFont"),
+            "Inter",
+            "Use",
+            |c, v| {
+                let name = v.trim().to_string();
+                let found = name.is_empty() || std::process::Command::new("fc-list").arg(&name).output().is_ok_and(|o| !o.stdout.is_empty());
+                if found {
+                    c.set("uiFont", json!(name));
+                } else {
+                    c.ui.toast = Some(format!("No font called “{name}” is installed"));
+                }
+            },
+        ),
         info("Monospaced", "Clock digits, the hex field in the colour picker, and the terminal's own config", "JetBrains Mono"),
         header("Text rendering", "How glyphs are drawn onto pixels, which is most of what makes text look sharp or soft").adv(),
         seg_with(
@@ -1563,14 +1615,34 @@ fn fonts(p: &Prefs) -> Vec<Spec> {
             |c, v| c.set("textNative", json!(v == "sharp")),
         )
         .adv(),
-        seg(
-            p,
-            "Subpixel order",
-            "Your panel's stripe order — Grayscale for most OLEDs. Every app picks it up on restart",
-            &[("Leave alone", ""), ("Grayscale", "none"), ("RGB", "rgb"), ("BGR", "bgr")],
-            "subpixel",
-        )
-        .adv(),
+        {
+            const LAYOUTS: &[(&str, &str)] = &[
+                ("Leave alone", ""),
+                ("Grayscale", "none"),
+                ("RGB", "rgb"),
+                ("BGR", "bgr"),
+                ("WOLED · RGWB", "woled-rgwb"),
+                ("WOLED · WRGB", "woled-wrgb"),
+                ("QD-OLED", "qd-oled"),
+            ];
+            let cur = LAYOUTS.iter().find(|l| l.1 == sub).map(|l| l.0).unwrap_or("Leave alone");
+            menu_with(
+                "Subpixel order",
+            if sub.starts_with("woled") || sub.starts_with("qd-oled") {
+                "A white-subpixel (WOLED) or triangular (QD-OLED) panel has no stripe order that programs can draw for, so its text is grayscale, which is what looks right on it. Every app picks it up on restart"
+            } else {
+                "Your panel's stripe order — Grayscale for most OLEDs. Every app picks it up on restart"
+            },
+                LAYOUTS.iter().map(|l| l.0.to_string()).collect(),
+                cur,
+                |c, v| {
+                    if let Some(l) = LAYOUTS.iter().find(|l| l.0 == v) {
+                        c.set("subpixel", json!(l.1));
+                    }
+                },
+            )
+            .adv()
+        },
         seg_with(
             "Vertical panels",
             "Set the order above for a display whose subpixels stack instead of sitting side by side",
@@ -1690,15 +1762,22 @@ fn network() -> Vec<Spec> {
     let Some(status) = system::run(WIFI_HELPER, &["--status"]) else { return r };
     let field = |k: &str| status.lines().find_map(|l| l.split_once('\t').filter(|(a, _)| *a == k).map(|(_, b)| b.to_string())).unwrap_or_default();
     let (backend, iwd, powersave) = (field("backend"), field("iwd") == "yes", field("powersave"));
+    // Saved networks that sign in with 802.1X (a university's): iwd can't join them.
+    let enterprise = field("enterprise");
     let tune = |args: Vec<&'static str>, done: &'static str| {
         move |c: &mut Ctx, _v: bool| {
             let mut cmd = std::process::Command::new("pkexec");
             cmd.arg(WIFI_HELPER).args(&args);
-            let ok = cmd.status().map(|s| s.code());
-            c.ui.toast = Some(match ok {
+            let out = cmd.output();
+            c.ui.toast = Some(match out.as_ref().map(|o| o.status.code()) {
                 Ok(Some(0)) => done.to_string(),
                 Ok(Some(126)) | Ok(Some(127)) => "Not changed: the password wasn't given".into(),
-                _ => "That didn't work".into(),
+                // What the helper said (it says why), not a bare "didn't work".
+                _ => out
+                    .ok()
+                    .and_then(|o| String::from_utf8_lossy(&o.stderr).lines().last().map(|l| l.trim().trim_start_matches("wifi-tune: ").to_string()))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| "That didn't work".into()),
             });
         }
     };
@@ -1706,8 +1785,12 @@ fn network() -> Vec<Spec> {
     let on_iwd = backend == "iwd";
     r.push(toggle_with(
         "Faster Wi-Fi (iwd)",
-        &if on_iwd {
-            "On: NetworkManager uses iwd, which finds networks and joins them faster. Your saved networks are kept; a university (802.1X) one may ask for its sign-in again".to_string()
+        &if on_iwd && !enterprise.is_empty() {
+            format!("On, but {enterprise} signs in with 802.1X, which iwd can't join, so it won't connect. Turn this off to use it")
+        } else if on_iwd {
+            "On: NetworkManager uses iwd, which finds networks and joins them faster. A university or office (802.1X) network can't be joined through iwd, so don't use this if you need one".to_string()
+        } else if !enterprise.is_empty() {
+            format!("Off, and it stays off: {enterprise} signs in with 802.1X (a university or office network), which iwd can't join. iwd would otherwise connect faster")
         } else {
             format!("NetworkManager uses wpa_supplicant now. iwd scans and joins faster; Wi-Fi reconnects by itself when it switches{}", if iwd { "" } else { ". It's installed first" })
         },
@@ -1812,6 +1895,7 @@ fn power(p: &Prefs) -> Vec<Spec> {
 
 fn hyprland(p: &Prefs) -> Vec<Spec> {
     let windows = p.s("windowMode") == "windows";
+    let mac = p.s("windowMode") == "macos";
     let set_frame = |key: &'static str| move |c: &mut Ctx, v: f64| {
         c.set(key, json!(v.round() as i64));
         frame(c);
@@ -1827,15 +1911,28 @@ fn hyprland(p: &Prefs) -> Vec<Spec> {
             "Window behaviour",
             if windows {
                 "Like Windows 11: windows float and open centred, snap to edges, and Super + arrows snap them to halves and quarters (Up maximises, Down restores). The taskbar comes with it; Dock → Style changes that on its own"
+            } else if mac {
+                "Like macOS: windows float and open centred, and Super is Command: Super + C copies, V pastes, W closes a tab, Q quits the app. Ctrl + a number picks the workspace. Desktop style sets the rest of it"
             } else {
                 "Hyprland's tiling: windows share the screen, and Super + arrows move the focus"
             },
-            &[("Tiling", "tiling"), ("Windows 11", "windows")],
+            &[("Tiling", "tiling"), ("Windows 11", "windows"), ("macOS", "macos")],
             &p.s("windowMode"),
             |c, v| {
                 c.set("windowMode", json!(v));
                 c.set("dockStyle", json!(if v == "windows" { "taskbar" } else { "dock" }));
                 input(c);
+                crate::styles::applied(&c.p);
+            },
+        ),
+        seg_with(
+            "Window buttons",
+            "Minimise, maximise and close: at the right, or at the top left as three dots, like a Mac. This shell's own apps follow it, and so do GTK apps and Firefox; other apps keep their own",
+            &[("Right", "right"), ("Left", "left")],
+            &p.s("windowButtons"),
+            |c, v| {
+                c.set("windowButtons", json!(v));
+                crate::styles::apply_window_buttons(&c.p);
             },
         ),
         seg_with(
@@ -1847,6 +1944,17 @@ fn hyprland(p: &Prefs) -> Vec<Spec> {
                 c.set("hyprLayout", json!(v));
                 frame(c);
             },
+        ),
+        seg(
+            p,
+            "Minimise animation",
+            if p.s("minimizeAnim") == "fade" {
+                "The window fades out where it stands"
+            } else {
+                "The window shrinks down toward the dock, then is put away"
+            },
+            &[("Shrink to dock", "shrink"), ("Fade", "fade")],
+            "minimizeAnim",
         ),
         toggle_with(
             "Focus follows mouse",
@@ -2136,6 +2244,66 @@ fn touchpad(p: &Prefs) -> Vec<Spec> {
     ]
 }
 
+/// The name shown for this computer: the pretty name if one is set, else the host name.
+fn device_name(host: &str) -> String {
+    let pretty = std::process::Command::new("hostnamectl").arg("--pretty").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if pretty.is_empty() {
+        host.to_string()
+    } else {
+        pretty
+    }
+}
+
+/// A host name from what was typed: letters, digits and hyphens, lower case, at most 63 long.
+fn host_name_of(typed: &str) -> String {
+    let mut out = String::new();
+    for ch in typed.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '.') && !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    out.chars().take(63).collect::<String>().trim_matches('-').to_string()
+}
+
+/// Renames the computer: its pretty name as typed, and the host name made from it. systemd asks
+/// for the password through the shell's own prompt.
+fn rename_device(c: &mut Ctx, typed: &str) {
+    let typed = typed.trim();
+    let host = host_name_of(typed);
+    if typed.is_empty() || host.is_empty() {
+        c.ui.toast = Some("Give it a name with a letter or a number in it".into());
+        return;
+    }
+    let run = |args: &[&str]| std::process::Command::new("hostnamectl").args(args).output();
+    let pretty = run(&["set-hostname", "--pretty", typed]);
+    let stat = run(&["set-hostname", "--static", &host]);
+    c.ui.toast = Some(match (pretty, stat) {
+        (Ok(a), Ok(b)) if a.status.success() && b.status.success() => format!("Renamed to {typed}. Programs that are already open keep the old name until they restart"),
+        (Ok(a), _) | (_, Ok(a)) if !a.status.success() => {
+            let why = String::from_utf8_lossy(&a.stderr).trim().lines().last().unwrap_or("").to_string();
+            format!("Couldn't rename it{}", if why.is_empty() { String::new() } else { format!(": {why}") })
+        }
+        _ => "Couldn't rename it".into(),
+    });
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::host_name_of;
+
+    #[test]
+    fn a_name_typed_becomes_a_host_name() {
+        assert_eq!(host_name_of("Varun's Laptop"), "varuns-laptop");
+        assert_eq!(host_name_of("  My  PC  "), "my-pc");
+        assert_eq!(host_name_of("cachyos-x8664"), "cachyos-x8664");
+        assert_eq!(host_name_of("!!!"), "");
+        assert_eq!(host_name_of(&"a".repeat(80)).len(), 63);
+    }
+}
+
 fn about(p: &Prefs) -> Vec<Spec> {
     let i = system::info();
     let ipc = !hypr::json("version").is_null();
@@ -2144,6 +2312,14 @@ fn about(p: &Prefs) -> Vec<Spec> {
     let every = p.i("updatesEvery");
     vec![
         info("Device", &i.distro, if i.host.is_empty() { "—".into() } else { i.host.clone() }),
+        text(
+            "Device name",
+            "What this computer is called: in the shell, on the network and in a terminal's prompt. Asks for your password",
+            &device_name(&i.host),
+            "Device name",
+            "Rename",
+            |c, v| rename_device(c, &v),
+        ),
         info("Processor", &i.cpu_label, if i.cpu_model.is_empty() { "—".into() } else { i.cpu_model.clone() }),
         meter("Memory", &i.mem_label, i.mem_ratio, &format!("{}%", (i.mem_ratio * 100.0).round()), true),
         meter("Storage", &i.disk_label, i.disk_ratio, &format!("{}%", (i.disk_ratio * 100.0).round()), true),
@@ -2151,13 +2327,13 @@ fn about(p: &Prefs) -> Vec<Spec> {
         info("Compositor", "Wayland session", if i.hyprland.is_empty() { "hyprland".into() } else { format!("hyprland {}", i.hyprland) }),
         info(
             "Compositor link",
-            if ipc { "Quickshell's own Hyprland IPC — live events" } else { "No IPC; falling back to polling hyprctl" },
+            if ipc { "Hyprland's event stream — live updates" } else { "No IPC; falling back to polling hyprctl" },
             if ipc { "connected" } else { "degraded" },
         ),
         info("Workspaces seen", &format!("What the bar's pills are drawn from — focused is {focused}"), format!("{spaces} of {} slots", spaces.max(5))),
         info("Uptime", "Since last boot", &i.uptime),
         info("Shell config", &hyprshell_kit::theme::theme_path().display().to_string(), "theme.json"),
-        action("Reload shell", "Re-read the QML tree without logging out", "Reload", |c| c.ui.tell.push("reloadShell".into())),
+        action("Reload shell", "Start the shell again without logging out", "Reload", |c| c.ui.tell.push("reloadShell".into())),
         header("Updates", ""),
         action("Pending updates", "Opens the updates panel", "Show", |c| c.ui.tell.push("toggleUpdates".into())),
         toggle(p, "Check for updates", "In the background, without a password (checkupdates syncs a copy of the databases)", "updatesAuto"),
@@ -2346,7 +2522,8 @@ pub fn fold_sections(pane: &str, rows: Vec<Spec>, state: &mut std::collections::
                 hidden = false;
             }
         } else if hidden {
-            continue;
+            // Kept, closed up, so the section can open and close with a motion.
+            r.row.folded = true;
         }
         out.push(r);
     }
@@ -2990,7 +3167,10 @@ mod fold_tests {
         }
         st.insert(fold_key("P", "S1"), false);
         let v = fold_sections("P", page(3), &mut st, None);
-        assert_eq!(v.len(), 14 + 1);
+        // Folded rows stay (closed up, so the fold can move); only that section's are flagged.
+        assert_eq!(v.len(), 21);
+        assert_eq!(v.iter().filter(|r| r.row.folded).count(), 6);
+        assert!(v.iter().filter(|r| r.row.folded).all(|r| r.row.n.starts_with(|c| c == 'a' || c == 'b' || c == 'x') && r.row.n.ends_with(|c: char| c.is_ascii_digit())));
         assert_eq!(v.iter().find(|r| r.row.n == "S1").unwrap().row.pick, 0);
         assert_eq!(v.iter().find(|r| r.row.n == "S1").unwrap().row.value.as_str(), "6 settings");
     }

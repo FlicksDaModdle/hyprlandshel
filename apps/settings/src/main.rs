@@ -32,6 +32,7 @@ mod system;
 mod barlayout;
 mod flatpak;
 mod shortcuts;
+mod styles;
 mod updates;
 
 use hyprshell_kit as kit;
@@ -707,6 +708,15 @@ fn main() {
     {
         let weak = ui.as_weak();
         let st = st.clone();
+        g.on_hsv_hex(|h, s, v| {
+            let (h, s, v) = ((h as f64).rem_euclid(360.0), (s as f64).clamp(0.0, 1.0), (v as f64).clamp(0.0, 1.0));
+            let (c, hp) = (v * s, h / 60.0);
+            let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+            let (r, g, b) = match hp as i32 { 0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x), 3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x) };
+            let m = v - c;
+            let b8 = |f: f64| ((f + m) * 255.0).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", b8(r), b8(g), b8(b)).into()
+        });
         g.on_open_category(move |id| {
             let Some(ui) = weak.upgrade() else { return };
             let cat = rows::categories().into_iter().find(|c| c.id == id.as_str());
@@ -1255,6 +1265,7 @@ fn wire_sound(ui: &AppWindow, st: &Rc<RefCell<State>>) {
         }
         m.set_default(&n)
     });
+    on!(on_turn_on, [card: SharedString, profile: SharedString], |m, _p| m.turn_on(&card, &profile));
     on!(on_pick, [out: bool, n: SharedString], |m, _p| if out { m.picked_out = n.to_string() } else { m.picked_in = n.to_string() });
     on!(on_toggle_hidden_list, [], |m, _p| m.show_hidden = !m.show_hidden);
     on!(on_set_port, [n: SharedString, port: SharedString], |m, _p| m.set_port(&n, &port));

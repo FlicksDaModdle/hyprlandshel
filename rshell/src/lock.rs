@@ -224,7 +224,7 @@ pub fn face_glyph(px: u32, state: &str, ink: (u8, u8, u8), accent: (u8, u8, u8),
     let s = 100.0;
     let col = match state {
         "found" => accent,
-        "failed" => (255, 107, 97),
+        "failed" => accent,
         _ => ink,
     };
     let c = format!("rgb({},{},{})", col.0, col.1, col.2);

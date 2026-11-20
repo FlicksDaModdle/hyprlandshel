@@ -18,6 +18,7 @@ mod app;
 mod anim;
 mod gpuwall;
 mod blur;
+mod saver;
 mod art;
 mod daemon;
 mod dock;

@@ -4,11 +4,14 @@
 // from src/sound.rs.
 
 import { Theme, Icon, Switch, FillSlider } from "@kit";
-import { Segmented, NetButton, NetField, Caption, Line, Card, Link, FillBar, CenterBar } from "common.slint";
+import { Segmented, NetButton, NetField, Caption, Line, Card, Link, FillBar, CenterBar, Frost, FrostSurface } from "common.slint";
 import { SoundEq, MicEffects } from "eq.slint";
 
 export struct SndDev { name: string, label: string, sub: string, glyph: string, in-use: bool, picked: bool, muted: bool, level: float, pct: int, loud: bool, dim: bool }
-export struct SndOpt { value: string, label: string }
+// A choice (a connector, a mode); `off` for one that can't be picked now (a connector nothing is plugged into).
+export struct SndOpt { value: string, label: string, off: bool }
+// A sound card that is switched off though it could give an output or a microphone.
+export struct SndOff { card: string, label: string, profile: string, what: string }
 export struct SndApp {
     index: int, playing: bool, name: string, media: string, muted: bool, level: float, pct: int, target: int,
     // Its glyph, the device it's on ("Speakers  ▾"), whether there's a
@@ -96,6 +99,9 @@ export global Snd {
     callback volume(string, float);
     callback mute(string, bool);
     callback use(string);
+    // Switch a card on: its name, and the profile to use.
+    callback turn-on(string, string);
+    in property <[SndOff]> off-cards;
     callback pick(bool, string);
     callback toggle-hidden-list();
     callback set-port(string, string);
@@ -174,6 +180,73 @@ component Round inherits Rectangle {
     TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// The output (or microphone) in use, and a click on it lists every one there is: pick one to
+// switch to it, as in any system menu.
+component DevicePicker inherits Rectangle {
+    in property <bool> out;
+    in property <string> text;
+    height: 28px;
+    border-radius: Theme.r-sm;
+    background: ph.has-hover ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 6px;
+        Text { text: root.text; overflow: elide; vertical-alignment: center; font-size: Theme.fs(13); font-weight: 600; color: Theme.ink; horizontal-stretch: 0; min-width: 0px; }
+        VerticalLayout { alignment: center; Icon { name: "chevronDown"; size: 14px; ink: Theme.ink3; } }
+    }
+    ph := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Frost.request(root.absolute-position.x, root.absolute-position.y + root.height + 4px, 340px, (root.out ? Snd.outputs.length : Snd.inputs.length) * 50px + 60px);
+            pop.show();
+        }
+    }
+    pop := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: 340px;
+        FrostSurface {
+            height: lst.preferred-height;
+            lst := VerticalLayout {
+                padding: 4px;
+                spacing: 1px;
+                Text { x: 9px; height: 26px; vertical-alignment: center; text: root.out ? "PLAY SOUND THROUGH" : "LISTEN WITH"; font-size: Theme.fs(10.5); letter-spacing: 0.6px; color: Theme.ink3; }
+                if (root.out ? Snd.outputs.length : Snd.inputs.length) == 0: Text {
+                    height: 40px;
+                    x: 9px;
+                    vertical-alignment: center;
+                    text: root.out ? "Nothing to play through" : "No microphone";
+                    font-size: Theme.fs(12);
+                    color: Theme.ink3;
+                }
+                for n in root.out ? Snd.outputs : Snd.inputs: Rectangle {
+                    height: 48px;
+                    border-radius: Theme.r-sm;
+                    background: oh.has-hover ? Theme.hover : transparent;
+                    opacity: n.dim ? 0.55 : 1;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 11px;
+                        VerticalLayout { alignment: center; Icon { name: n.glyph; size: 22px; ink: n.in-use ? Theme.accent : Theme.ink2; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text { text: n.label; overflow: elide; font-size: Theme.fs(12.5); font-weight: n.in-use ? 600 : 500; color: Theme.ink; }
+                            if n.sub != "": Text { text: n.sub; overflow: elide; font-size: Theme.fs(11); color: Theme.ink3; }
+                        }
+                        if n.in-use: VerticalLayout { alignment: center; Icon { name: "check"; size: 16px; ink: Theme.accent; } }
+                    }
+                    oh := TouchArea { mouse-cursor: pointer; clicked => { Snd.use(n.name); pop.close(); } }
+                }
+            }
+        }
+    }
+}
+
 // One side of "at a glance".
 component Glance inherits VerticalLayout {
     in property <bool> out;
@@ -192,13 +265,9 @@ component Glance inherits VerticalLayout {
             alignment: center;
             spacing: 1px;
             Text { text: root.out ? "OUTPUT" : "MICROPHONE"; font-size: Theme.fs(11); letter-spacing: 0.5px; color: Theme.ink3; }
-            Text {
-                text: root.out ? Snd.out-name : Snd.in-name;
-                overflow: elide;
-                font-size: Theme.fs(13);
-                font-weight: 600;
-                color: Theme.ink;
-                TouchArea { mouse-cursor: pointer; clicked => { Snd.set-tab(root.out ? 0 : 1); } }
+            HorizontalLayout {
+                alignment: start;
+                DevicePicker { out: root.out; text: root.out ? Snd.out-name : Snd.in-name; }
             }
         }
     }
@@ -247,7 +316,9 @@ component DeviceList inherits VerticalLayout {
     in property <[SndDev]> list;
     spacing: 2px;
     if root.list.length == 0: Line {
-        text: root.out
+        text: Snd.off-cards.length > 0
+            ? "Nothing yet: a sound card is switched off. Turn it on at the top of this page."
+            : root.out
             ? "No outputs. If something is plugged in, its card may be switched off — try “Restart sound” under Options."
             : "No inputs. A Bluetooth headset's microphone only appears in its headset mode.";
     }
@@ -466,7 +537,7 @@ component Inspector inherits Card {
                 for p[i] in root.ports: VerticalLayout {
                     alignment: center;
                     padding-right: 6px;
-                    NetButton { label: p.label; primary: i == root.port; clicked => { Snd.set-port(root.name, p.value); } }
+                    NetButton { label: p.label; primary: i == root.port; active: !p.off; clicked => { Snd.set-port(root.name, p.value); } }
                 }
             }
         }
@@ -670,6 +741,28 @@ export component SoundPanel inherits VerticalLayout {
             Text { text: "PipeWire isn't running"; font-size: Theme.fs(15); font-weight: 600; color: Theme.ink; }
             Line { text: "Nothing can play or record until it is. Starting it again usually does it; if it keeps stopping, journalctl --user -u pipewire -u wireplumber says why."; }
             HorizontalLayout { alignment: start; NetButton { label: Snd.restarting ? "Starting…" : "Start sound again"; primary: true; active: !Snd.restarting; clicked => { Snd.restart(); } } }
+        }
+    }
+
+    // ══ a card that is switched off ══════════════════════════════════
+    for o in Snd.off-cards: Card {
+        border-width: 1px;
+        border-color: Theme.accent;
+        height: off-row.preferred-height + 28px;
+        off-row := HorizontalLayout {
+            x: 16px;
+            y: 14px;
+            width: parent.width - 32px;
+            height: self.preferred-height;
+            spacing: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text { text: o.label + " is switched off"; overflow: elide; font-size: Theme.fs(14); font-weight: 600; color: Theme.ink; }
+                Text { text: "Turn it on to use its " + o.what + "."; wrap: word-wrap; font-size: Theme.fs(12); color: Theme.ink3; }
+            }
+            VerticalLayout { alignment: center; NetButton { label: "Turn on"; primary: true; clicked => { Snd.turn-on(o.card, o.profile); } } }
         }
     }
 

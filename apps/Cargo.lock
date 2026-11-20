@@ -2294,6 +2294,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyprshell-messages"
+version = "0.1.0"
+dependencies = [
+ "hyprshell-kit",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "zbus",
+]
+
+[[package]]
 name = "hyprshell-music"
 version = "0.1.0"
 dependencies = [

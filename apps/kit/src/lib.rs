@@ -136,6 +136,7 @@ macro_rules! setup {
             t.set_font_family(p.font_family.clone().into());
             t.set_speed(p.speed);
             t.set_bounce(p.bounce);
+            t.set_mac_buttons(p.mac_buttons);
         });
         ui.global::<Icons>().on_get(|name, ink, acc, size| $crate::icons::image(&name, ink, acc, size));
         let win = ui.global::<Win>();

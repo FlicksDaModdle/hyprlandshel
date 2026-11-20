@@ -134,8 +134,10 @@ do
 end
 -- How windows behave, as Settings → Hyprland → Window behaviour last set
 -- it (the shell writes it to window-mode and reloads): "tiling", the
--- default, or "windows" — Windows 11's way: windows float, open centred
--- and snap with Super and the arrows.
+-- default, "windows" — Windows 11's way: windows float, open centred
+-- and snap with Super and the arrows — or "macos": windows float and open
+-- centred too, Super is Command (Super+C copies, Super+Q quits an app, and
+-- so on) and Ctrl+number picks the workspace.
 local window_mode = "tiling"
 do
     local state = os.getenv("XDG_STATE_HOME")
@@ -144,7 +146,7 @@ do
     if f then
         local m = (f:read("*l") or ""):gsub("%s", "")
         f:close()
-        if m == "windows" then window_mode = m end
+        if m == "windows" or m == "macos" then window_mode = m end
     end
 end
 
@@ -553,8 +555,14 @@ hl.layer_rule({
 -- everything). The shell gets out of the way of fullscreen windows for
 -- this. (Drawing a frame only when something changed needs no option:
 -- Hyprland always does, and no longer knows misc.vfr.)
+-- Off: with it on, a fullscreen app whose buffers differ from the desktop's 10-bit format made
+-- the display re-sync, and the screen went black for a moment when it went fullscreen.
+-- Set 2 to bring it back for games, if that flash is not something your panel does.
 hl.config({
-    render = { direct_scanout = 2 },
+    -- Auto-HDR off too: a fullscreen app that declares HDR content (a Chromium-based one, say)
+    -- otherwise switches the whole display's colour mode, which re-syncs the panel and makes
+    -- Hyprland forget the scale until it is set again.
+    render = { direct_scanout = 0, cm_auto_hdr = 0 },
 })
 
 ---------------
@@ -670,7 +678,9 @@ end
 
 -- Kept until the tap above is confirmed working on your keyboard, so there
 -- is always a way to open the launcher. Delete this line once it is.
-hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(shell("toggleLauncher")))
+if window_mode ~= "macos" then
+    hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(shell("toggleLauncher")))
+end
 
 -- Shell surfaces — routed into Quickshell over its IPC socket.
 hl.bind(mainMod .. " + Tab",         hl.dsp.exec_cmd(shell("toggleOverview")))
@@ -714,10 +724,11 @@ else
 end
 
 -- Workspaces 1-10, and moving windows to them
+local wsMod = window_mode == "macos" and "CTRL" or mainMod
 for i = 1, 10 do
     local key = i % 10
-    hl.bind(mainMod .. " + " .. key,         hl.dsp.focus({ workspace = i }))
-    hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
+    hl.bind(wsMod .. " + " .. key,         hl.dsp.focus({ workspace = i }))
+    hl.bind(wsMod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
 end
 
 hl.bind(mainMod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
@@ -905,7 +916,7 @@ hl.window_rule({
 -- Windows 11 behaviour (window_mode above): every window floats and opens
 -- centred where the app did not ask for a place, and floating windows snap
 -- to the screen's edges and to each other as they are dragged.
-if window_mode == "windows" then
+if window_mode == "windows" or window_mode == "macos" then
     pcall(hl.window_rule, {
         name   = "hyprshell-windows-float",
         match  = { class = ".*" },
@@ -927,7 +938,7 @@ end
 -- window, a dialog or a splash screen is left where the app puts it, and a
 -- place that's no longer on any screen (a monitor unplugged) is forgotten
 -- for that opening.
-if window_mode == "windows" and hl.on and hl.get_windows then
+if (window_mode == "windows" or window_mode == "macos") and hl.on and hl.get_windows then
     local state = os.getenv("XDG_STATE_HOME")
     if not state or state == "" then state = (os.getenv("HOME") or "") .. "/.local/state" end
     local file = state .. "/hyprshell/window-places"
@@ -1105,3 +1116,72 @@ do
         end
     end
 end
+
+-----------------------------
+---- macOS: COMMAND KEYS ----
+-----------------------------
+-- (Read after the shell-managed keybinds, below, and it takes the keys it
+-- needs from whatever bound them before: Command+C is copy, not the control
+-- center. The shell's own shortcuts have other keys in this mode.)
+-- In macOS mode Super is Command. Apps listen for Ctrl, so Command+key is
+-- passed on as Ctrl+key to the window in focus (a terminal gets Ctrl+Shift,
+-- where plain Ctrl+C would stop what is running). The shell's own
+-- shortcuts (quit, hide, minimise, the launcher on Command+Space, and the
+-- rest in Settings → Keybinds) are bound separately and are left out here.
+if window_mode == "macos" then
+    pcall(function()
+        local terminals = {
+            ["hyprshell-term"] = true, kitty = true, foot = true, alacritty = true, xterm = true,
+            ["org.wezfurlong.wezterm"] = true, ["com.mitchellh.ghostty"] = true, konsole = true,
+        }
+        local function isTerminal()
+            local ok, w = pcall(hl.get_active_window)
+            return ok and w and terminals[w.class or ""] or false
+        end
+        -- A key given over to Command: whatever had it lets it go first.
+        local function take(combo, fn)
+            pcall(hl.unbind, combo)
+            hl.bind(combo, fn)
+        end
+        -- What a terminal wants in place of plain Ctrl for these.
+        local shifted = { c = true, v = true, t = true, n = true, w = true, f = true }
+        local function pass(mods, key, tmods)
+            return function()
+                local m = mods
+                if tmods and isTerminal() then m = tmods end
+                hl.dispatch(hl.dsp.send_shortcut({ mods = m, key = key, window = "activewindow" }))
+            end
+        end
+        -- Command+letter. Q (quit), M (minimise), H (hide) and Space are the shell's.
+        for _, k in ipairs({ "a", "c", "v", "x", "z", "s", "f", "n", "t", "o", "p", "w", "r", "b", "i", "u", "k", "l", "g", "y", "d", "e", "j" }) do
+            take("SUPER + " .. k, pass("CTRL", k, shifted[k] and "CTRL SHIFT" or nil))
+        end
+        -- Redo, private window, reopen a tab, and the like: Command+Shift+letter.
+        for _, k in ipairs({ "z", "t", "n", "w", "p", "r", "b", "k", "g", "l" }) do
+            take("SUPER + SHIFT + " .. k, pass("CTRL SHIFT", k))
+        end
+        -- Spotlight: the launcher's search on its own, on Command+Space.
+        take("SUPER + space", hl.dsp.exec_cmd(shell("toggleSpotlight")))
+        -- Back and forward; the tab number.
+        take("SUPER + bracketleft",  pass("ALT", "Left"))
+        take("SUPER + bracketright", pass("ALT", "Right"))
+        for i = 1, 9 do
+            take("SUPER + " .. i, pass("CTRL", tostring(i)))
+        end
+        -- Command+arrows: the start and end of the line and of the document;
+        -- Option+arrows: by word.
+        take("SUPER + left",          pass("", "Home"))
+        take("SUPER + right",         pass("", "End"))
+        take("SUPER + up",            pass("CTRL", "Home"))
+        take("SUPER + down",          pass("CTRL", "End"))
+        take("SUPER + SHIFT + left",  pass("SHIFT", "Home"))
+        take("SUPER + SHIFT + right", pass("SHIFT", "End"))
+        take("SUPER + BackSpace",     pass("CTRL", "BackSpace"))
+        take("ALT + left",            pass("CTRL", "Left"))
+        take("ALT + right",           pass("CTRL", "Right"))
+        take("ALT + SHIFT + left",    pass("CTRL SHIFT", "Left"))
+        take("ALT + SHIFT + right",   pass("CTRL SHIFT", "Right"))
+        take("ALT + BackSpace",       pass("CTRL", "BackSpace"))
+    end)
+end
+

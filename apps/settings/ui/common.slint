@@ -20,6 +20,14 @@ export component FrostSurface inherits Rectangle {
     border-width: 1px;
     border-color: Theme.edge;
     clip: true;
+    // A menu unfolds out of its control: it fades in and settles down into place. (A popup's
+    // contents are made when it opens, so this runs each time.)
+    property <bool> arrived: false;
+    init => { self.arrived = true; }
+    opacity: self.arrived ? 1 : 0;
+    y: self.arrived ? 0px : -8px;
+    animate opacity { duration: 140ms; easing: ease-out; }
+    animate y { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     if Frost.blurred: Image { x: 0; y: 0; width: root.width; height: root.height; source: Frost.image; image-fit: fill; }
     Rectangle { background: Theme.dialog.with-alpha(Frost.alpha); }
     @children

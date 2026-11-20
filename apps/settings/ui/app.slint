@@ -3,7 +3,7 @@
 // its control chosen by its kind), drawn the same. What each pane holds
 // comes from src/rows.rs, Settings.qml's rows ported row for row.
 
-import { Theme, Icons, Win, KitWindow, Icon, Switch, FillSlider, Scroll } from "@kit";
+import { Theme, Icons, Win, KitWindow, Icon, Switch, FillSlider, Scroll, WindowButtons } from "@kit";
 import { Segmented, Frost, FrostSurface } from "common.slint";
 import { WifiPanel, Wifi, WifiNet, KV, SavedNet } from "wifi.slint";
 import { BluetoothPanel, Blue, BtDev } from "bluetooth.slint";
@@ -49,6 +49,8 @@ export struct Row {
     panel: string,
     card: string,
     flash: bool,
+    // In a section that is folded: kept, at no height, so opening and closing it can move.
+    folded: bool,
 }
 
 export struct Category { id: string, icon: string, active: bool }
@@ -69,6 +71,8 @@ export global Prefs {
     in property <bool> all-open;
     in property <string> toast;
     in property <string> subtitle: "hyprshell · live";
+    // A colour as "#rrggbb", from its hue (0-360), saturation and brightness (0-1).
+    pure callback hsv-hex(float, float, float) -> string;
     callback open-category(string);
     callback back();
     callback search(string);
@@ -114,12 +118,26 @@ component AccentButton inherits Rectangle {
     }
 }
 
-// The colour, typed as hex (the shell's picker comes later).
+// A colour picker: a square for saturation and brightness, a bar for the hue, and the hex
+// code, which can also be typed. A drag shows live; it is kept when the pointer lets go.
 component HexBox inherits Rectangle {
     in property <string> value;
+    // The colour it opens on.
+    in property <color> start: #3b6ef5;
+    // Kept: where a drag ended (the popup stays open) or Enter was pressed (it closes).
+    callback changed(string);
     callback picked(string);
-    width: 220px;
-    height: 104px;
+    property <float> h: 0;
+    property <float> s: 0;
+    property <float> v: 1;
+    property <string> live: Prefs.hsv-hex(root.h, root.s, root.v);
+    width: 244px;
+    height: 262px;
+    init => {
+        root.h = root.start.to-hsv().hue;
+        root.s = root.start.to-hsv().saturation;
+        root.v = root.start.to-hsv().value;
+    }
     Rectangle {
         border-radius: Theme.r-sm;
         background: Theme.dialog;
@@ -128,31 +146,82 @@ component HexBox inherits Rectangle {
         VerticalLayout {
             padding: 12px;
             spacing: 10px;
+            // Saturation across, brightness down.
             Rectangle {
-                height: 32px;
-                border-radius: Theme.r-sm;
-                background: Theme.ground;
-                border-width: hexin.has-focus ? 2px : 1px;
-                border-color: hexin.has-focus ? Theme.accent : Theme.rule;
-                hexin := TextInput {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    vertical-alignment: center;
-                    text: root.value;
-                    font-family: "JetBrains Mono";
-                    font-size: Theme.fs(12);
-                    color: Theme.ink;
-                    single-line: true;
-                    accepted => { root.picked(self.text); }
-                    init => { self.focus(); self.select-all(); }
+                height: 140px;
+                border-radius: 6px;
+                clip: true;
+                background: @linear-gradient(90deg, #ffffff 0%, Colors.hsv(root.h, 1, 1) 100%);
+                Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+                Rectangle {
+                    x: root.s * parent.width - 7px;
+                    y: (1 - root.v) * parent.height - 7px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    border-width: 2px;
+                    border-color: #ffffff;
+                    background: Colors.hsv(root.h, root.s, root.v);
+                }
+                sq := TouchArea {
+                    mouse-cursor: crosshair;
+                    moved => { if (self.pressed) { root.s = clamp(self.mouse-x / self.width, 0, 1); root.v = 1 - clamp(self.mouse-y / self.height, 0, 1); } }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.s = clamp(self.mouse-x / self.width, 0, 1);
+                            root.v = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                        }
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.changed(root.live); }
+                    }
                 }
             }
-            Text {
-                text: "A colour such as #3b6ef5; Enter to use it";
-                font-size: Theme.fs(11);
-                color: Theme.ink3;
-                wrap: word-wrap;
+            // The hue.
+            Rectangle {
+                height: 16px;
+                border-radius: 8px;
+                background: @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+                Rectangle {
+                    x: root.h / 360 * (parent.width - 14px);
+                    y: 1px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    border-width: 2px;
+                    border-color: #ffffff;
+                    background: Colors.hsv(root.h, 1, 1);
+                }
+                hu := TouchArea {
+                    mouse-cursor: pointer;
+                    moved => { if (self.pressed) { root.h = clamp(self.mouse-x / self.width, 0, 1) * 360; } }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.h = clamp(self.mouse-x / self.width, 0, 1) * 360; }
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.changed(root.live); }
+                    }
+                }
             }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 32px; height: 32px; border-radius: Theme.r-sm; background: Colors.hsv(root.h, root.s, root.v); border-width: 1px; border-color: Theme.edge; }
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.r-sm;
+                    background: Theme.ground;
+                    border-width: hexin.has-focus ? 2px : 1px;
+                    border-color: hexin.has-focus ? Theme.accent : Theme.rule;
+                    hexin := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        vertical-alignment: center;
+                        text: root.live;
+                        font-family: "JetBrains Mono";
+                        font-size: Theme.fs(12);
+                        color: Theme.ink;
+                        single-line: true;
+                        accepted => { root.picked(self.text); }
+                    }
+                }
+            }
+            Text { text: "Drag, or type a code and press Enter"; font-size: Theme.fs(11); color: Theme.ink3; }
         }
     }
 }
@@ -290,9 +359,15 @@ component SettingsRow inherits Rectangle {
     border-bottom-left-radius: root.carded && root.card-bottom ? Theme.r : 0px;
     border-bottom-right-radius: root.carded && root.card-bottom ? Theme.r : 0px;
 
-    height: root.header ? labels.preferred-height + (item.card != "" ? 36px : 34px)
+    property <length> natural-h: root.header ? labels.preferred-height + (item.card != "" ? 36px : 34px)
         : root.wide ? (item.n != "" || item.s != "" ? labels.preferred-height + 10px : 0px) + control.preferred-height + (root.carded ? 32px : 26px)
         : max(labels.preferred-height, control.preferred-height) + (root.carded ? 28px : 26px);
+    // A folded section's rows close up to nothing, and open back out.
+    height: item.folded ? 0px : root.natural-h;
+    clip: item.folded || self.height < root.natural-h;
+    opacity: item.folded ? 0 : 1;
+    animate height { duration: 240ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    animate opacity { duration: item.folded ? 120ms : 220ms; easing: ease-out; }
 
     // Found by the search: a wash of the accent, let go slowly.
     Rectangle {
@@ -540,6 +615,8 @@ component SettingsRow inherits Rectangle {
                     close-policy: close-on-click-outside;
                     HexBox {
                         value: item.value;
+                        start: item.colours[item.colours.length - 1];
+                        changed(t) => { Prefs.set-text(root.index, t); }
                         picked(t) => { Prefs.set-text(root.index, t); hexpop.close(); }
                     }
                 }
@@ -808,7 +885,9 @@ export component AppWindow inherits KitWindow {
             x: 14px;
             spacing: 11px;
             alignment: start;
-            VerticalLayout {
+            // On a Mac the window's buttons lead, as three dots.
+            if Theme.mac-buttons: VerticalLayout { alignment: center; WindowButtons {} }
+            if !Theme.mac-buttons: VerticalLayout {
                 alignment: center;
                 Rectangle { width: 3px; height: 16px; border-radius: 2px; background: Theme.accent; }
             }
@@ -816,7 +895,7 @@ export component AppWindow inherits KitWindow {
             Text { vertical-alignment: center; text: "Settings"; font-size: Theme.fs(13); font-weight: 600; letter-spacing: 0.13px; color: Theme.ink; }
             Text { vertical-alignment: center; text: Prefs.subtitle; font-size: Theme.fs(12); color: Theme.ink3; }
         }
-        HorizontalLayout {
+        if !Theme.mac-buttons: HorizontalLayout {
             x: parent.width - self.preferred-width - 8px;
             width: self.preferred-width;
             spacing: 2px;
@@ -961,6 +1040,25 @@ export component AppWindow inherits KitWindow {
     }
 
     // ── pane ────────────────────────────────────────────────────────────
+    // A page that opens fades in and settles up into place, instead of changing in one frame.
+    property <string> page-key: Prefs.title + "|" + Prefs.crumb;
+    property <float> page-t: 1;
+    property <bool> page-snap: false;
+    animate page-t { duration: root.page-snap ? 0ms : 280ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    changed page-key => {
+        root.page-snap = true;
+        root.page-t = 0;
+        page-timer.running = true;
+    }
+    page-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.page-snap = false;
+            root.page-t = 1;
+        }
+    }
     pane := Scroll {
         interactive: !MonMap.holding && !EqLook.holding;
         x: 212px;
@@ -971,8 +1069,9 @@ export component AppWindow inherits KitWindow {
             alignment: start;
             padding-left: 24px;
             padding-right: 24px;
-            padding-top: 20px;
+            padding-top: 20px + (1 - root.page-t) * 18px;
             padding-bottom: 40px;
+            opacity: root.page-t;
             // Back to the category's page, from one of its panes.
             if Prefs.crumb != "": HorizontalLayout {
                 height: 24px;

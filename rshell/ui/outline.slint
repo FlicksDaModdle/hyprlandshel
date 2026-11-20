@@ -1,0 +1,37 @@
+// A rounded outline drawn as a stroked path. A rectangle's border is snapped to whole device
+// pixels, which at a fractional scale (1.67x) leaves a one-pixel ring thick in places and thin
+// in others, and its curve in steps. A path is rasterised with its own anti-aliasing, as the
+// glyphs are, so it stays an even, smooth line at any scale.
+import { Theme } from "theme.slint";
+
+export component Outline inherits Path {
+    in property <length> radius: 0px;
+    in property <length> thickness: 1px;
+    in property <color> ink: Theme.edge;
+    // In pixels, so the commands below are too.
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    // The line lies inside the shape: half its width in from the edge.
+    property <float> t: root.thickness / 1px;
+    property <float> x0: root.t / 2;
+    property <float> y0: root.t / 2;
+    property <float> x1: root.w - root.t / 2;
+    property <float> y1: root.h - root.t / 2;
+    property <float> r: max(0, min(root.radius / 1px - root.t / 2, min(root.x1 - root.x0, root.y1 - root.y0) / 2));
+    viewbox-width: max(1, root.w);
+    viewbox-height: max(1, root.h);
+    stroke: root.ink;
+    stroke-width: root.thickness;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M " + (root.x0 + root.r) + " " + root.y0
+        + " L " + (root.x1 - root.r) + " " + root.y0
+        + " A " + root.r + " " + root.r + " 0 0 1 " + root.x1 + " " + (root.y0 + root.r)
+        + " L " + root.x1 + " " + (root.y1 - root.r)
+        + " A " + root.r + " " + root.r + " 0 0 1 " + (root.x1 - root.r) + " " + root.y1
+        + " L " + (root.x0 + root.r) + " " + root.y1
+        + " A " + root.r + " " + root.r + " 0 0 1 " + root.x0 + " " + (root.y1 - root.r)
+        + " L " + root.x0 + " " + (root.y0 + root.r)
+        + " A " + root.r + " " + root.r + " 0 0 1 " + (root.x0 + root.r) + " " + root.y0
+        + " Z";
+}

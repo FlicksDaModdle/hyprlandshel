@@ -126,16 +126,21 @@ pub fn focus(address: &str, minimised: bool, current_ws: i64) {
     if minimised {
         // Back from the minimised workspace to the one in view.
         let ws = if current_ws > 0 { current_ws } else { 1 };
-        hypr::dispatch(
-            &format!("hl.dsp.window.move({{ workspace = {ws}, follow = false, window = {s} }})"),
-            &format!("movetoworkspacesilent {ws},address:{address}"),
-        );
+        if !grow_back(address, ws) {
+            hypr::dispatch(
+                &format!("hl.dsp.window.move({{ workspace = {ws}, follow = false, window = {s} }})"),
+                &format!("movetoworkspacesilent {ws},address:{address}"),
+            );
+        }
     }
     hypr::dispatch(&format!("hl.dsp.focus({{ window = {s} }})"), &format!("focuswindow address:{address}"));
 }
 
 /// Back from the minimised workspace to workspace `ws`, without focusing it.
 pub fn restore(address: &str, ws: i64) {
+    if grow_back(address, ws) {
+        return;
+    }
     let s = sel(address);
     hypr::dispatch(
         &format!("hl.dsp.window.move({{ workspace = {ws}, follow = false, window = {s} }})"),
@@ -143,12 +148,192 @@ pub fn restore(address: &str, ws: i64) {
     );
 }
 
+/// Where each window's dock icon is on the screen (logical pixels, in Hyprland's layout), kept
+/// by the shell for the minimise animation to aim at.
+static TARGETS: std::sync::Mutex<Vec<(String, (f64, f64))>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_targets(t: Vec<(String, (f64, f64))>) {
+    if let Ok(mut g) = TARGETS.lock() {
+        *g = t;
+    }
+}
+
+fn target_of(address: &str) -> Option<(f64, f64)> {
+    TARGETS.lock().ok()?.iter().find(|(a, _)| a == address).map(|(_, p)| *p)
+}
+
+/// Each minimised window's size and place, and whether it floated: what it grows back to.
+static REMEMBERED: std::sync::Mutex<Vec<(String, (f64, f64, f64, f64, bool))>> = std::sync::Mutex::new(Vec::new());
+
+/// The curve of the minimise animation, and the unminimise one along it backwards: the middle
+/// eases in and out, and the size leads the position a little, so the window gathers itself
+/// before it travels, as it does on a Mac. `p` is 0 at the window, 1 at the icon.
+fn glide(from: (f64, f64, f64, f64), icon: (f64, f64, f64, f64), p: f64) -> (f64, f64, f64, f64) {
+    let ease = |t: f64| if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+    let (e, es) = (ease(p.clamp(0.0, 1.0)), ease((p * 1.25).clamp(0.0, 1.0)));
+    let (x, y, w, h) = from;
+    let (cx, cy, tw, th) = icon;
+    let (cw, ch) = (w + (tw - w) * es, h + (th - h) * es);
+    let (ccx, ccy) = (x + w / 2.0 + (cx - x - w / 2.0) * e, y + h / 2.0 + (cy - y - h / 2.0) * e);
+    (ccx - cw / 2.0, ccy - ch / 2.0, cw, ch)
+}
+
+/// Resize and move in one request, so a frame never has one without the other.
+fn place(s: &str, x: f64, y: f64, w: f64, h: f64) {
+    hypr::ask(&format!(
+        "[[BATCH]]dispatch hl.dsp.window.resize({{ x = {}, y = {}, window = {s} }});dispatch hl.dsp.window.move({{ x = {}, y = {}, window = {s} }})",
+        w.round(),
+        h.round(),
+        x.round(),
+        y.round()
+    ));
+}
+
+/// Hyprland's own smoothing for one window, off for the trip: the frames are drawn here.
+fn no_anim(s: &str, on: bool) {
+    hypr::ask(&format!("dispatch hl.dsp.window.set_prop({{ window = {s}, prop = \"no_anim\", value = \"{}\" }})", if on { 1 } else { 0 }));
+}
+
+/// The unminimise animation: the window grows out of its dock icon back to the size and place it
+/// had. False when it doesn't apply, and the caller brings it back at once.
+fn grow_back(address: &str, ws: i64) -> bool {
+    if crate::theme::raw()["minimizeAnim"].as_str() == Some("fade") {
+        return false;
+    }
+    let Some((x, y, w, h, floating)) = REMEMBERED.lock().ok().and_then(|mut g| g.iter().position(|(a, _)| a == address).map(|i| g.remove(i).1)) else { return false };
+    let monitors = hypr::json("j/monitors");
+    let mon = monitors.as_array().and_then(|a| a.iter().find(|m| m["activeWorkspace"]["id"].as_i64() == Some(ws)).or_else(|| a.first()));
+    let Some(m) = mon else { return false };
+    let scale = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+    let (mx, my, mw, mh) = (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0), m["width"].as_f64().unwrap_or(0.0) / scale, m["height"].as_f64().unwrap_or(0.0) / scale);
+    let known = target_of(address);
+    let (cx, cy) = known.unwrap_or((mx + mw / 2.0, my + mh - 30.0));
+    let tw = if known.is_some() { 44.0_f64.min(w) } else { (w * 0.12).clamp(96.0, 220.0).min(w) };
+    let th = (h * tw / w).max(24.0);
+    let s = sel(address);
+    let icon = (cx, cy, tw, th);
+    let (ix, iy, iw, ih) = glide((x, y, w, h), icon, 1.0);
+
+    // Out of the minimised workspace and straight to the icon, in one request: it is never seen
+    // anywhere else.
+    no_anim(&s, true);
+    hypr::ask(&format!(
+        "[[BATCH]]dispatch hl.dsp.window.move({{ workspace = {ws}, follow = false, window = {s} }});dispatch hl.dsp.window.float({{ action = \"enable\", window = {s} }});dispatch hl.dsp.window.resize({{ x = {}, y = {}, window = {s} }});dispatch hl.dsp.window.move({{ x = {}, y = {}, window = {s} }})",
+        iw.round(),
+        ih.round(),
+        ix.round(),
+        iy.round()
+    ));
+    let address = address.to_string();
+    std::thread::spawn(move || {
+        let dur = std::time::Duration::from_millis(270);
+        let start = std::time::Instant::now();
+        loop {
+            let t = (start.elapsed().as_secs_f64() / dur.as_secs_f64()).min(1.0);
+            // Quick off the icon, settling into place.
+            let p = 1.0 - (1.0 - t).powi(2);
+            let (gx, gy, gw, gh) = glide((x, y, w, h), icon, 1.0 - p);
+            place(&s, gx, gy, gw, gh);
+            if t >= 1.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        place(&s, x, y, w, h);
+        // Smoothing back on before it is tiled again: if the layout puts it somewhere else than
+        // it was, it glides there instead of jumping.
+        no_anim(&s, false);
+        if !floating {
+            hypr::dispatch(&format!("hl.dsp.window.float({{ action = \"disable\", window = {s} }})"), &format!("settiled address:{address}"));
+        }
+    });
+    true
+}
+
+/// Puts a window away on the minimised workspace.
 pub fn minimise(address: &str) {
+    if !shrink_away(address) {
+        put_away(address);
+    }
+}
+
+fn put_away(address: &str) {
     let s = sel(address);
     hypr::dispatch(
         &format!("hl.dsp.window.move({{ workspace = \"{MINIMISED}\", follow = false, window = {s} }})"),
         &format!("movetoworkspacesilent {MINIMISED},address:{address}"),
     );
+}
+
+/// The minimise animation: the window shrinks toward the dock at the bottom of its screen
+/// (Hyprland's own spring carries the move) instead of fading where it stands, and is put
+/// away once it is small. A window that was tiled is floated for the trip and tiled again
+/// out of sight; a floating one gets its size and place back, so both return as they were.
+/// False when it doesn't apply (switched off, fullscreen, already away): the caller then
+/// puts it away at once.
+fn shrink_away(address: &str) -> bool {
+    if crate::theme::raw()["minimizeAnim"].as_str() == Some("fade") {
+        return false;
+    }
+    let clients = hypr::json("j/clients");
+    let Some(c) = clients.as_array().and_then(|a| a.iter().find(|c| c["address"].as_str() == Some(address))) else { return false };
+    if c["fullscreen"].as_i64().unwrap_or(0) != 0 || c["workspace"]["name"].as_str() == Some(MINIMISED) {
+        return false;
+    }
+    let (ax, ay, aw, ah) = (c["at"][0].as_f64(), c["at"][1].as_f64(), c["size"][0].as_f64(), c["size"][1].as_f64());
+    let (Some(x), Some(y), Some(w), Some(h)) = (ax, ay, aw, ah) else { return false };
+    if w < 80.0 || h < 60.0 {
+        return false;
+    }
+    let floating = c["floating"] == true;
+    let mon = c["monitor"].as_i64().unwrap_or(-1);
+    let monitors = hypr::json("j/monitors");
+    let Some(m) = monitors.as_array().and_then(|a| a.iter().find(|m| m["id"].as_i64() == Some(mon))) else { return false };
+    let scale = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+    let (mx, my, mw, mh) = (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0), m["width"].as_f64().unwrap_or(0.0) / scale, m["height"].as_f64().unwrap_or(0.0) / scale);
+    if mw < 100.0 || mh < 100.0 {
+        return false;
+    }
+    // Into its icon on the dock, as small as the icon; failing that, down at the bottom centre.
+    let (cx, cy) = target_of(address).unwrap_or((mx + mw / 2.0, my + mh - 30.0));
+    let tw = if target_of(address).is_some() { 44.0_f64.min(w) } else { (w * 0.12).clamp(96.0, 220.0).min(w) };
+    let th = (h * tw / w).max(24.0);
+
+    if let Ok(mut g) = REMEMBERED.lock() {
+        g.retain(|(a, _)| a != address);
+        g.push((address.to_string(), (x, y, w, h, floating)));
+    }
+    let address = address.to_string();
+    let s = sel(&address);
+    let icon = (cx, cy, tw, th);
+    std::thread::spawn(move || {
+        no_anim(&s, true);
+        if !floating {
+            hypr::dispatch(&format!("hl.dsp.window.float({{ action = \"enable\", window = {s} }})"), &format!("setfloating address:{address}"));
+            // It keeps where it stood, rather than jumping to a floating size.
+            place(&s, x, y, w, h);
+        }
+        let dur = std::time::Duration::from_millis(270);
+        let start = std::time::Instant::now();
+        loop {
+            let t = (start.elapsed().as_secs_f64() / dur.as_secs_f64()).min(1.0);
+            let (gx, gy, gw, gh) = glide((x, y, w, h), icon, t);
+            place(&s, gx, gy, gw, gh);
+            if t >= 1.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        put_away(&address);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if floating {
+            place(&s, x, y, w, h);
+        } else {
+            hypr::dispatch(&format!("hl.dsp.window.float({{ action = \"disable\", window = {s} }})"), &format!("settiled address:{address}"));
+        }
+        no_anim(&s, false);
+    });
+    true
 }
 
 pub fn close(address: &str) {

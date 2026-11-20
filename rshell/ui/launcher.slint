@@ -50,6 +50,9 @@ export component Launcher inherits Window {
     in property <bool> is-left;
     // Windows 11's Start menu: at the left with a left-aligned taskbar.
     in property <bool> start-left;
+    // macOS's Spotlight: only the search field, near the top and in the middle, and the results
+    // under it once there is something typed. The same search as the launcher's.
+    in property <bool> spotlight;
     in property <length> pill-gap;
     in property <length> pill-w;
     in property <length> pill-h;
@@ -106,7 +109,9 @@ export component Launcher inherits Window {
     // The height the pinned view wants: kept while the list shows, so the
     // panel doesn't jump as results come and go.
     property <int> rows: max(1, ceil(root.pinned.length / root.columns));
-    property <length> natural: sz(50) + sz(32) + root.rows * root.tile + (root.rows - 1) * sz(2)
+    property <length> natural: root.spotlight
+        ? sz(50) + (root.query != "" ? sz(40) + min(max(1, root.results.length), 8) * (sz(43) + sz(1)) + sz(10) : sz(6))
+        : sz(50) + sz(32) + root.rows * root.tile + (root.rows - 1) * sz(2)
         + (root.page-count > 1 ? 20px : 8px) + 1px
         + (root.recent.length > 0 ? sz(32) + ceil(root.recent.length / 2) * (sz(36) + sz(1)) + sz(6) : 0px)
         + (root.over-dock ? max(sz(40), root.pill-h) : sz(40));
@@ -121,8 +126,8 @@ export component Launcher inherits Window {
     property <length> pill-x: root.is-left ? root.pill-gap : round((root.width - root.pill-w) / 2 / 1px) * 1px;
     property <length> pill-y: root.is-left ? round((root.height - root.pill-h) / 2 / 1px) * 1px : root.height - root.pill-gap - root.pill-h;
     // Where the finished panel sits: above the dock, or beside it on the left.
-    property <length> tx: root.is-left ? root.near-edge : root.start-left ? 12px : max(12px, min(root.width - root.w - 12px, round((root.width - root.w) / 2 / 1px) * 1px));
-    property <length> ty: root.is-left ? max(root.bar-h + 12px, min(root.height - root.h - 12px, round((root.height - root.h) / 2 / 1px) * 1px)) : root.height - root.near-edge - root.h;
+    property <length> tx: root.spotlight ? round((root.width - root.w) / 2 / 1px) * 1px : root.is-left ? root.near-edge : root.start-left ? 12px : max(12px, min(root.width - root.w - 12px, round((root.width - root.w) / 2 / 1px) * 1px));
+    property <length> ty: root.spotlight ? max(root.bar-h + 12px, round(root.height * 0.2 / 1px) * 1px) : root.is-left ? max(root.bar-h + 12px, min(root.height - root.h - 12px, round((root.height - root.h) / 2 / 1px) * 1px)) : root.height - root.near-edge - root.h;
     property <length> squeeze-max: root.over-dock ? max(0px, 2 * (root.dock-pad - 3px)) : sz(28);
     property <bool> over-dock: root.morphing && !root.is-left && root.dock-tile > 0px;
 
@@ -204,7 +209,7 @@ export component Launcher inherits Window {
                             if root.query == "": Text {
                                 x: 0;
                                 y: (parent.height - self.height) / 2;
-                                text: root.picking ? "Choose an application for this dock slot" : "Search apps and commands";
+                                text: root.picking ? "Choose an application for this dock slot" : root.spotlight ? "Spotlight Search" : "Search apps and commands";
                                 font-size: Theme.fs(round(root.title-size * root.zoom));
                                 font-weight: 400;
                                 color: Theme.ink3;
@@ -231,7 +236,7 @@ export component Launcher inherits Window {
                 }
 
                 // ── pinned and recent ──
-                if !root.listing: VerticalLayout {
+                if !root.listing && !root.spotlight: VerticalLayout {
                     y: sz(50);
                     height: self.preferred-height;
                     Rectangle {
@@ -524,7 +529,8 @@ export component Launcher inherits Window {
                 y: parent.height - self.height;
                 // Growing out of the dock it is the dock's own height, so the Start button
                 // sits exactly where the dock's was.
-                height: root.over-dock ? max(sz(40), root.pill-h) : sz(40);
+                height: root.spotlight ? 0px : root.over-dock ? max(sz(40), root.pill-h) : sz(40);
+                visible: !root.spotlight;
                 // Everything here but the Start button comes in with the inside: at the
                 // first frame this is the dock's pill, which has no tint on it.
                 background: Theme.hover.transparentize(1 - clamp(root.fade, 0, 1));

@@ -67,6 +67,7 @@ if [ "${1:-}" = "--restart" ]; then
     stopped=0
     pkill -x qs 2>/dev/null && stopped=1
     pkill -x hyprshell-rs 2>/dev/null && stopped=1
+    pkill -f "hyprshell-theming watch" 2>/dev/null
     [ "$stopped" = 1 ] && sleep 0.4
 fi
 
@@ -104,6 +105,9 @@ if grep -qs '^shell=rust$' "$ENGINE" && [ -x "$RUSTBIN/hyprshell-rs" ]; then
     RLOG=${XDG_RUNTIME_DIR:-/tmp}/hyprshell-rs.log
     [ -x "$RUSTBIN/hyprshell-daemon" ] && export HYPRSHELL_DAEMON="$RUSTBIN/hyprshell-daemon"
     export PATH="$RUSTBIN:$PATH"
+    # The theme carried out to the other programs: kitty, KDE and Qt, the browser, Spotify, fastfetch,
+    # and the accent cursor. One watcher (it keeps a pid file); it follows theme.json.
+    [ -x "$RUSTBIN/hyprshell-theming" ] && { "$RUSTBIN/hyprshell-theming" watch >/dev/null 2>&1 & }
     crashes=""
     while :; do
         # The last run's log is kept (and how it ended), or a crash is gone with the restart.

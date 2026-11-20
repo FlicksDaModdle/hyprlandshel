@@ -682,12 +682,8 @@ export component SoundEq inherits Rectangle {
                 height: self.preferred-height;
                 spacing: 12px;
                 HorizontalLayout {
-                    spacing: 10px;
+                    alignment: start;
                     VerticalLayout { alignment: center; Segmented { options: EqLook.types; current: EqLook.sel-type; picked(i) => { EqLook.set-type(i); } } }
-                    Rectangle { horizontal-stretch: 1; }
-                    Text { vertical-alignment: center; text: EqLook.sel-on ? "On" : "Bypassed"; font-size: Theme.fs(11.5); color: Theme.ink3; }
-                    VerticalLayout { alignment: center; Switch { on: EqLook.sel-on; toggled(v) => { EqLook.set-on(v); } } }
-                    VerticalLayout { alignment: center; NetButton { label: "Remove"; danger: true; clicked => { EqLook.remove(); } } }
                 }
                 HorizontalLayout {
                     alignment: start;
@@ -701,6 +697,15 @@ export component SoundEq inherits Rectangle {
                         Text { text: "SLOPE"; font-size: Theme.fs(10); font-weight: 600; color: Theme.ink3; }
                         Segmented { options: EqLook.slopes; current: EqLook.sel-slope; picked(i) => { EqLook.set-slope(i); } }
                     }
+                }
+                // Whether it counts, and taking it away: on a row of their own, so the longer word
+                // for a bypassed band can never push the button past the edge of the card.
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    Text { width: 60px; horizontal-alignment: right; vertical-alignment: center; text: EqLook.sel-on ? "On" : "Bypassed"; font-size: Theme.fs(11.5); color: Theme.ink3; }
+                    VerticalLayout { alignment: center; Switch { on: EqLook.sel-on; toggled(v) => { EqLook.set-on(v); } } }
+                    VerticalLayout { alignment: center; NetButton { label: "Remove"; danger: true; clicked => { EqLook.remove(); } } }
                 }
             }
         }

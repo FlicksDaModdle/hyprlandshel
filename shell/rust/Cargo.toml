@@ -6,10 +6,13 @@
 #                      pactl and pgrep (see ../quickshell/services/Daemon.qml)
 #   hyprshell-cursors  builds the accent cursor theme, drawn with resvg (in
 #                      place of the Qt one in ../agent, which needs qt6-svg)
+#   hyprshell-theming  pushes the theme out to kitty, KDE and Qt apps,
+#                      fontconfig, the browser and fastfetch (it took over
+#                      from the QML shell's Theming service)
 #   hyprshell-accent-files, hyprshell-render-icon (tools/)
 #                      small build-time jobs that were Python scripts
 [workspace]
-members = ["daemon", "cursors", "tools"]
+members = ["daemon", "cursors", "tools", "theming"]
 resolver = "2"
 
 [profile.release]

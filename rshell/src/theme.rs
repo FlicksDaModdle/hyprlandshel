@@ -58,6 +58,8 @@ pub struct Theme {
     pub r: f32,
     pub r_sm: f32,
     pub font_factor: f32,
+    /// The interface font (Settings → Fonts → Interface): any installed family, Inter by default.
+    pub font: String,
     pub bar_height: f32,
     pub bar_font: f32,
     pub bar_title: f32,
@@ -234,7 +236,7 @@ pub fn load() -> Theme {
         motion: crate::spring::Motion {
             springy: v["motionStyle"].as_str().unwrap_or("springy") != "smooth",
             bounce: num("motionBounce", 100.0).clamp(0.0, 200.0),
-            speed: num("animSpeed", 100.0).clamp(0.0, 250.0),
+            speed: if CALM.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { num("animSpeed", 100.0).clamp(0.0, 250.0) },
         },
         panels_grow: flag("panelsGrow", true),
         seam: Rgba(accent.0, accent.1, accent.2, if dark { 0.24 } else { 0.18 }),
@@ -252,6 +254,7 @@ pub fn load() -> Theme {
         r: (14.0 * rf).round(),
         r_sm: (9.0 * rf).round(),
         font_factor: (num("fontScale", 100.0).clamp(75.0, 150.0) / 100.0) as f32,
+        font: v["uiFont"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or("Inter").to_string(),
         bar_height: num("barHeight", 40.0) as f32,
         bar_font: num("barFontSize", 12.0) as f32,
         bar_title: num("barTitleSize", 12.0) as f32,
@@ -280,6 +283,14 @@ pub fn load() -> Theme {
 
 /// Changes one setting in theme.json, keeping the rest as they are: what
 /// the theme chip, the bell's right click and the tray's chevron write.
+/// The battery saver asks for the shell's own motion to stop (saver.rs): read the next time the
+/// look is loaded.
+static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_calm(on: bool) {
+    CALM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set(key: &str, value: Value) {
     let p = path();
     let mut v: Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);

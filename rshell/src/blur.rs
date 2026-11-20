@@ -57,6 +57,30 @@ impl Blur {
         self.sent.clear();
     }
 
+    /// The rules, sent now and waited for: a surface that maps right after reads them. A rule
+    /// that was not yet in place when a panel opened left it blurring the wallpaper only, with
+    /// the windows behind it sharp, until the next periodic send. Not marked as sent unless
+    /// Hyprland said so, so a refusal is tried again.
+    pub fn sync_now(&mut self, mode: &str) {
+        if hypr::ask("j/monitors").is_none() {
+            return;
+        }
+        let lua = rules(if ["live", "wallpaper"].contains(&mode) { mode } else { "auto" }, windows_under_menus());
+        if lua == self.sent && self.at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+            return;
+        }
+        let ok = std::process::Command::new("hyprctl")
+            .args(["eval", &lua])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().eq_ignore_ascii_case("ok"))
+            .unwrap_or(false);
+        if ok {
+            self.sent = lua;
+            self.at = Some(Instant::now());
+        }
+    }
+
     /// Sends the rules if they differ from the last ones, or have not been
     /// sent for a while (another program may have set its own meanwhile).
     pub fn sync(&mut self, mode: &str) {

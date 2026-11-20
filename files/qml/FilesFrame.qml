@@ -16,6 +16,10 @@ PanelSurface {
     required property var host
     required property var app
 
+    // Tabs, where the window offers them (a file dialog does not).
+    readonly property bool tabsOn: typeof frame.host.newTab === "function"
+    readonly property var tabs: frame.tabsOn ? frame.host.tabs : []
+
     readonly property var svc: FilesService
 
     showSeam: false
@@ -60,6 +64,20 @@ PanelSurface {
 
     Keys.onPressed: event => {
         const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
+        if (ctrl && event.key === Qt.Key_W) {
+            if (frame.tabsOn) frame.host.closeTab(frame.host.tabAt); else frame.host.close();
+            event.accepted = true; return;
+        }
+        if (frame.tabsOn) {
+            if (ctrl && event.key === Qt.Key_T) { frame.host.newTab(frame.app.cwd); event.accepted = true; return; }
+            if (ctrl && event.key === Qt.Key_Tab) { frame.host.stepTab(1); event.accepted = true; return; }
+            if (ctrl && event.key === Qt.Key_Backtab) { frame.host.stepTab(-1); event.accepted = true; return; }
+            if (ctrl && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+                // Ctrl+9 is the last one, as in a browser.
+                frame.host.selectTab(event.key === Qt.Key_9 ? frame.tabs.length - 1 : event.key - Qt.Key_1);
+                event.accepted = true; return;
+            }
+        }
         if (ctrl && event.key === Qt.Key_A) { frame.app.selectAll(); event.accepted = true; return; }
         if (ctrl && event.key === Qt.Key_C) { frame.svc.copyToClipboard(frame.app.selectedPaths()); event.accepted = true; return; }
         if (ctrl && event.key === Qt.Key_X) { frame.svc.cut(frame.app.selectedPaths()); event.accepted = true; return; }
@@ -95,9 +113,9 @@ PanelSurface {
                 frame.app.filtering = false;
             } else if (frame.app.selection.length) {
                 frame.app.selectNone();
-            } else {
-                frame.host.close();
             }
+            // With nothing left to put away, Escape does nothing: the window is closed with its
+            // close button or Ctrl+W, not by a key that is also how everything else is dismissed.
             event.accepted = true;
             break;
         case Qt.Key_Backspace:  frame.app.up(); event.accepted = true; break;
@@ -203,6 +221,7 @@ PanelSurface {
         }
 
         Row {
+            id: titleRow
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
@@ -237,6 +256,7 @@ PanelSurface {
 
             // The folder you are in, beside the title, as the design has it.
             StyledText {
+                visible: !frame.tabsOn
                 anchors.verticalCenter: parent.verticalCenter
                 text: frame.app.inTrash ? "Trash" : frame.svc.basename(frame.app.cwd)
                 font.pixelSize: Appearance.fs(12)
@@ -247,7 +267,93 @@ PanelSurface {
             }
         }
 
+        // The tabs: one per open folder, the shown one lit, a + after them. Middle click closes.
+        Item {
+            id: tabStrip
+            visible: frame.tabsOn
+            anchors.left: titleRow.right
+            anchors.leftMargin: 16
+            anchors.right: winControls.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            height: 30
+            readonly property real tabW: Math.max(72, Math.min(190, (width - 38) / Math.max(1, frame.tabs.length)))
+
+            Row {
+                spacing: 4
+                Repeater {
+                    model: frame.tabs
+                    Rectangle {
+                        id: tab
+                        required property var modelData
+                        required property int index
+                        readonly property bool shown: index === frame.host.tabAt
+                        width: tabStrip.tabW
+                        height: 30
+                        radius: Appearance.rSm
+                        color: shown ? Appearance.sel : (tabMouse.containsMouse ? Appearance.hover : "transparent")
+
+                        StyledText {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.right: tabClose.left
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: tab.modelData.inTrash ? "Trash" : (frame.svc.basename(tab.modelData.cwd) || "/")
+                            font.pixelSize: Appearance.fs(12)
+                            font.weight: tab.shown ? Font.DemiBold : Font.Normal
+                            color: tab.shown ? Appearance.ink : Appearance.ink3
+                            elide: Text.ElideRight
+                        }
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: mouse => mouse.button === Qt.MiddleButton ? frame.host.closeTab(tab.index)
+                                                                                 : frame.host.selectTab(tab.index)
+                        }
+                        Rectangle {
+                            id: tabClose
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 18
+                            height: 18
+                            radius: 9
+                            visible: frame.tabs.length > 1 && (tab.shown || tabMouse.containsMouse)
+                            color: closeMouse.containsMouse ? Appearance.sel : "transparent"
+                            MonoIcon { anchors.centerIn: parent; name: "x"; size: 12; inkColor: Appearance.ink2; monochrome: true }
+                            MouseArea {
+                                id: closeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: frame.host.closeTab(tab.index)
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 30
+                    height: 30
+                    radius: Appearance.rSm
+                    color: plusMouse.containsMouse ? Appearance.hover : "transparent"
+                    MonoIcon { anchors.centerIn: parent; name: "plus"; size: 15; inkColor: Appearance.ink2; monochrome: true }
+                    MouseArea {
+                        id: plusMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: frame.host.newTab(frame.app.cwd)
+                    }
+                }
+            }
+        }
+
         Row {
+            id: winControls
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter

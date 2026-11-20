@@ -4,8 +4,9 @@
 import { Icons, GlyphData } from "icons.slint";
 import { Theme } from "theme.slint";
 import { Glyph } from "glyph.slint";
+import { Outline } from "outline.slint";
 import { IconButton, PanelSurface, Caps, Toggle, FillSlider, MenuRow, Rule } from "widgets.slint";
-import { MediaInfo, MenuEntry, Note, NoteAction, DriveRow, TimerRow, TimerItem, AlarmItem, ClipItem, Tile, PrivacyRow, DayCell, WifiRow, BtRow, PaletteItem } from "types.slint";
+import { MediaInfo, MenuEntry, Note, NoteAction, DriveRow, TimerRow, TimerItem, AlarmItem, ClipItem, Tile, PrivacyRow, DayCell, WifiRow, BtRow, PaletteItem, AudioDev, AudioOff } from "types.slint";
 
 // A button on an applet's panel (a timer's Start, a counter's +).
 export struct AppletButton { id: string, label: string, primary: bool }
@@ -48,7 +49,12 @@ component Drop inherits Rectangle {
     in property <float> glass: 1;
     in property <float> inner: 1;
     in property <float> flow;
-    property <length> h: l.preferred-height;
+    // The content's height, eased: a pane that is taller or shorter than
+    // the one before (Wi-Fi's list, then back to the tiles) grows or
+    // settles rather than jumping.
+    property <length> target-h: l.preferred-height;
+    property <length> h: self.target-h;
+    animate h { duration: 260ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     // Grown from under the button.
     property <length> origin: clamp(anchor - self.x, 0px, panel-width);
     x: left-edge >= 0px ? left-edge : max(12px, min(anchor - panel-width / 2, screen-width - panel-width - 12px));
@@ -76,14 +82,15 @@ component Drop inherits Rectangle {
             l := VerticalLayout { @children }
         }
     }
-    Rectangle {
+    // The sheet's hairline edge, a stroked path (smooth at a fractional scale).
+    Outline {
         x: frame.x;
         y: frame.y;
         width: frame.width;
         height: frame.height;
-        border-radius: frame.border-radius;
-        border-width: 1px;
-        border-color: Theme.edge;
+        radius: frame.border-radius;
+        thickness: 1px;
+        ink: Theme.edge;
     }
     // Between the corners: the software renderer doesn't clip to them.
     if root.seam && !root.tb: HorizontalLayout {
@@ -430,13 +437,23 @@ component CcTile inherits Rectangle {
 
 // The Wi-Fi / Bluetooth list (ControlCenter.qml's expanded view): a header
 // with the way back and the radio's switch, then the list.
-component RadioPane inherits VerticalLayout {
+component RadioPane inherits Rectangle {
     in property <string> heading;
     in property <string> sub;
     in property <bool> on;
     callback back();
     callback toggled(bool);
     callback more();
+    // Slides in from the right as it opens, and fades.
+    property <bool> arrived: false;
+    init => { self.arrived = true; }
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+    x: root.arrived ? 0px : 28px;
+    width: root.width;
+    opacity: root.arrived ? 1 : 0;
+    animate x { duration: 280ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    animate opacity { duration: 200ms; easing: ease-out; }
     HorizontalLayout {
         height: 50px;
         padding-left: 10px;
@@ -477,6 +494,7 @@ component RadioPane inherits VerticalLayout {
             mt := TouchArea { mouse-cursor: pointer; clicked => { root.more(); } }
         }
     }
+    }
 }
 
 // Signal as bars: 1–4.
@@ -502,9 +520,13 @@ component CcSlider inherits VerticalLayout {
     in property <string> value-text;
     in property <float> value;
     in property <string> chip;
+    // The output or microphone this is for: shown in place of the plain label, and a click on it
+    // opens the list of them.
+    in property <string> device;
     callback moved(float);
     callback icon-clicked();
     callback chip-clicked();
+    callback device-clicked();
     spacing: 7px;
     HorizontalLayout {
         height: 15px;
@@ -516,7 +538,18 @@ component CcSlider inherits VerticalLayout {
             ink: Theme.ink2;
             TouchArea { mouse-cursor: pointer; clicked => { root.icon-clicked(); } }
         }
-        Text { horizontal-stretch: 0; vertical-alignment: center; text: root.label; font-size: Theme.fs(12); color: Theme.ink2; }
+        if root.device == "": Text { horizontal-stretch: 0; vertical-alignment: center; text: root.label; font-size: Theme.fs(12); color: Theme.ink2; }
+        if root.device != "": Rectangle {
+            horizontal-stretch: 0;
+            y: -3px;
+            height: 20px;
+            width: min(dvt.preferred-width, 170px) + 7px + 4px + 11px + 14px;
+            border-radius: 10px;
+            background: dva.has-hover ? Theme.sel : Theme.hover;
+            dvt := Text { x: 7px; width: min(self.preferred-width, 170px); y: (parent.height - self.height) / 2; text: root.device; overflow: elide; font-size: Theme.fs(11.5); font-weight: 600; color: dva.has-hover ? Theme.ink : Theme.ink2; }
+            Glyph { x: 7px + min(dvt.preferred-width, 170px) + 4px; y: (parent.height - 11px) / 2; data: Icons.chevron-down; size: 11px; ink: Theme.ink3; }
+            dva := TouchArea { mouse-cursor: pointer; clicked => { root.device-clicked(); } }
+        }
         if root.chip != "": Rectangle {
             horizontal-stretch: 0;
             y: -3px;
@@ -539,6 +572,33 @@ component CcSlider inherits VerticalLayout {
         }
     }
     FillSlider { value: root.value; moved(v) => { root.moved(v); } }
+}
+
+// One output or microphone in the list: its glyph, name and where it is plugged in, and a tick on
+// the one in use.
+component AudioRow inherits Rectangle {
+    in property <AudioDev> d;
+    callback picked();
+    height: 50px;
+    border-radius: Theme.r-sm;
+    background: ar.has-hover ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    opacity: root.d.dim ? 0.55 : 1;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout { alignment: center; Glyph { data: root.d.glyph; size: 22px; ink: root.d.current ? Theme.accent : Theme.ink2; accent: root.d.current ? Theme.accent : Theme.ink2; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text { text: root.d.label; overflow: elide; font-size: Theme.fs(12.5); font-weight: root.d.current ? 600 : 500; color: Theme.ink; }
+            if root.d.sub != "": Text { text: root.d.sub; overflow: elide; font-size: Theme.fs(11); color: Theme.ink3; }
+        }
+        if root.d.current: VerticalLayout { alignment: center; Glyph { data: Icons.check; size: 16px; ink: Theme.accent; } }
+    }
+    ar := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
 }
 
 // AppMixer.qml's Level: a round badge, the name and what it plays, the
@@ -708,6 +768,13 @@ component ControlCenter inherits PanelSurface {
     in property <string> mixer-device;
     in property <string> mixer-sub;
     in property <string> mixer-chip;
+    // Every output and microphone, the microphone's name, and cards that are switched off.
+    in property <[AudioDev]> out-devs;
+    in property <[AudioDev]> in-devs;
+    in property <[AudioOff]> off-cards;
+    in property <string> in-name;
+    callback audio-use(bool, string);
+    callback audio-on(string, string);
     callback mix-set(int, float);
     callback mix-mute(int);
     callback mix-out(int);
@@ -978,7 +1045,106 @@ component ControlCenter inherits PanelSurface {
             }
         }
     }
-    if root.pane == "mixer": VerticalLayout {
+    if root.pane == "sound": Rectangle {
+        // Where the sound goes and where it comes from: every output and microphone, one click to switch.
+        height: sndlay.preferred-height;
+        property <bool> arrived: false;
+        init => { self.arrived = true; }
+        sndlay := VerticalLayout {
+            x: parent.arrived ? 0px : 28px;
+            width: parent.width;
+            opacity: parent.arrived ? 1 : 0;
+            animate x { duration: 280ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            animate opacity { duration: 200ms; easing: ease-out; }
+            HorizontalLayout {
+                height: 50px;
+                padding-left: 10px;
+                padding-right: 16px;
+                spacing: 10px;
+                Rectangle {
+                    y: 10px;
+                    width: 30px;
+                    height: 30px;
+                    horizontal-stretch: 0;
+                    border-radius: Theme.r-sm;
+                    background: sbk.has-hover ? Theme.hover : transparent;
+                    Glyph { x: 7.5px; y: 7.5px; data: Icons.chevron-left; size: 15px; ink: Theme.ink2; }
+                    sbk := TouchArea { mouse-cursor: pointer; clicked => { root.show-pane(""); } }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Sound"; font-size: Theme.fs(13); font-weight: 600; color: Theme.ink; }
+                    Text { text: root.mixer-device; overflow: elide; font-size: Theme.fs(11); color: Theme.ink3; }
+                }
+            }
+            Rule {}
+            VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                for o in root.off-cards: Rectangle {
+                    height: 54px;
+                    border-radius: Theme.r-sm;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text { text: o.label + " is off"; overflow: elide; font-size: Theme.fs(12); font-weight: 600; color: Theme.ink; }
+                            Text { text: "Turn it on for its " + o.what; overflow: elide; font-size: Theme.fs(11); color: Theme.ink3; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 28px;
+                                width: ont.preferred-width + 22px;
+                                border-radius: 14px;
+                                background: ona.has-hover ? Theme.accent.brighter(0.08) : Theme.accent;
+                                ont := Text { x: 11px; y: (parent.height - self.height) / 2; text: "Turn on"; font-size: Theme.fs(11.5); font-weight: 600; color: Theme.ink-on-accent; }
+                                ona := TouchArea { mouse-cursor: pointer; clicked => { root.audio-on(o.card, o.profile); } }
+                            }
+                        }
+                    }
+                }
+                Text { x: 8px; height: 26px; vertical-alignment: center; text: "PLAY SOUND THROUGH"; font-size: Theme.fs(10.5); letter-spacing: 0.6px; color: Theme.ink3; }
+                if root.out-devs.length == 0: Text { x: 8px; height: 36px; vertical-alignment: center; text: "No output found"; font-size: Theme.fs(12); color: Theme.ink3; }
+                for d in root.out-devs: AudioRow { d: d; picked => { root.audio-use(true, d.name); } }
+                Text { x: 8px; height: 30px; vertical-alignment: bottom; text: "LISTEN WITH"; font-size: Theme.fs(10.5); letter-spacing: 0.6px; color: Theme.ink3; }
+                if root.in-devs.length == 0: Text { x: 8px; height: 36px; vertical-alignment: center; text: "No microphone found"; font-size: Theme.fs(12); color: Theme.ink3; }
+                for d in root.in-devs: AudioRow { d: d; picked => { root.audio-use(false, d.name); } }
+            }
+            Rule {}
+            Rectangle {
+                height: 40px;
+                Rectangle {
+                    x: parent.width - self.width - 12px;
+                    y: 7px;
+                    width: snl.preferred-width + 20px;
+                    height: 26px;
+                    border-radius: Theme.r-sm;
+                    background: sna.has-hover ? Theme.sel : transparent;
+                    snl := Text { x: 10px; y: (parent.height - self.height) / 2; text: "Sound settings"; font-size: Theme.fs(11); font-weight: 600; color: sna.has-hover ? Theme.ink : Theme.ink3; }
+                    sna := TouchArea { mouse-cursor: pointer; clicked => { root.open-sound-settings(); } }
+                }
+            }
+        }
+    }
+    if root.pane == "mixer": Rectangle {
+      height: mixlay.preferred-height;
+      property <bool> arrived: false;
+      init => { self.arrived = true; }
+      mixlay := VerticalLayout {
+        x: parent.arrived ? 0px : 28px;
+        width: parent.width;
+        opacity: parent.arrived ? 1 : 0;
+        animate x { duration: 280ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate opacity { duration: 200ms; easing: ease-out; }
         // AppMixer.qml: back, the title, the output's level, then each app's.
         HorizontalLayout {
             height: 50px;
@@ -1061,6 +1227,7 @@ component ControlCenter inherits PanelSurface {
                 sla := TouchArea { mouse-cursor: pointer; clicked => { root.open-sound-settings(); } }
             }
         }
+      }
     }
     if root.pane == "wifi": RadioPane {
         heading: "Wi-Fi";
@@ -1428,6 +1595,8 @@ component ControlCenter inherits PanelSurface {
             CcSlider {
                 icon: root.muted || root.volume <= 0.001 ? Icons.volume-x : root.volume < 0.5 ? Icons.volume-low : Icons.volume;
                 label: "Volume";
+                device: root.mixer-device;
+                device-clicked => { root.show-pane("sound"); }
                 chip: root.mixer-chip;
                 chip-clicked => { root.show-pane("mixer"); }
                 value-text: root.muted ? "muted" : round(root.volume * 100) + "%";
@@ -1452,6 +1621,8 @@ component ControlCenter inherits PanelSurface {
             if root.has-mic: CcSlider {
                 icon: root.mic-muted ? Icons.mic-off : Icons.mic;
                 label: "Microphone";
+                device: root.in-name;
+                device-clicked => { root.show-pane("sound"); }
                 value-text: root.mic-muted ? "muted" : round(root.mic * 100) + "%";
                 value: root.mic;
                 moved(v) => { root.set-mic(v); }
@@ -2811,6 +2982,13 @@ export component Panels inherits Window {
     in property <string> mixer-device;
     in property <string> mixer-sub;
     in property <string> mixer-chip;
+    // Every output and microphone, the microphone's name, and cards that are switched off.
+    in property <[AudioDev]> out-devs;
+    in property <[AudioDev]> in-devs;
+    in property <[AudioOff]> off-cards;
+    in property <string> in-name;
+    callback audio-use(bool, string);
+    callback audio-on(string, string);
     callback mix-set(int, float);
     callback mix-mute(int);
     callback mix-out(int);
@@ -3035,6 +3213,9 @@ export component Panels inherits Window {
             pair-name: root.pair-name; pair-code: root.pair-code;
             show-pane(p) => { root.show-pane(p); }
             mixer: root.mixer; mixer-device: root.mixer-device; mixer-sub: root.mixer-sub; mixer-chip: root.mixer-chip;
+            out-devs: root.out-devs; in-devs: root.in-devs; off-cards: root.off-cards; in-name: root.in-name;
+            audio-use(o, n) => { root.audio-use(o, n); }
+            audio-on(c, p) => { root.audio-on(c, p); }
             mix-set(i, v) => { root.mix-set(i, v); }
             mix-mute(i) => { root.mix-mute(i); }
             mix-out(i) => { root.mix-out(i); }

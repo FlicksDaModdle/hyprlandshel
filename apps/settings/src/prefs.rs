@@ -116,7 +116,7 @@ impl Prefs {
         }
     }
     pub fn follow_mouse_now(&self) -> i64 {
-        if self.s("windowMode") == "windows" && self.i("followMouse") == 1 {
+        if matches!(self.s("windowMode").as_str(), "windows" | "macos") && self.i("followMouse") == 1 {
             2
         } else {
             self.i("followMouse")

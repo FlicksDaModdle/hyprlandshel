@@ -1,0 +1,12 @@
+[package]
+name = "hyprshell-theming"
+version = "1.0.0"
+edition = "2021"
+description = "Pushes the shell's theme out to other programs: kitty, KDE and Qt, fontconfig, the browser, fastfetch"
+
+[[bin]]
+name = "hyprshell-theming"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

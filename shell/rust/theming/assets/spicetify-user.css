@@ -5,7 +5,7 @@
  * side bar of rows like the kit's NavItem, hairline rules between the
  * parts, and its buttons, fields, chips, cards and menus in the kit's
  * shapes. The colours are color.ini's (--spice-*); the shell writes both
- * files from the theme it is wearing (services/Spicetify.qml) and puts its
+ * files from the theme it is wearing (hyprshell-theming) and puts its
  * own values at the top of this one:
  *   --hs-r, --hs-rsm        radii (panels and cards; rows, buttons, fields)
  *   --hs-font               its font

@@ -32,6 +32,8 @@ pub struct Palette {
     pub font_family: String,
     pub speed: f32,
     pub bounce: f32,
+    /// The window's buttons at the top left, as three coloured dots (macOS), rather than at the right.
+    pub mac_buttons: bool,
 }
 
 pub fn theme_path() -> PathBuf {
@@ -85,7 +87,8 @@ impl Palette {
                 hex(if dark { PRESETS[n].1 } else { PRESETS[n].0 }).unwrap()
             }
         } };
-        let lum = 0.2126 * accent.red() as f32 / 255.0 + 0.7152 * accent.green() as f32 / 255.0 + 0.0722 * accent.blue() as f32 / 255.0;
+        // As Appearance.qml's inkOnAccent: dark ink on a light accent, near-white on a dark one.
+        let lum = 0.299 * accent.red() as f32 / 255.0 + 0.587 * accent.green() as f32 / 255.0 + 0.114 * accent.blue() as f32 / 255.0;
         let num = |k: &str, d: f64| v.get(k).and_then(|x| x.as_f64()).unwrap_or(d);
         let translucency = num("translucency", 50.0).clamp(0.0, 100.0) as f32 / 100.0;
         let sheet_alpha = 1.0 - translucency * if dark { 0.24 } else { 0.20 };
@@ -98,7 +101,7 @@ impl Palette {
         Palette {
             dark,
             accent,
-            ink_on_accent: if lum > 0.6 { hex("#201e1d").unwrap() } else { Color::from_rgb_u8(255, 255, 255) },
+            ink_on_accent: if lum > 0.62 { hex("#201e1d").unwrap() } else { hex("#fff8f6").unwrap() },
             ground: hex(if dark { "#201e1d" } else { "#f3f2f2" }).unwrap(),
             surface: hex(if dark { "#2d2b2b" } else { "#eae9e9" }).unwrap(),
             ink: hex(ink).unwrap(),
@@ -116,9 +119,10 @@ impl Palette {
             r: (14.0 * rounding).round(),
             r_sm: (9.0 * rounding).round(),
             font_factor: font_scale,
-            font_family: "Inter".into(),
+            font_family: v.get("uiFont").and_then(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).unwrap_or("Inter").into(),
             speed: anim,
             bounce,
+            mac_buttons: v["windowButtons"].as_str() == Some("left"),
         }
     }
 

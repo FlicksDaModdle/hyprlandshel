@@ -4,7 +4,7 @@
 
 use crate::daemon::Daemon;
 use crate::prefs::Prefs;
-use crate::{AppWindow, Meters, Snd, SndApp, SndChan, SndDev, SndMix, SndOpt};
+use crate::{AppWindow, Meters, Snd, SndApp, SndChan, SndDev, SndMix, SndOff, SndOpt};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -562,6 +562,7 @@ impl Sound {
         };
         s.set_outputs(ModelRc::new(VecModel::from(list(&self.sinks, true, &self.default_sink))));
         s.set_inputs(ModelRc::new(VecModel::from(list(&self.sources, false, &self.default_source))));
+        s.set_off_cards(ModelRc::new(VecModel::from(self.off_cards())));
         s.set_hidden_out(self.sinks.iter().filter(|n| hidden.contains(&n.name)).count() as i32);
         s.set_hidden_in(self.sources.iter().filter(|n| hidden.contains(&n.name)).count() as i32);
         s.set_show_hidden(self.show_hidden);
@@ -590,13 +591,14 @@ impl Sound {
                 continue;
             };
             let card = self.cards.iter().find(|c| c["index"].as_i64() == Some(n.card));
-            let ports: Vec<SndOpt> = n.ports.iter().map(|x| SndOpt { value: x.0.clone().into(), label: format!("{}{}", x.1, if x.2 { "" } else { " (unplugged)" }).into() }).collect();
+            let ports: Vec<SndOpt> = n.ports.iter().map(|x| SndOpt { value: x.0.clone().into(), label: format!("{}{}", x.1, if x.2 { "" } else { " (nothing plugged in)" }).into(), off: !x.2 && x.0 != n.active_port }).collect();
             let profiles: Vec<SndOpt> = card
                 .and_then(|c| c["profiles"].as_array())
                 .into_iter()
                 .flatten()
-                .filter(|pr| pr["available"] != false)
-                .map(|pr| SndOpt { value: pr["name"].as_str().unwrap_or("").into(), label: pr["description"].as_str().unwrap_or("").into() })
+                // Not "Off": a card switched off loses its output, and with it these very buttons.
+                .filter(|pr| pr["available"] != false && pr["name"].as_str() != Some("off"))
+                .map(|pr| SndOpt { value: pr["name"].as_str().unwrap_or("").into(), label: pr["description"].as_str().unwrap_or("").into(), off: false })
                 .collect();
             let active_profile = card.and_then(|c| c["active_profile"].as_str()).unwrap_or("").to_string();
             let latency = card
@@ -796,6 +798,43 @@ impl Sound {
                 x.mute = on;
             }
         }
+    }
+    /// Sound cards on the "Off" profile that could give what is missing: an output when there is
+    /// none, a microphone when there is none. The profile to switch each to is the best of those
+    /// it has, as PulseAudio itself would have chosen.
+    pub fn off_cards(&self) -> Vec<SndOff> {
+        self.cards
+            .iter()
+            .filter(|c| c["active_profile"].as_str() == Some("off"))
+            .filter_map(|c| {
+                let best = c["profiles"]
+                    .as_array()?
+                    .iter()
+                    .filter(|p| p["name"].as_str() != Some("off") && p["available"] != false)
+                    .max_by_key(|p| p["priority"].as_i64().unwrap_or(0))?;
+                let profile = best["name"].as_str()?;
+                let (out, inp) = (profile.contains("output:"), profile.contains("input:"));
+                // Only when it would fill a gap: it is not asked about while sound already works.
+                if !((out && self.sinks.is_empty()) || (inp && self.sources.is_empty())) {
+                    return None;
+                }
+                let what = match (out, inp) {
+                    (true, true) => "speakers and microphone",
+                    (true, false) => "output",
+                    (false, true) => "microphone",
+                    _ => "sound",
+                };
+                Some(SndOff {
+                    card: c["name"].as_str()?.into(),
+                    label: c["properties"]["device.description"].as_str().unwrap_or("A sound card").into(),
+                    profile: profile.into(),
+                    what: what.into(),
+                })
+            })
+            .collect()
+    }
+    pub fn turn_on(&mut self, card: &str, profile: &str) {
+        pa(&["set-card-profile", card, profile]);
     }
     pub fn set_default(&mut self, name: &str) {
         let Some(n) = self.find(name).cloned() else { return };

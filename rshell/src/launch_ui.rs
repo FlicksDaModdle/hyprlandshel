@@ -178,7 +178,7 @@ impl Host {
     }
 
     /// Sizes from theme.json, as Appearance.qml derives them.
-    pub fn configure(&mut self, raw: &serde_json::Value, us: f32, user: &str, pill: Option<Pill>, bar_h: f32) {
+    pub fn configure(&mut self, raw: &serde_json::Value, us: f32, user: &str, pill: Option<Pill>, bar_h: f32, spotlight: bool) {
         let num = |k: &str, d: f64| raw[k].as_f64().unwrap_or(d);
         let zoom = num("launcherSize", 145.0).max(40.0) / 100.0;
         let stretch = |k: &str| num(k, 100.0).clamp(50.0, 220.0) / 100.0;
@@ -212,6 +212,12 @@ impl Host {
         ui.set_icon_size(((22.0 * zoom).round() * stretch("launcherIconScale")).round() as f32);
         ui.set_near_edge(near as f32);
         ui.set_user(user.into());
+        // Spotlight: a wide, plain search bar near the top, whatever the dock is doing.
+        ui.set_spotlight(spotlight);
+        if spotlight {
+            ui.set_start_left(false);
+            ui.set_panel_width((470.0 * zoom).round() as f32);
+        }
     }
 
     /// Fresh each time it opens: the apps (a new install shows at once),

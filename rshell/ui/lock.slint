@@ -227,7 +227,7 @@ export component LockView inherits Window {
                 width: self.preferred-width;
                 height: parent.height;
                 spacing: 8px * root.k;
-                VerticalLayout { alignment: center; Rectangle { width: 7px * root.k; height: self.width; border-radius: self.width / 2; background: #ff6b61; } }
+                VerticalLayout { alignment: center; Rectangle { width: 7px * root.k; height: self.width; border-radius: self.width / 2; background: Theme.accent; } }
                 Text { vertical-alignment: center; text: "Not recognised"; font-size: Theme.fs(12); font-weight: 600; color: root.fg; }
                 if root.can-retry-face: Text { vertical-alignment: center; text: "Tap to scan again"; font-size: Theme.fs(12); color: root.fg2; }
             }

@@ -81,6 +81,50 @@ pub struct State {
     /// The outputs a stream can be moved to: (index, name, description), not the shell's own.
     pub outputs: Vec<(i64, String, String)>,
     pub have_audio: bool,
+    /// Every output and every microphone there is, for the control center to switch between, and
+    /// the sound cards switched off that could give one.
+    pub out_devs: Vec<AudioDev>,
+    pub in_devs: Vec<AudioDev>,
+    pub off_cards: Vec<OffCard>,
+}
+
+/// One output or microphone: what it is called, what it is plugged into, the glyph for it.
+#[derive(Clone, Default)]
+pub struct AudioDev {
+    pub name: String,
+    pub label: String,
+    pub sub: String,
+    pub glyph: &'static str,
+    pub current: bool,
+    pub dim: bool,
+}
+
+/// A sound card on its "Off" profile that has a profile worth switching to.
+#[derive(Clone, Default)]
+pub struct OffCard {
+    pub card: String,
+    pub label: String,
+    pub profile: String,
+    pub what: &'static str,
+}
+
+/// What a device is, as a glyph: headphones, a screen (HDMI), a speaker or a microphone.
+fn device_glyph(x: &Value, out: bool) -> &'static str {
+    let p = &x["properties"];
+    let form = p["device.form_factor"].as_str().unwrap_or("");
+    let bus = p["device.bus"].as_str().unwrap_or("");
+    let port = x["active_port"].as_str().unwrap_or("").to_lowercase();
+    let name = x["name"].as_str().unwrap_or("").to_lowercase();
+    if !out {
+        return if form.contains("headset") || (bus == "bluetooth" && form.contains("head")) { "headphones" } else { "mic" };
+    }
+    if port.contains("hdmi") || name.contains("hdmi") || port.contains("displayport") {
+        "monitor"
+    } else if port.contains("headphone") || form.contains("headphone") || form.contains("headset") || (bus == "bluetooth" && !form.contains("speaker")) {
+        "headphones"
+    } else {
+        "speaker"
+    }
 }
 
 #[derive(Clone, Default)]
@@ -271,6 +315,53 @@ pub fn apply(s: &mut State, ev: &Value) -> bool {
                 .collect();
             let source = ev["defaultSource"].as_str().unwrap_or("");
             let sources = ev["sources"].as_array().cloned().unwrap_or_default();
+            // The devices to switch between: not the equalizer's or noise suppression's, and no
+            // speaker's monitor.
+            let dev = |x: &Value, out: bool, cur: &str| {
+                let label = x["description"].as_str().unwrap_or("").to_string();
+                let port = x["ports"].as_array().and_then(|a| a.iter().find(|p| p["name"] == x["active_port"]));
+                let unplugged = port.is_some_and(|p| p["availability"] == "not available");
+                let port_label = port.and_then(|p| p["description"].as_str()).filter(|d| !d.is_empty() && *d != label).unwrap_or("");
+                AudioDev {
+                    name: x["name"].as_str().unwrap_or("").to_string(),
+                    sub: [port_label, if unplugged { "unplugged" } else { "" }].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" · "),
+                    label,
+                    glyph: device_glyph(x, out),
+                    current: x["name"] == cur,
+                    dim: unplugged,
+                }
+            };
+            s.out_devs = sinks.iter().filter(|x| !ours(x)).map(|x| dev(x, true, &s.sink)).collect();
+            let cur_mic = s.mic.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+            // (s.mic is set just below; the default source stands in until it is.)
+            let cur_in = if cur_mic.is_empty() { source.to_string() } else { cur_mic };
+            s.in_devs = sources.iter().filter(|x| !ours(x) && x["monitor"] != true).map(|x| dev(x, false, &cur_in)).collect();
+            // Cards that are off but could give what is missing.
+            s.off_cards = ev["cards"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["active_profile"].as_str() == Some("off"))
+                .filter_map(|c| {
+                    let best = c["profiles"].as_array()?.iter().filter(|p| p["name"].as_str() != Some("off") && p["available"] != false).max_by_key(|p| p["priority"].as_i64().unwrap_or(0))?;
+                    let profile = best["name"].as_str()?;
+                    let (o, i) = (profile.contains("output:"), profile.contains("input:"));
+                    if !((o && s.out_devs.is_empty()) || (i && s.in_devs.is_empty())) {
+                        return None;
+                    }
+                    Some(OffCard {
+                        card: c["name"].as_str()?.to_string(),
+                        label: c["properties"]["device.description"].as_str().unwrap_or("A sound card").to_string(),
+                        profile: profile.to_string(),
+                        what: match (o, i) {
+                            (true, true) => "speakers and microphone",
+                            (true, false) => "output",
+                            (false, true) => "microphone",
+                            _ => "sound",
+                        },
+                    })
+                })
+                .collect();
             // Likewise the noise suppression's source and the microphone behind it.
             let mic_pick = if source == crate::audiofx::NS_SOURCE {
                 let target = raw["nsTarget"].as_str().unwrap_or("");

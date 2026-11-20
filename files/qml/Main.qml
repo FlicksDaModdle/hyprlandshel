@@ -23,8 +23,8 @@ Window {
     // Neither a portal backend nor a --pick run has a browser window:
     // both exist to put up one dialog and answer it.
     visible: !portalOnly && !Picker.wanted
-    title: files.cwd === "" ? "Files"
-                            : "Files — " + FilesService.pretty(files.cwd)
+    title: !files || files.cwd === "" ? "Files"
+                                      : "Files — " + FilesService.pretty(files.cwd)
     color: "transparent"
 
     // The host contract FilesFrame reads. In an application the window
@@ -43,12 +43,43 @@ Window {
     function minimise() { win.visibility = Window.Minimized; }
     function close() { Qt.quit(); }
 
-    Files {
-        id: files
-        // `startPath` is set from the command line, so opening a folder from
-        // another application lands in that folder.
-        Component.onCompleted: files.go(startPath && startPath !== ""
-                                        ? startPath : FilesService.home)
+    // ── tabs ──────────────────────────────────────────────────────────────
+    // Each tab is a Files object (a folder, its history, selection and view); the frame is
+    // pointed at the one shown. Closing the last one closes the window.
+    property var tabs: []
+    property int tabAt: 0
+    // The shown tab's state.
+    property var files: null
+
+    Component { id: tabComponent; Files {} }
+
+    function selectTab(i) {
+        if (i < 0 || i >= win.tabs.length) return;
+        win.tabAt = i;
+        win.files = win.tabs[i];
+    }
+    function newTab(path) {
+        const f = tabComponent.createObject(win);
+        if (!f) return;
+        f.go(path && path !== "" ? path : FilesService.home);
+        win.tabs = win.tabs.concat([f]);
+        win.selectTab(win.tabs.length - 1);
+    }
+    function closeTab(i) {
+        if (win.tabs.length <= 1) { Qt.quit(); return; }
+        const gone = win.tabs[i];
+        const t = win.tabs.slice();
+        t.splice(i, 1);
+        let at = win.tabAt;
+        if (i < at) at -= 1;
+        at = Math.max(0, Math.min(at, t.length - 1));
+        win.tabs = t;
+        win.selectTab(at);
+        gone.destroy();
+    }
+    function stepTab(d) {
+        const n = win.tabs.length;
+        if (n > 1) win.selectTab((win.tabAt + d + n) % n);
     }
 
     // "Show in file manager", from anywhere on the desktop. Several paths
@@ -58,18 +89,18 @@ Window {
     Connections {
         target: FileManager1
         function onShowFolders(paths) {
-            if (paths.length > 0) { files.reveal(paths[0], true); win.requestActivate(); }
+            if (paths.length > 0 && win.files) { win.files.reveal(paths[0], true); win.requestActivate(); }
         }
         function onShowItems(paths) {
-            if (paths.length > 0) { files.reveal(paths[0], false); win.requestActivate(); }
+            if (paths.length > 0 && win.files) { win.files.reveal(paths[0], false); win.requestActivate(); }
         }
         function onShowItemProperties(paths) {
-            if (paths.length === 0) return;
-            files.reveal(paths[0], false);
+            if (paths.length === 0 || !win.files) return;
+            win.files.reveal(paths[0], false);
             win.requestActivate();
             // The sheet needs the entry, which only exists once the
             // listing has come back.
-            files.pendingProperties = files.svc.basename(paths[0]);
+            win.files.pendingProperties = win.files.svc.basename(paths[0]);
         }
     }
 
@@ -85,6 +116,9 @@ Window {
     // for on a command line, answering on stdout — see src/pick.h for why
     // that door exists.
     Component.onCompleted: {
+        // The first tab: `startPath` is set from the command line, so opening a folder from
+        // another application lands in that folder.
+        win.newTab(startPath && startPath !== "" ? startPath : FilesService.home);
         if (!Picker.wanted) return;
         const r = Picker.request;
         const dlg = dialogComponent.createObject(null, {
@@ -110,9 +144,12 @@ Window {
         }
     }
 
-    FilesFrame {
+    Loader {
         anchors.fill: parent
-        host: win
-        app: files
+        active: win.files !== null
+        sourceComponent: FilesFrame {
+            host: win
+            app: win.files
+        }
     }
 }

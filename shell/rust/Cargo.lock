@@ -491,6 +491,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyprshell-theming"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "hyprshell-tools"
 version = "1.0.0"
 dependencies = [

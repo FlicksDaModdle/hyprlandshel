@@ -45,6 +45,10 @@ export struct AlarmItem { id: int, time: string, about: string, on: bool }
 // A control center tile; `kind` picks its glyph.
 // A control center tile: `id` is what it is called in the saved layout, `kind` what
 // it does ("shortcut" for one you made), `glyph` its picture.
+// An output or microphone the control center can switch to.
+export struct AudioDev { name: string, label: string, sub: string, glyph: GlyphData, current: bool, dim: bool }
+// A sound card that is switched off though it could give an output or a microphone.
+export struct AudioOff { card: string, label: string, profile: string, what: string }
 export struct Tile { id: string, kind: string, name: string, sub: string, on: bool, glyph: GlyphData }
 
 // One of the focused app's own menus on the bar (File, Edit…).

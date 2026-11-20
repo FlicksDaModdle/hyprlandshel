@@ -24,6 +24,7 @@ APPS = {
     "video": "film",
     "recorder": "mic",
     "chats": "chat",
+    "messages": "send",
     "weather": "cloudSun",
     "calendar": "calendar",
     "fonts": "font",

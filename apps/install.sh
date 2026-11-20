@@ -14,7 +14,7 @@
 #   ./install.sh --prefix /usr/local
 #   ./install.sh --remove           take them out again
 #
-# Names: settings rog notes snapshots disks keys docs music video recorder chats weather calendar fonts text camera software
+# Names: settings rog notes snapshots disks keys docs music video recorder chats messages weather calendar fonts text camera software
 #
 # Not `set -e`: most of this probes for things that may be absent, and a
 # probe saying "no" must not end the run.
@@ -69,6 +69,7 @@ LIST=(
     "video|Videos|Video Player|Films and clips, picked up where you stopped|video-x-generic|AudioVideo;Video;Player;|%U|video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-flv;video/3gpp;video/mp2t;video/x-ms-wmv;video/x-m4v;"
     "recorder|Sound Recorder|Audio Recorder|Voice memos, and what the computer is playing|audio-input-microphone|AudioVideo;Audio;Recorder;||"
     "chats|Chats|Messaging|WhatsApp on this computer, as a linked device|internet-chat|Network;InstantMessaging;Chat;|||WhatsApp;Messages;"
+    "messages|Messages|Messaging|Your iPhone's iMessages and texts, through the BlueFerry backend|internet-chat|Network;InstantMessaging;Chat;|||iMessage;SMS;iPhone;Texts;"
     "weather|Weather|Weather Forecast|The weather now, by the hour and ten days ahead, for the places you keep|weather-few-clouds|Utility;|||Forecast;Temperature;Rain;"
     "calendar|Calendar|Calendar|Your calendars, subscriptions and invitations, by month, week or list|x-office-calendar|Office;Calendar;|||Events;Agenda;Schedule;"
     "fonts|Fonts|Font Viewer|Every font on the computer, shown in itself; add your own|preferences-desktop-font|Utility;|%f|font/ttf;font/otf;font/collection;font/sfnt;application/x-font-ttf;application/x-font-otf;application/x-font-ttx;application/x-font-type1;|Typeface;Type;Text;"
@@ -88,7 +89,7 @@ if [ -n "$ONLY" ]; then
     for k in ${ONLY//,/ }; do
         known=0
         for a in "${LIST[@]}"; do [ "$(field "$a" 1)" = "$k" ] && known=1; done
-        [ "$known" = 1 ] || { echo "no app called '$k' (settings rog notes snapshots disks keys docs music video recorder chats weather calendar fonts text camera software)" >&2; exit 2; }
+        [ "$known" = 1 ] || { echo "no app called '$k' (settings rog notes snapshots disks keys docs music video recorder chats messages weather calendar fonts text camera software)" >&2; exit 2; }
     done
 fi
 

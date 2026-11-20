@@ -138,6 +138,9 @@ pub enum Action {
     IconQuery(String),
     IconPick(String),
     CcPane(String),
+    /// Switch the output (true) or the microphone (false) to a device, or a sound card on.
+    AudioUse(bool, String),
+    AudioOn(String, String),
     Wifi(bool),
     Bt(bool),
     Join(String),
@@ -244,6 +247,7 @@ macro_rules! theme_into {
         g.set_r_sm(t.r_sm);
         g.set_us($us);
         g.set_ff(t.font_factor);
+        g.set_font(t.font.clone().into());
         g.set_ws($us * t.workspace_scale);
         g.set_bar_height(t.bar_height);
         g.set_bar_font(t.bar_font);
@@ -508,6 +512,20 @@ fn ddc_slider(backlight: f64, dim: Option<f64>) -> f64 {
     }
 }
 
+/// How much the dock's icons grow under the pointer (the macOS dock): none on the taskbar.
+fn dock_magnify(raw: &serde_json::Value) -> f32 {
+    if raw["dockMagnify"].as_bool() == Some(true) && raw["dockStyle"].as_str() != Some("taskbar") {
+        0.7
+    } else {
+        0.0
+    }
+}
+
+/// The hover preview's size as a factor: "dockPreviewSize" is a percentage, 100 as it has been.
+fn preview_scale(raw: &serde_json::Value) -> f32 {
+    (raw["dockPreviewSize"].as_f64().unwrap_or(100.0) as f32 / 100.0).clamp(0.6, 1.6)
+}
+
 fn dock_geom(raw: &serde_json::Value, us: f32) -> (DockGeom, f32, f32, f32, f32, f32, f32) {
     let num = |k: &str, d: f64| raw[k].as_f64().unwrap_or(d) as f32;
     let u = |px: f32| (px * us).round().max(1.0);
@@ -523,7 +541,7 @@ fn dock_geom(raw: &serde_json::Value, us: f32) -> (DockGeom, f32, f32, f32, f32,
     let left = raw["dockPosition"].as_str() == Some("Left") && !taskbar;
     let previews = raw["dockPreviews"].as_bool().unwrap_or(true) && !left;
     // Room above the pill: for the names, or for the preview card if it is on (DockPreview.fullHeight + gap).
-    let card = u(8.0) * 2.0 + u(28.0) + (u(200.0) * 0.6).ceil() + u(6.0) + u(10.0) + u(4.0);
+    let card = u(8.0) * 2.0 + u(28.0) + (u(200.0 * preview_scale(&raw)) * 0.6).ceil() + u(6.0) + u(10.0) + u(4.0);
     let head = if previews { u(46.0).max(card) } else { u(46.0) };
     (DockGeom { head, breadth, edge, exclusive, hides, left, previews, taskbar, tb_left: raw["taskbarAlign"].as_str() == Some("left") }, tile, icon, if taskbar { u(12.0) } else { u(7.0) }, if taskbar { ((breadth - tile) / 2.0).round() } else { u(5.0) }, if taskbar { u(4.0) } else { u(3.0) }, num("dockLabelSize", 12.0))
 }
@@ -832,6 +850,8 @@ pub struct App {
     thumbs: crate::thumbs::Thumbs,
     /// The compositor's blur rules for the shell's surfaces.
     blur: crate::blur::Blur,
+    saver: crate::saver::Saver,
+    displays_at: Option<Instant>,
     auth: Option<crate::polkit::Request>,
     auth_queue: Vec<crate::polkit::Request>,
     auth_user: usize,
@@ -962,6 +982,8 @@ impl App {
             wire_taskbar(&dock, i, &actions);
             theme_into!(dock, &look, us);
             dock.set_us(us);
+            dock.set_preview_scale(preview_scale(&theme::raw()));
+            dock.set_magnify(dock_magnify(&theme::raw()));
             {
                 let q = actions.clone();
                 dock.on_activate(move |t, _| q.borrow_mut().push(Action::DockActivate(i, t as usize)));
@@ -1102,6 +1124,8 @@ impl App {
             maker: crate::maker::Host::new(),
             thumbs: crate::thumbs::Thumbs::start(wake.try_clone().expect("wake"), 640),
             blur: crate::blur::Blur::new(),
+            saver: crate::saver::Saver::new(),
+            displays_at: None,
             auth: None,
             auth_queue: Vec::new(),
             auth_user: 0,
@@ -1325,6 +1349,15 @@ impl App {
             // away, "ADDRESS,0" brings it back.
             // When each window opened: an app that starts out asking to be
             // maximised is left as the layout has it.
+            // A reload puts hyprland.lua's values back underneath what the battery saver changed.
+            if line.starts_with("configreloaded") {
+                self.saver.reloaded();
+            }
+            // A screen added, removed or woken: Hyprland gives it its automatic scale again, so
+            // what Settings holds for it (scale, colour, position) is sent again a moment after.
+            if line.starts_with("monitoradded") || line.starts_with("monitorremoved") {
+                self.displays_at = Some(Instant::now() + Duration::from_millis(1500));
+            }
             if let Some(d) = line.strip_prefix("openwindow>>") {
                 if let Some(a) = d.split(',').next() {
                     self.opened.retain(|_, t| t.elapsed() < Duration::from_secs(10));
@@ -1857,6 +1890,41 @@ impl App {
             b.dock.set_tiles(model(rows));
             b.dock_tiles = tiles;
         }
+        self.publish_dock_targets();
+    }
+
+    /// Where each window's dock icon is on the screen, for the minimise animation to shrink
+    /// into. Only for a dock along the bottom edge that is showing.
+    fn publish_dock_targets(&self) {
+        use crate::dock::Tile;
+        let monitors = hypr::json("j/monitors");
+        let mut out: Vec<(String, (f64, f64))> = Vec::new();
+        for b in &self.bars {
+            // A dock down the left edge has no icon along the bottom to aim at.
+            if b.dock_geom.left {
+                continue;
+            }
+            let Some(m) = monitors.as_array().and_then(|a| a.iter().find(|m| m["name"].as_str() == Some(b.monitor.as_str()))) else { continue };
+            let scale = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+            let (mx, my, mh) = (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0), m["height"].as_f64().unwrap_or(0.0) / scale);
+            let (tile, gap) = (b.dock.get_tile() as f64, b.dock.get_gap() as f64);
+            let (row_x, row_y, win_h) = (b.dock.get_row_x() as f64, b.dock.get_row_y() as f64, b.dock.get_win_h() as f64);
+            let mut x = row_x;
+            for t in &b.dock_tiles {
+                let width = if matches!(t, Tile::Divider) { 7.0 } else { tile };
+                if let Tile::Pin { windows, .. } | Tile::App { windows, .. } = t {
+                    // Where the icon is when the dock shows: its row sits the dock's gap above the
+                    // screen's bottom edge (the taskbar's, none), whether or not it is tucked away.
+                    let _ = (row_y, win_h);
+                    let centre = (mx + x + width / 2.0, my + mh - b.dock_geom.edge as f64 - b.dock_geom.breadth as f64 / 2.0);
+                    for w in windows {
+                        out.push((w.clone(), centre));
+                    }
+                }
+                x += width + gap;
+            }
+        }
+        crate::dock::set_targets(out);
     }
 
     /// Each frame: where each dock's pill should be, the spring taking it
@@ -1891,8 +1959,9 @@ impl App {
                 self.close_preview();
             }
         }
+        let card_held = self.prev_card_hover;
         for (i, b) in self.bars.iter_mut().enumerate() {
-            if b.hide_at.is_some_and(|t| now >= t) {
+            if b.hide_at.is_some_and(|t| now >= t) && !card_held {
                 b.hide_at = None;
                 b.latch = false;
             }
@@ -2206,7 +2275,7 @@ impl App {
         let windows_mode = raw["windowMode"].as_str() == Some("windows");
         let ws = crate::dock::monitor(&self.bars[bar].monitor).1;
         match tile {
-            Tile::Start | Tile::Search => self.toggle_launcher(shell, qh),
+            Tile::Start | Tile::Search => self.toggle_launcher(shell, qh, false),
             Tile::Divider => {}
             Tile::Pin { index, windows } => {
                 if windows.is_empty() {
@@ -2360,7 +2429,7 @@ impl App {
             (Tile::Pin { index, .. }, "choose") => {
                 self.launcher.picking = Some(self.pinned[*index].key.clone());
                 if !self.launcher.is_open() {
-                    self.toggle_launcher(shell, qh);
+                    self.toggle_launcher(shell, qh, false);
                 }
             }
             _ => {}
@@ -2379,6 +2448,8 @@ impl App {
             theme_into!(b.panels, &self.look, us);
             theme_into!(b.dock, &self.look, us);
             b.dock.set_us(us);
+            b.dock.set_preview_scale(preview_scale(&raw));
+            b.dock.set_magnify(dock_magnify(&raw));
             let (geom, tile, icon, pad_h, pad_v, gap, label) = dock_geom(&raw, us);
             b.dock.set_tile(tile);
             b.dock.set_icon_size(icon);
@@ -2410,7 +2481,7 @@ impl App {
         let us = self.bars.get(self.focused_bar_cached).map(|b| self.look.screen_scale(&b.monitor)).unwrap_or(1.0);
         theme_into!(self.launcher.ui, &self.look, us);
         if !self.launcher.is_open() {
-            self.launcher.configure(&theme::raw(), us, &user_name(), None, self.look.bar_height);
+            self.launcher.configure(&theme::raw(), us, &user_name(), None, self.look.bar_height, self.launcher.ui.get_spotlight());
         }
         // Pins and the dock's tile settings may have changed with it.
         self.dock_tiles();
@@ -2963,6 +3034,15 @@ impl App {
         }
         let mode = theme::raw()["shellBlurMode"].as_str().unwrap_or("auto").to_string();
         self.blur.sync(&mode);
+        if self.displays_at.is_some_and(|t| Instant::now() >= t) {
+            self.displays_at = None;
+            extras::spawn(&["hyprshell-settings", "--apply"]);
+        }
+        // Battery saver: the compositor, the power profile and the shell's own motion.
+        if self.saver.tick(&theme::raw()) {
+            self.look = theme::load();
+            self.refresh_look();
+        }
         self.sync_idle();
         self.sync_gamma();
         if self.ddc_asked != self.bars.len() {
@@ -3195,6 +3275,13 @@ impl App {
             p.set_mixer(model(mixer.clone()));
             p.set_mixer_device(if s.sink_desc.is_empty() { "Output".into() } else { s.sink_desc.clone().into() });
             p.set_mixer_sub(match s.streams.len() { 0 => "Nothing is playing".to_string(), 1 => "1 app playing".to_string(), n => format!("{n} apps playing") }.into());
+            let devs = |l: &Vec<crate::daemon::AudioDev>| -> Vec<crate::AudioDev> {
+                l.iter().map(|d| crate::AudioDev { name: d.name.clone().into(), label: d.label.clone().into(), sub: d.sub.clone().into(), glyph: crate::glyphs::glyph(d.glyph), current: d.current, dim: d.dim }).collect()
+            };
+            p.set_out_devs(model(devs(&s.out_devs)));
+            p.set_in_devs(model(devs(&s.in_devs)));
+            p.set_in_name(s.in_devs.iter().find(|d| d.current).map(|d| d.label.clone()).unwrap_or_default().into());
+            p.set_off_cards(model(s.off_cards.iter().map(|o| crate::AudioOff { card: o.card.clone().into(), label: o.label.clone().into(), profile: o.profile.clone().into(), what: o.what.into() }).collect::<Vec<_>>()));
             p.set_mixer_chip(if s.streams.is_empty() { "Apps".to_string() } else { format!("Apps · {}", s.streams.len()) }.into());
             p.set_volume(s.volume as f32);
             p.set_muted(s.muted);
@@ -3781,7 +3868,9 @@ impl App {
         for bar in &self.bars {
             bar.bar.set_left_modules(model(left.clone()));
             bar.bar.set_right_modules(model(right.clone()));
-            bar.dock.set_right_modules(model(right.clone()));
+            // A taskbar's status area is Windows': tray, indicators, network and sound, clock,
+            // notifications. The counters and shortcuts the top bar carries stay off it.
+            bar.dock.set_right_modules(model(right.iter().filter(|m| !["updates", "mail", "drives", "power"].contains(&m.id.as_str())).cloned().collect::<Vec<_>>()));
         }
     }
 
@@ -4064,6 +4153,9 @@ impl App {
     // ── panels ───────────────────────────────────────────────────────────
 
     fn open_panel(&mut self, shell: &mut wl::Shell, qh: &QueueHandle<wl::Shell>, bar: usize, which: &str, x: f32) {
+        // The blur rules, in place before the panel maps (blur.rs).
+        let blur_mode = theme::raw()["shellBlurMode"].as_str().unwrap_or("auto").to_string();
+        self.blur.sync_now(&blur_mode);
         if let Some((b, _)) = self.open.clone() {
             if b != bar {
                 self.close_panel();
@@ -4835,8 +4927,18 @@ impl App {
             Action::DockMenu(bar, t, x) => self.dock_menu(shell, qh, bar, t, x),
             Action::ShowDesktop => crate::dock::toggle_desktop(),
             Action::TileHover(bar, t, on, x) => self.dock_hover(bar, t, on, x),
-            Action::PreviewHover(_, on) => {
+            Action::PreviewHover(bar, on) => {
                 self.prev_card_hover = on;
+                // The card is part of the dock: the pointer on it keeps the dock out, and the
+                // dock's own hide timer starts again when the pointer leaves it.
+                if let Some(b) = self.bars.get_mut(bar) {
+                    if on {
+                        b.latch = true;
+                        b.hide_at = None;
+                    } else {
+                        b.hide_at = Some(Instant::now() + Duration::from_millis(420));
+                    }
+                }
                 if on {
                     self.prev_close_at = None;
                 } else if self.prev_show.is_some() && self.prev_hover.is_none() {
@@ -4890,6 +4992,18 @@ impl App {
                 self.dock_tiles();
             }
             Action::CcPane(p) => self.set_cc_pane(&p),
+            // The default moves; the equalizer and noise suppression follow it (audiofx.rs).
+            Action::AudioUse(out, name) => {
+                let verb = if out { "set-default-sink" } else { "set-default-source" };
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("pactl").args([verb, &name]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                });
+            }
+            Action::AudioOn(card, profile) => {
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("pactl").args(["set-card-profile", &card, &profile]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                });
+            }
             Action::Wifi(on) => self.set_wifi(on),
             Action::Bt(on) => self.daemon.send(json!({ "cmd": "bt-power", "on": on })),
             Action::Join(ssid) => {
@@ -5094,7 +5208,7 @@ impl App {
         }
     }
 
-    fn toggle_launcher(&mut self, shell: &mut wl::Shell, qh: &QueueHandle<wl::Shell>) {
+    fn toggle_launcher(&mut self, shell: &mut wl::Shell, qh: &QueueHandle<wl::Shell>, spotlight: bool) {
         let m = self.look.motion;
         if self.launcher.is_open() {
             self.close_launcher(shell, false);
@@ -5108,12 +5222,15 @@ impl App {
         theme_into!(self.launcher.ui, &self.look, us);
         let raw = theme::raw();
         // The dock's pill it grows out of, if the morph is on and there is one.
-        let pill = self.bars.get(bar).filter(|_| raw["launcherMorph"].as_bool().unwrap_or(true) && !self.look.taskbar).and_then(|b| {
+        let pill = self.bars.get(bar).filter(|_| raw["launcherMorph"].as_bool().unwrap_or(true) && !self.look.taskbar && !spotlight).and_then(|b| {
             let g = b.dock_geom;
             let (w, h) = (b.dock.get_pill_width(), b.dock.get_pill_height());
             (w > 0.0 && h > 0.0).then_some(crate::launch_ui::Pill { gap: g.edge, w, h, tile: b.dock.get_tile(), icon: b.dock.get_icon_size(), pad: b.dock.get_pad_h(), left: g.left })
         });
-        self.launcher.configure(&raw, us, &user_name(), pill, self.look.bar_height);
+        self.launcher.configure(&raw, us, &user_name(), pill, self.look.bar_height, spotlight);
+        // The blur rules, in place before the surface maps (blur.rs).
+        let mode = raw["shellBlurMode"].as_str().unwrap_or("auto").to_string();
+        self.blur.sync_now(&mode);
         self.last_frame = Instant::now();
         self.launcher.open(&raw, &m, self.look.panels_grow, pill);
         self.launcher_cover_at = pill.map(|_| Instant::now() + Duration::from_millis(34));
@@ -5908,7 +6025,13 @@ impl App {
                 if !self.snips.is_empty() || self.capture.busy || self.capture.shot_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
                     eprintln!("toggleLauncher ignored during a screenshot");
                 } else {
-                    self.toggle_launcher(shell, qh);
+                    self.toggle_launcher(shell, qh, false);
+                }
+            }
+            // macOS's Spotlight (Super+Space there): the launcher's search, on its own.
+            "toggleSpotlight" => {
+                if self.snips.is_empty() && !self.capture.busy {
+                    self.toggle_launcher(shell, qh, true);
                 }
             }
             "screenshot" | "toggleCapture" | "ocr" => self.screenshot(shell, if name == "screenshot" { arg } else { name }),
@@ -5946,6 +6069,67 @@ impl App {
                 self.step_overview(shell, qh);
             }
             "toggleControlCenter" => self.toggle_from_key(shell, qh, "control"),
+            // "minimise ADDRESS": put a window away as the dock and the app's own button do.
+            // The Command shortcuts of macOS style, and what the app menu's items do.
+            "quitApp" => {
+                let class = self.active_class.clone();
+                if !class.is_empty() {
+                    for c in self.clients.iter().filter(|c| c.class == class) {
+                        crate::dock::close(&c.address);
+                    }
+                }
+            }
+            "minimiseActive" => {
+                if !self.active_addr.is_empty() {
+                    crate::dock::minimise(&self.active_addr.clone());
+                }
+            }
+            "hideApp" => {
+                let class = self.active_class.clone();
+                if !class.is_empty() {
+                    for c in self.clients.iter().filter(|c| c.class == class && !c.minimised) {
+                        crate::dock::minimise(&c.address);
+                    }
+                }
+            }
+            "cycleApp" => {
+                let class = self.active_class.clone();
+                let mut same: Vec<&crate::dock::Client> = self.clients.iter().filter(|c| c.class == class && !c.minimised).collect();
+                same.sort_by(|a, b| a.address.cmp(&b.address));
+                if same.len() > 1 {
+                    let at = same.iter().position(|c| c.address == self.active_addr).unwrap_or(0);
+                    let next = same[(at + 1) % same.len()];
+                    crate::dock::focus(&next.address, false, next.workspace);
+                }
+            }
+            // What Settings and the keybinds ask for, as the QML shell took them.
+            "reloadShell" => self.reload_shell(),
+            // The theme pushed out to the other programs again: kitty, KDE and Qt, the browser,
+            // Spotify, the cursor.
+            "syncTheming" => {
+                extras::spawn(&["hyprshell-theming", "sync"]);
+            }
+            "clearClipboard" => {
+                self.clip.3.clear();
+                self.daemon.send(json!({ "cmd": "clip-clear" }));
+                self.refresh_clip();
+            }
+            "clearHistory" => {
+                self.hist.clear();
+                self.daemon.send(json!({ "cmd": "nh-clear" }));
+                self.publish_history();
+            }
+            // "setAccent N": one of the colours by number, off the wallpaper's own.
+            "setAccent" => {
+                theme::set("accentFromWallpaper", json!(false));
+                theme::set("accent", json!(arg.parse::<i64>().unwrap_or(0)));
+            }
+            "minimise" if !arg.is_empty() => crate::dock::minimise(&format!("0x{}", arg.trim_start_matches("0x"))),
+            // "unminimise ADDRESS": bring it back to the workspace in view, and focus it.
+            "unminimise" if !arg.is_empty() => {
+                let ws = hypr::json("j/activeworkspace")["id"].as_i64().unwrap_or(1);
+                crate::dock::focus(&format!("0x{}", arg.trim_start_matches("0x")), true, ws);
+            }
             "editBar" => {
                 if self.bar_edit {
                     self.stop_bar_edit();
@@ -6343,6 +6527,8 @@ fn wire_panels(p: &Panels, q: &Queue) {
     on!(on_icon_edited, |q| Action::IconQuery(q.to_string()));
     on!(on_icon_pick, |n| Action::IconPick(n.to_string()));
     on!(on_show_pane, |k| Action::CcPane(k.to_string()));
+    on!(on_audio_use, |o, n| Action::AudioUse(o, n.to_string()));
+    on!(on_audio_on, |c, p| Action::AudioOn(c.to_string(), p.to_string()));
     on!(on_wifi, |v| Action::Wifi(v));
     on!(on_bt, |v| Action::Bt(v));
     on!(on_join, |n| Action::Join(n.to_string()));

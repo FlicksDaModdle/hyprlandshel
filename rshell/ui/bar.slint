@@ -239,6 +239,11 @@ component MediaPill inherits Rectangle {
 // The status area (Bar.qml's right end; in taskbar mode, TaskbarTray.qml at the taskbar's): tray,
 // recording / privacy / timer / updates / mail / drives, network and sound, clock, notifications, power.
 export component BarRight inherits HorizontalLayout {
+    // The clock as time over date, right-aligned, as on a Windows taskbar.
+    in property <bool> stacked-clock;
+    // The network, sound and battery as three icons, with their numbers kept for the tooltip and
+    // the control center (a Windows taskbar's quick settings).
+    in property <bool> icons-only;
     in property <string> time;
     in property <string> date;
     in property <string> net-label;
@@ -487,7 +492,7 @@ export component BarRight inherits HorizontalLayout {
                     size: Theme.u(Theme.bar-icon);
                
                 }
-                if root.net-label != "": Text {
+                if root.net-label != "" && !root.icons-only: Text {
                     vertical-alignment: center;
                     text: root.net-label;
                     color: Theme.ink2;
@@ -504,7 +509,7 @@ export component BarRight inherits HorizontalLayout {
                     size: Theme.u(Theme.bar-icon);
                
                 }
-                Text {
+                if !root.icons-only: Text {
                     vertical-alignment: center;
                     text: root.volume-label;
                     font-weight: 600;
@@ -532,7 +537,7 @@ export component BarRight inherits HorizontalLayout {
                         background: root.battery <= 15 ? Theme.accent : Theme.ink;
                     }
                 }
-                Text {
+                if !root.icons-only: Text {
                     vertical-alignment: center;
                     text: root.battery + "%";
                     font-weight: 600;
@@ -548,17 +553,23 @@ export component BarRight inherits HorizontalLayout {
             pad: 12px;
             open: root.open-panel == "calendar";
             activated(x) => { root.toggle-panel("calendar", x); }
-            Text {
+            if !root.stacked-clock: Text {
                 vertical-alignment: center;
                 text: root.time;
                 font-size: Theme.fs(Theme.u(Theme.bar-clock) / 1px);
                 font-weight: 600;
                 color: Theme.ink;
             }
-            Text {
+            if !root.stacked-clock: Text {
                 vertical-alignment: center;
                 text: root.date;
                 color: Theme.ink2;
+            }
+            if root.stacked-clock: VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+                Text { horizontal-alignment: right; text: root.time; font-size: Theme.fs(12); font-weight: 600; color: Theme.ink; }
+                Text { horizontal-alignment: right; text: root.date; font-size: Theme.fs(11); color: Theme.ink2; }
             }
         }
 

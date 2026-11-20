@@ -83,7 +83,7 @@ fn input_tree(p: &Prefs) -> Value {
             "repeat_delay": p.i("repeatDelay"),
             "numlock_by_default": p.b("numlock"),
             "follow_mouse": p.follow_mouse_now(),
-            "float_switch_override_focus": if p.s("windowMode") == "windows" { 0 } else { 1 },
+            "float_switch_override_focus": if matches!(p.s("windowMode").as_str(), "windows" | "macos") { 0 } else { 1 },
             "sensitivity": p.f("sensitivity"),
             "accel_profile": p.s("accelProfile"),
             "left_handed": p.b("leftHanded"),
@@ -320,7 +320,25 @@ pub fn focus_monitor(name: &str) {
 pub fn display_spec(p: &Prefs, name: &str) -> Option<Map<String, Value>> {
     let mons = json("monitors");
     let live = mons.as_array().and_then(|a| a.iter().find(|m| m["name"] == name)).cloned()?;
-    let want = display_map(p).get(name).cloned().unwrap_or(json!({}));
+    let map = display_map(p);
+    let mut want = map.get(name).cloned().unwrap_or(json!({}));
+    // A laptop panel is eDP-1 on one boot and eDP-2 on another: what was tuned under the other
+    // name (colour, SDR brightness) still belongs to it, for whatever this name has not got.
+    if let Some(n) = name.strip_prefix("eDP-").and_then(|n| n.parse::<u8>().ok()) {
+        let other = format!("eDP-{}", if n == 1 { 2 } else { 1 });
+        let live_other = mons.as_array().is_some_and(|a| a.iter().any(|m| m["name"] == other.as_str()));
+        if !live_other {
+            if let (Some(o), Some(w)) = (map.get(&other).and_then(|v| v.as_object()), want.as_object_mut()) {
+                for k in MONITOR_FIELDS.iter().copied().chain(["sdr_eotf", "sdrbrightness"]) {
+                    if k != "position" && !w.contains_key(k) {
+                        if let Some(v) = o.get(k) {
+                            w.insert(k.to_string(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mode = want["mode"].as_str().map(str::to_string).unwrap_or_else(|| {
         format!(
             "{}x{}@{}",
@@ -415,6 +433,12 @@ pub const ACTIONS: &[Action] = &[
         dsp: "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"toggle\" })",
         release: false,
     },
+    // Unbound until a style or you give them a key (macOS style: Command+Q, M, H and ` ).
+    ipc("spotlight", "Spotlight search", "", "toggleSpotlight", ""),
+    ipc("quit", "Quit the app", "", "quitApp", ""),
+    ipc("minimise", "Minimise the window", "", "minimiseActive", ""),
+    ipc("hide", "Hide the app", "", "hideApp", ""),
+    ipc("cycleapp", "Next window of the app", "", "cycleApp", ""),
 ];
 
 const TAP_KEYS: &[(&str, &str)] = &[("SUPER", "Super_L"), ("ALT", "Alt_L"), ("CTRL", "Control_L"), ("HYPER", "Hyper_L")];
@@ -556,6 +580,31 @@ pub fn binds_body(p: &Prefs) -> String {
     );
     lines.push(format!("local apps = {{ terminal = {}, files = {}, browser = {} }}", lua_string(TERM), lua_string(FILES), lua_string(WEB)));
     lines.push(String::new());
+    // A shortcut that moved lets go of the key it had: all of those first, so that one action
+    // taking another's old key is not undone by the other's letting go.
+    let mut unbound: Vec<String> = Vec::new();
+    for a in ACTIONS {
+        if !is_custom(p, a.key) || a.def.is_empty() {
+            continue;
+        }
+        let now = bound_accel(p, a.key);
+        if a.def == "Super_L" {
+            // The tap, bound as the modifier and its release.
+            for k in ["SUPER + Super_L", "SUPER + Super_R"] {
+                if !unbound.iter().any(|u| u == k) {
+                    unbound.push(k.into());
+                }
+            }
+            continue;
+        }
+        let was = with_mod_key(p, a.def);
+        if was != now && !unbound.contains(&was) {
+            unbound.push(was);
+        }
+    }
+    for k in &unbound {
+        lines.push(format!("pcall(hl.unbind, {})", lua_string(k)));
+    }
     let mut emitted = 0;
     for a in ACTIONS {
         if !is_custom(p, a.key) && m == "SUPER" {

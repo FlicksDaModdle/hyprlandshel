@@ -33,6 +33,8 @@ export global Theme {
     // 1 is the shell's normal speed; 0 is no animation.
     in-out property <float> speed: 1;
     in-out property <float> bounce: 0.15;
+    // Windows' buttons at the top left as three coloured dots, as on a Mac (Settings → Desktop style).
+    in-out property <bool> mac-buttons: false;
 
     pure public function fs(px: float) -> length { return round(px * font-factor) * 1px; }
     // A spring's response at the shell's speed.
@@ -819,6 +821,45 @@ export component Spinner inherits Rectangle {
     }
 }
 
+// A window's buttons: minimise, maximise, close. At the right, three quiet buttons; as on a Mac,
+// at the left, three dots that show their meaning when the pointer is over them.
+export component WindowButtons inherits Rectangle {
+    width: Theme.mac-buttons ? 66px : 2 * 2px + 3 * 30px;
+    height: Theme.mac-buttons ? 14px : 30px;
+    if !Theme.mac-buttons: HorizontalLayout {
+        spacing: 2px;
+        alignment: end;
+        IconButton { icon: "minus"; size: 30px; glyph: 16px; clicked => { Win.minimize(); } }
+        IconButton { icon: "square"; size: 30px; glyph: 14px; clicked => { Win.toggle-maximize(); } }
+        IconButton { icon: "x"; size: 30px; glyph: 16px; danger: true; clicked => { Win.close(); } }
+    }
+    // The shell's own colours, not a traffic light's: close in the accent, the other two in
+    // quieter greys. The three show what they do when the pointer is over any of them, as on a Mac.
+    if Theme.mac-buttons: cluster := Rectangle {
+        property <bool> over: dots.has-hover;
+        Rectangle {
+            x: 0px; width: 14px; height: 14px; border-radius: 7px; background: Theme.accent; border-width: 1px; border-color: Theme.edge;
+            if cluster.over: Icon { x: 3px; y: 3px; name: "x"; size: 8px; ink: Theme.ink-on-accent; acc: Theme.ink-on-accent; }
+        }
+        Rectangle {
+            x: 22px; width: 14px; height: 14px; border-radius: 7px; background: Theme.ink2; border-width: 1px; border-color: Theme.edge;
+            if cluster.over: Icon { x: 3px; y: 3px; name: "minus"; size: 8px; ink: Theme.ground; acc: Theme.ground; }
+        }
+        Rectangle {
+            x: 44px; width: 14px; height: 14px; border-radius: 7px; background: Theme.ink3; border-width: 1px; border-color: Theme.edge;
+            if cluster.over: Icon { x: 3px; y: 3px; name: "square"; size: 8px; ink: Theme.ground; acc: Theme.ground; }
+        }
+        dots := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if (self.mouse-x < 18px) { Win.close(); }
+                else if (self.mouse-x < 40px) { Win.minimize(); }
+                else { Win.toggle-maximize(); }
+            }
+        }
+    }
+}
+
 // The title row: a tick of accent, the app's glyph and name, whatever the
 // app puts in the middle, and the window's own buttons.
 export component TitleBar inherits Rectangle {
@@ -836,7 +877,9 @@ export component TitleBar inherits Rectangle {
         padding-left: 14px;
         padding-right: 8px;
         spacing: 11px;
-        VerticalLayout {
+        // On a Mac the buttons lead.
+        if Theme.mac-buttons: VerticalLayout { alignment: center; WindowButtons {} }
+        if !Theme.mac-buttons: VerticalLayout {
             alignment: center;
             Rectangle { width: 3px; height: 16px; border-radius: 2px; background: Theme.accent; }
         }
@@ -872,13 +915,7 @@ export component TitleBar inherits Rectangle {
                 }
             }
         }
-        HorizontalLayout {
-            spacing: 2px;
-            alignment: end;
-            VerticalLayout { alignment: center; IconButton { icon: "minus"; size: 30px; glyph: 16px; clicked => { Win.minimize(); } } }
-            VerticalLayout { alignment: center; IconButton { icon: "square"; size: 30px; glyph: 14px; clicked => { Win.toggle-maximize(); } } }
-            VerticalLayout { alignment: center; IconButton { icon: "x"; size: 30px; glyph: 16px; danger: true; clicked => { Win.close(); } } }
-        }
+        if !Theme.mac-buttons: VerticalLayout { alignment: center; WindowButtons {} }
     }
 }
 

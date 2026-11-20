@@ -1,0 +1,390 @@
+// Messages: your iPhone's iMessages and texts, in the shell's look. The
+// phone side is the BlueFerry backend; this is only the window.
+
+import { Theme, Icons, Win, KitWindow, TitleBar, Field, Scroll, Empty, Icon, IconButton, Button, Rule, Caption } from "@kit";
+
+export { Theme, Icons, Win }
+
+export struct ThreadRow {
+    key: string,
+    name: string,
+    initial: string,
+    snippet: string,
+    when: string,
+    unread: bool,
+    starred: bool,
+    group: bool,
+    tint: color,
+}
+
+export struct Msg {
+    text: string,
+    mine: bool,
+    time: string,
+    day: string,
+    first: bool,
+    sender: string,
+}
+
+export global Msgs {
+    in property <[ThreadRow]> threads;
+    in property <[Msg]> messages;
+    in-out property <string> current;
+    in property <string> current-name;
+    in property <bool> current-group;
+    in property <bool> current-starred;
+    in property <bool> reply-ready: true;
+    in-out property <string> search;
+    in-out property <string> draft;
+    in-out property <string> to;
+    in-out property <bool> composing: false;
+    // "" connected, else what is wrong, said plainly.
+    in property <string> problem;
+    in property <string> problem-title;
+    in property <bool> sending: false;
+    in property <string> status;
+    in property <int> bottom-request: 0;
+
+    callback pick(string);
+    callback send();
+    callback new-message();
+    callback refresh();
+    callback toggle-star();
+    callback search-edited(string);
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    in property <bool> group;
+    in property <length> size: 40px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: tint.with-alpha(Theme.dark ? 0.30 : 0.22);
+    if root.group: Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "chat"; size: root.size * 0.46; ink: root.tint; acc: root.tint; }
+    if !root.group: Text {
+        text: root.initial;
+        color: Theme.dark ? root.tint.mix(#ffffff, 0.45) : root.tint.mix(#000000, 0.35);
+        font-size: Theme.fs(root.size / 1px * 0.4);
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Bubble inherits VerticalLayout {
+    in property <Msg> m;
+    in property <bool> group;
+    in property <length> max-w;
+    property <color> mine-bg: Theme.accent;
+    property <color> theirs-bg: Theme.dark ? Theme.surface : #ffffff;
+    padding-top: m.first ? 7px : 1px;
+    if m.day != "": HorizontalLayout {
+        alignment: center;
+        padding-top: 10px;
+        padding-bottom: 8px;
+        Rectangle {
+            height: 24px;
+            width: dt.preferred-width + 22px;
+            border-radius: 12px;
+            background: Theme.dark ? Theme.surface : #ffffff;
+            border-width: 1px;
+            border-color: Theme.rule;
+            dt := Text { text: m.day; color: Theme.ink2; font-size: Theme.fs(11.5); font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    HorizontalLayout {
+        alignment: m.mine ? end : start;
+        padding-left: m.mine ? 60px : 0px;
+        padding-right: m.mine ? 0px : 60px;
+        Rectangle {
+            max-width: root.max-w;
+            height: lay.preferred-height;
+            background: m.mine ? root.mine-bg : root.theirs-bg;
+            border-radius: Theme.r-sm + 6px;
+            drop-shadow-blur: Theme.dark || m.mine ? 0px : 2px;
+            drop-shadow-color: #0000001a;
+            drop-shadow-offset-y: 1px;
+            lay := VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 7px;
+                padding-bottom: 6px;
+                spacing: 3px;
+                if root.group && !m.mine && m.first: Text {
+                    text: m.sender;
+                    color: Theme.accent;
+                    font-size: Theme.fs(12);
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: m.text;
+                    color: m.mine ? Theme.ink-on-accent : Theme.ink;
+                    font-size: Theme.fs(13.5);
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Text {
+                        text: m.time;
+                        color: m.mine ? Theme.ink-on-accent.with-alpha(0.7) : Theme.ink3;
+                        font-size: Theme.fs(10.5);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ThreadItem inherits Rectangle {
+    in property <ThreadRow> t;
+    in property <bool> selected;
+    callback clicked;
+    height: 62px;
+    border-radius: Theme.r-sm;
+    background: root.selected ? Theme.sel : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t(140); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            Avatar { initial: t.initial; tint: t.tint; group: t.group; size: 42px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: t.name;
+                    color: Theme.ink;
+                    font-size: Theme.fs(13.5);
+                    font-weight: t.unread ? 700 : 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if t.starred: Icon { name: "star"; size: 12px; ink: Theme.warn; acc: Theme.warn; }
+                Text { text: t.when; color: t.unread ? Theme.accent : Theme.ink3; font-size: Theme.fs(11.5); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: t.snippet;
+                    color: t.unread ? Theme.ink : Theme.ink3;
+                    font-size: Theme.fs(12.5);
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if t.unread: VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Theme.accent; }
+                }
+            }
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Composer inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    in property <string> placeholder: "iMessage";
+    callback send();
+    public function focus-input() { input.focus(); }
+    height: 44px;
+    border-radius: 22px;
+    background: Theme.hover;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.rule;
+    animate border-color { duration: Theme.t(180); }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 5px;
+        spacing: 8px;
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            input := TextInput {
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                single-line: true;
+                enabled: root.enabled;
+                color: Theme.ink;
+                selection-background-color: Theme.accent.transparentize(0.6);
+                font-size: Theme.fs(13.5);
+                font-family: Theme.font-family;
+                accepted => { root.send(); }
+            }
+            if input.text == "": Text {
+                width: parent.width;
+                y: (parent.height - self.height) / 2;
+                text: root.placeholder;
+                color: Theme.ink3;
+                font-size: Theme.fs(13.5);
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: input.text != "" && root.enabled ? Theme.accent : Theme.sel;
+                animate background { duration: Theme.t(160); }
+                Icon {
+                    x: (parent.width - self.width) / 2 + 1px;
+                    y: (parent.height - self.height) / 2;
+                    name: "send";
+                    size: 17px;
+                    ink: input.text != "" && root.enabled ? Theme.ink-on-accent : Theme.ink3;
+                    acc: input.text != "" && root.enabled ? Theme.ink-on-accent : Theme.ink3;
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.send(); } }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits KitWindow {
+    title: "Messages";
+    preferred-width: 1040px;
+    preferred-height: 720px;
+    callback wake();
+
+    VerticalLayout {
+        TitleBar {
+            app-name: "Messages";
+            app-icon: "chat";
+            subtitle: Msgs.composing ? "New message" : Msgs.current-name;
+        }
+        Rule {}
+        if Msgs.problem != "": Empty {
+            vertical-stretch: 1;
+            icon: "alert";
+            title: Msgs.problem-title;
+            text: Msgs.problem;
+        }
+        if Msgs.problem == "": HorizontalLayout {
+            vertical-stretch: 1;
+            Rectangle {
+                width: 330px;
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.rule; }
+                VerticalLayout {
+                    padding: 10px;
+                    padding-top: 8px;
+                    padding-right: 11px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Field {
+                            icon: "search";
+                            placeholder: "Search";
+                            text: Msgs.search;
+                            edited(t) => { Msgs.search = t; Msgs.search-edited(t); }
+                            horizontal-stretch: 1;
+                        }
+                        IconButton { icon: "plus"; size: 34px; glyph: 17px; tip: "New message"; clicked => { Msgs.new-message(); } }
+                    }
+                    Scroll {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 1px;
+                            padding-right: 6px;
+                            for t in Msgs.threads: ThreadItem {
+                                t: t;
+                                selected: !Msgs.composing && Msgs.current == t.key;
+                                clicked => { Msgs.pick(t.key); }
+                            }
+                            if Msgs.threads.length == 0: Rectangle {
+                                height: 70px;
+                                Text {
+                                    text: Msgs.search != "" ? "Nothing matches" : "No conversations yet";
+                                    color: Theme.ink3;
+                                    font-size: Theme.fs(12.5);
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                if !Msgs.composing && Msgs.current == "": Empty {
+                    vertical-stretch: 1;
+                    icon: "chat";
+                    title: "Messages";
+                    text: "Pick a conversation, or start a new one with +.";
+                }
+                if Msgs.composing: VerticalLayout {
+                    padding: 14px;
+                    padding-bottom: 0px;
+                    spacing: 10px;
+                    Field {
+                        icon: "search";
+                        placeholder: "To: a phone number, an Apple ID or a name";
+                        text <=> Msgs.to;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if !Msgs.composing && Msgs.current != "": Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    HorizontalLayout {
+                        y: 0;
+                        height: 50px;
+                        padding-left: 18px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; horizontal-stretch: 1;
+                            Text { text: Msgs.current-name; color: Theme.ink; font-size: Theme.fs(15); font-weight: 700; overflow: elide; }
+                        }
+                        IconButton { icon: "star"; size: 32px; glyph: 16px; tip: Msgs.current-starred ? "Unstar" : "Star"; clicked => { Msgs.toggle-star(); } }
+                        IconButton { icon: "refresh"; size: 32px; glyph: 16px; tip: "Refresh"; clicked => { Msgs.refresh(); } }
+                    }
+                    Rectangle { y: 50px; height: 1px; background: Theme.rule; }
+                    scroller := Scroll {
+                        y: 51px;
+                        width: parent.width;
+                        height: parent.height - 51px;
+                        property <int> bottom: Msgs.bottom-request;
+                        changed bottom => { self.viewport-y = min(0px, self.height - self.viewport-height); }
+                        VerticalLayout {
+                            alignment: end;
+                            padding-left: 22px;
+                            padding-right: 22px;
+                            padding-top: 10px;
+                            padding-bottom: 14px;
+                            spacing: 1px;
+                            for m in Msgs.messages: Bubble {
+                                m: m;
+                                group: Msgs.current-group;
+                                max-w: min(560px, (scroller.width - 44px) * 0.74);
+                            }
+                        }
+                    }
+                }
+                if Msgs.composing || Msgs.current != "": VerticalLayout {
+                    padding: 12px;
+                    padding-top: 8px;
+                    spacing: 6px;
+                    if Msgs.status != "": Text { text: Msgs.status; color: Theme.ink3; font-size: Theme.fs(11.5); horizontal-alignment: center; }
+                    composer := Composer {
+                        text <=> Msgs.draft;
+                        enabled: !Msgs.sending && (Msgs.composing || Msgs.reply-ready);
+                        placeholder: Msgs.composing || Msgs.reply-ready ? "iMessage" : "Replying to this conversation isn't possible from here";
+                        send => { Msgs.send(); }
+                    }
+                }
+            }
+        }
+    }
+}

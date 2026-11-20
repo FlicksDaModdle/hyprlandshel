@@ -31,8 +31,13 @@ export component OverviewWin inherits Window {
     property <bool> carrying: root.drag-active;
     property <int> n: root.spaces.length;
     property <int> count: root.n + (root.carrying ? 1 : 0);
-    property <int> cols: max(1, min(root.count, floor((root.width - 80px) / (root.cw + root.gap))));
-    property <int> rows: max(1, ceil(root.count / root.cols));
+    // The grid is laid out for the workspaces there are, so the cards stay put when a
+    // window is picked up; the new workspace's card takes the next slot (and the hint
+    // below makes room for it).
+    property <int> cols: max(1, min(root.n, floor((root.width - 80px) / (root.cw + root.gap))));
+    property <int> rows: max(1, ceil(root.n / root.cols));
+    property <int> rows-all: max(1, ceil(root.count / root.cols));
+    property <length> grid-h-all: root.rows-all * root.ch + (root.rows-all - 1) * root.gap;
     property <length> grid-w: root.cols * root.cw + (root.cols - 1) * root.gap;
     property <length> grid-h: root.rows * root.ch + (root.rows - 1) * root.gap;
     // The column: the heading, the grid, the hint, as QML spaces them.
@@ -41,6 +46,25 @@ export component OverviewWin inherits Window {
     property <length> grid-x: round((root.width - root.grid-w) / 2 / 1px) * 1px;
     property <length> grid-y: root.top + 15px + 26px;
 
+    // Fades and settles in as it opens.
+    property <bool> arrived: false;
+    init => { self.arrived = true; }
+    // A window dropped on a workspace flies to its card before it is moved.
+    property <bool> landing;
+    property <int> land-idx;
+    property <int> land-ws;
+    property <length> land-x;
+    property <length> land-y;
+    land := Timer {
+        interval: 200ms;
+        running: root.landing;
+        triggered => {
+            // Clearing `landing` stops the timer (its `running` follows it); setting
+            // `running` here would cut that tie and the next drop would never finish.
+            root.landing = false;
+            root.move-window(root.land-idx, root.land-ws);
+        }
+    }
     // A window being carried.
     in-out property <bool> drag-active;
     property <int> drag-idx: -1;
@@ -83,7 +107,11 @@ export component OverviewWin inherits Window {
     default-font-weight: 500;
     forward-focus: keys;
 
-    Rectangle { background: Theme.dark ? #141312 : #201e1d; opacity: Theme.dark ? 0.5 : 0.24; }
+    Rectangle {
+        background: Theme.dark ? #141312 : #201e1d;
+        opacity: root.arrived ? (Theme.dark ? 0.5 : 0.24) : 0;
+        animate opacity { duration: 220ms; easing: ease-out; }
+    }
     TouchArea { clicked => { root.cancel(); } }
 
     keys := FocusScope {
@@ -111,7 +139,6 @@ export component OverviewWin inherits Window {
 
     for ws[i] in root.spaces: card := Rectangle {
         x: root.grid-x + mod(i, root.cols) * (root.cw + root.gap);
-        y: root.grid-y + floor(i / root.cols) * (root.ch + root.gap);
         width: root.cw;
         height: root.ch;
         property <bool> drop-here: root.drag-active && root.over == i && root.drag-from != ws.id;
@@ -120,6 +147,13 @@ export component OverviewWin inherits Window {
         border-width: ws.focused || self.drop-here ? 2px : 1px;
         border-color: self.drop-here || ws.focused ? Theme.accent : Theme.edge;
         clip: true;
+        opacity: root.arrived ? 1 : 0;
+        y: root.grid-y + floor(i / root.cols) * (root.ch + root.gap) + (root.arrived ? 0px : 18px);
+        animate opacity { duration: 240ms + 30ms * min(i, 6); easing: ease-out; }
+        animate y { duration: 300ms + 30ms * min(i, 6); easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate background { duration: 150ms; }
+        animate border-color { duration: 150ms; }
+        animate border-width { duration: 150ms; }
 
         TouchArea { mouse-cursor: pointer; clicked => { root.focus-ws(ws.id); } }
 
@@ -132,7 +166,12 @@ export component OverviewWin inherits Window {
             border-radius: 5px;
             clip: true;
             background: w.has-thumb ? transparent : (w.active ? Theme.sel : Theme.hover);
-            opacity: root.drag-active && root.drag-idx == w.idx ? 0.35 : 1;
+            opacity: (root.drag-active || root.landing) && root.drag-idx == w.idx ? 0.3 : 1;
+            animate opacity { duration: 160ms; }
+            animate x { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            animate y { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            animate width { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            animate height { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
             if w.has-thumb: Image { width: parent.width; height: parent.height; source: w.thumb; image-fit: contain; }
             if !w.has-thumb && parent.width > 56px && parent.height > 26px: Rectangle {
                 property <length> gsz: min(18px, parent.height - 10px);
@@ -172,11 +211,20 @@ export component OverviewWin inherits Window {
                             let target = root.over;
                             let was-carrying = root.carrying;
                             root.drag-active = false;
-                            // Dropped on another workspace, or the new one.
+                            // Dropped on another workspace, or the new one: it flies to
+                            // the card, then is moved.
                             if (target >= 0 && target < root.n && root.spaces[target].id != root.drag-from) {
-                                root.move-window(w.idx, root.spaces[target].id);
+                                root.land-idx = w.idx;
+                                root.land-ws = root.spaces[target].id;
+                                root.land-x = root.grid-x + mod(target, root.cols) * (root.cw + root.gap) + (root.cw - root.drag-w * 0.45) / 2;
+                                root.land-y = root.grid-y + floor(target / root.cols) * (root.ch + root.gap) + (root.ch - root.drag-h * 0.45) / 2;
+                                root.landing = true;
                             } else if (target == root.n && was-carrying) {
-                                root.move-window(w.idx, root.new-ws);
+                                root.land-idx = w.idx;
+                                root.land-ws = root.new-ws;
+                                root.land-x = root.grid-x + mod(root.n, root.cols) * (root.cw + root.gap) + (root.cw - root.drag-w * 0.45) / 2;
+                                root.land-y = root.grid-y + floor(root.n / root.cols) * (root.ch + root.gap) + (root.ch - root.drag-h * 0.45) / 2;
+                                root.landing = true;
                             }
                         } else {
                             root.focus-window(w.idx);
@@ -231,7 +279,13 @@ export component OverviewWin inherits Window {
     }
 
     // The card for a workspace that doesn't exist yet, while a window is carried.
-    if root.carrying: nw := Rectangle {
+    if root.carrying || root.landing: nw := Rectangle {
+        property <bool> in: false;
+        init => { self.in = true; }
+        opacity: self.in ? 1 : 0;
+        animate opacity { duration: 200ms; easing: ease-out; }
+        animate background { duration: 150ms; }
+        animate border-color { duration: 150ms; }
         x: root.grid-x + mod(root.n, root.cols) * (root.cw + root.gap);
         y: root.grid-y + floor(root.n / root.cols) * (root.ch + root.gap);
         width: root.cw;
@@ -251,7 +305,8 @@ export component OverviewWin inherits Window {
 
     Text {
         x: 0;
-        y: root.top + 15px + 26px + root.grid-h + 26px;
+        y: root.top + 15px + 26px + root.grid-h-all + 26px;
+        animate y { duration: 260ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
         width: root.width;
         horizontal-alignment: center;
         text: "Click a window to focus it · drag it to another workspace · middle click to close · Esc to dismiss";
@@ -261,15 +316,26 @@ export component OverviewWin inherits Window {
     }
 
     // The window being carried.
-    if root.drag-active: Rectangle {
-        x: root.drag-x;
-        y: root.drag-y;
-        width: root.drag-w;
-        height: root.drag-h;
+    if root.drag-active || root.landing: Rectangle {
+        property <bool> in: false;
+        init => { self.in = true; }
+        // Held where it was grabbed; once dropped it shrinks into the card it landed on.
+        x: root.landing ? root.land-x : root.drag-x;
+        y: root.landing ? root.land-y : root.drag-y;
+        width: root.landing ? root.drag-w * 0.45 : root.drag-w;
+        height: root.landing ? root.drag-h * 0.45 : root.drag-h;
+        animate x { duration: root.landing ? 200ms : 0ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate y { duration: root.landing ? 200ms : 0ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate width { duration: 200ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate height { duration: 200ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
         border-radius: 7px;
         clip: true;
         background: Theme.sel;
-        opacity: 0.94;
+        opacity: root.landing ? 0.0 : (self.in ? 0.94 : 0.5);
+        animate opacity { duration: root.landing ? 200ms : 120ms; easing: ease-out; }
+        drop-shadow-color: #00000055;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
         if root.drag-has-thumb: Image { width: parent.width; height: parent.height; source: root.drag-thumb; image-fit: contain; }
         if !root.drag-has-thumb: Glyph { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; data: root.drag-glyph; size: min(parent.height * 0.5, 28px); ink: Theme.ink2; }
     }
