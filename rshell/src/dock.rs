@@ -392,9 +392,60 @@ pub fn pin_class(raw: &Value, cls: &str) {
     launcher::save_pinned(&list);
 }
 
+/// The class a desktop entry's windows carry: its StartupWMClass, else its file's name.
+fn entry_class(e: &launcher::Entry) -> String {
+    if e.class.is_empty() { e.id.trim_end_matches(".desktop").to_string() } else { e.class.clone() }
+}
+
+/// Whether the dock already has this application pinned.
+pub fn is_pinned_entry(raw: &Value, e: &launcher::Entry) -> bool {
+    let key = format!("app:{}", entry_class(e));
+    launcher::pinned(raw).iter().any(|p| p.key == key || (!e.exec.is_empty() && p.exec == e.exec))
+}
+
+/// Pins an application from the launcher's results, at the end of the dock.
+pub fn pin_entry(raw: &Value, e: &launcher::Entry) {
+    if is_pinned_entry(raw, e) {
+        return;
+    }
+    let cls = entry_class(e);
+    let mut names = vec![regex::escape(&cls)];
+    let stem = e.id.trim_end_matches(".desktop");
+    if !stem.is_empty() && stem != cls {
+        names.push(regex::escape(stem));
+    }
+    let mut list = launcher::pinned(raw);
+    list.push(Pinned {
+        key: format!("app:{cls}"),
+        label: e.name.clone(),
+        icon: launcher::glyph_for_class(&cls).to_string(),
+        exec: e.exec.clone(),
+        matcher: format!("^(?:{})$", names.join("|")),
+    });
+    launcher::save_pinned(&list);
+}
+
+pub fn unpin_entry(raw: &Value, e: &launcher::Entry) {
+    let key = format!("app:{}", entry_class(e));
+    let list: Vec<Pinned> = launcher::pinned(raw).into_iter().filter(|p| !(p.key == key || (!e.exec.is_empty() && p.exec == e.exec))).collect();
+    launcher::save_pinned(&list);
+}
+
 pub fn unpin(raw: &Value, key: &str) {
     let list: Vec<Pinned> = launcher::pinned(raw).into_iter().filter(|p| p.key != key).collect();
     launcher::save_pinned(&list);
+}
+
+/// Puts a pin in the slot another one holds (a drag and drop), the rest shifting.
+pub fn move_pin_to(raw: &Value, key: &str, to: usize) {
+    let mut list = launcher::pinned(raw);
+    let Some(from) = list.iter().position(|p| p.key == key) else { return };
+    let to = to.min(list.len().saturating_sub(1));
+    if to != from {
+        let p = list.remove(from);
+        list.insert(to, p);
+        launcher::save_pinned(&list);
+    }
 }
 
 pub fn move_pin(raw: &Value, key: &str, by: i32) {

@@ -135,6 +135,11 @@ component DockTile inherits Rectangle {
     callback middle();
     // The pointer on it or off, and where it is across (for the preview card).
     callback hover(bool, length);
+    // A pinned app picked up and carried: the dock reorders on the drop.
+    callback drag-start();
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+    property <bool> dragging: false;
     property <bool> hovered: t.has-hover;
     // The name's width, measured where it isn't drawn.
     measure := Text {
@@ -149,11 +154,17 @@ component DockTile inherits Rectangle {
     animate width { duration: root.mag > 1.001 ? 70ms : 330ms; easing: root.mag > 1.001 ? ease-out : cubic-bezier(0.25, 1.3, 0.4, 1); }
     height: tile;
     border-radius: root.taskbar ? 6px : Theme.r-cap;
+    opacity: root.dragging ? 0.35 : 1;
+    // The fill fades by its colour, as a rectangle's can. (A path faded by its opacity or its
+    // colour is drawn wrongly by the software renderer part-way: a bright disc, bigger than
+    // the tile, for as long as it takes.)
     background: data.accent ? Theme.accent
         : root.taskbar ? (data.active ? (t.has-hover ? Theme.sel.mix(Theme.ink, 0.9) : Theme.sel) : t.has-hover ? Theme.hover : transparent)
         : data.active ? Theme.sel : t.has-hover ? Theme.hover : transparent;
     animate background { duration: 160ms; }
     // The ring round the focused app's tile: a stroked path, smooth at a fractional scale.
+    // The ring round the focused app's tile: a stroked path, smooth at a fractional scale. It is
+    // there or not, never faded (see the fill above).
     if data.active && !data.accent && !root.taskbar: Outline { width: 100%; height: 100%; radius: Theme.r-cap; thickness: 1px; ink: Theme.seam; }
 
     HorizontalLayout {
@@ -228,11 +239,40 @@ component DockTile inherits Rectangle {
     }
 
     t := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+        property <bool> armed: false;
+        property <bool> was-drag: false;
+        property <length> sx;
+        property <length> sy;
         changed has-hover => { root.hover(self.has-hover, root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2); }
-        moved => { root.pointed(self.mouse-x / max(1px, self.width)); }
-        clicked => { root.activated(root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2); }
+        moved => {
+            root.pointed(self.mouse-x / max(1px, self.width));
+            if (self.pressed && self.armed) {
+                if (!root.dragging && (abs(self.mouse-x - self.sx) > 8px || abs(self.mouse-y - self.sy) > 8px)) {
+                    root.dragging = true;
+                    root.drag-start();
+                }
+                if (root.dragging) { root.drag-move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            }
+        }
+        clicked => {
+            if (self.was-drag) { self.was-drag = false; } else {
+                root.activated(root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2);
+            }
+        }
         pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.armed = root.data.kind == "pin";
+                self.was-drag = false;
+                self.sx = self.mouse-x;
+                self.sy = self.mouse-y;
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging) {
+                root.dragging = false;
+                self.armed = false;
+                self.was-drag = true;
+                root.drag-end(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
                 root.secondary(root.left ? root.absolute-position.y + root.height / 2 : root.absolute-position.x + root.width / 2);
             }
@@ -324,6 +364,20 @@ export component Dock inherits Window {
     out property <length> win-h: root.height;
     out property <length> pill-y: pill.y;
     callback activate(int, length);
+    // A pinned app dragged from one tile to another's place.
+    callback reorder(int, int);
+    function finish-drag() {
+        if (root.drag-from >= 0 && root.drag-over >= 0 && root.drag-over != root.drag-from) { root.reorder(root.drag-from, root.drag-over); }
+        root.drag-from = -1;
+        root.drag-over = -1;
+    }
+    // Which tile is being carried (-1: none), and which it is over.
+    property <int> drag-from: -1;
+    property <int> drag-over: -1;
+    property <length> drag-x;
+    property <length> drag-y;
+    property <GlyphData> drag-glyph;
+    out property <bool> dragging: root.drag-from >= 0;
     callback secondary(int, length);
     callback middle(int);
     callback hovered(bool);
@@ -384,6 +438,17 @@ export component Dock inherits Window {
                 spacing: root.gap;
                 for d[i] in root.tiles: Rectangle {
                     width: d.kind == "divider" ? 7px : tile.width;
+                    property <bool> over: root.drag-from >= 0 && d.kind == "pin" && root.drag-x >= self.absolute-position.x && root.drag-x < self.absolute-position.x + self.width + root.gap;
+                    changed over => { if (self.over) { root.drag-over = i; } }
+                    // Where it will land.
+                    if self.over && root.drag-from != i: Rectangle {
+                        x: root.drag-from < i ? parent.width + root.gap / 2 - 1.5px : -root.gap / 2 - 1.5px;
+                        y: 4px;
+                        width: 3px;
+                        height: parent.height - 8px;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                    }
                     if d.kind == "divider": Rectangle {
                         x: 3px;
                         y: (root.tile - 26px) / 2;
@@ -404,6 +469,9 @@ export component Dock inherits Window {
                         secondary(x) => { root.secondary(i, x); }
                         middle => { root.middle(i); }
                         hover(on, x) => { root.tile-hover(i, on, x); }
+                        drag-start => { root.drag-from = i; root.drag-over = i; root.drag-glyph = d.glyph; }
+                        drag-move(x, y) => { root.drag-x = x; root.drag-y = y; }
+                        drag-end(x, y) => { root.finish-drag(); }
                         lift: root.pad-v;
                     }
                 }
@@ -418,6 +486,16 @@ export component Dock inherits Window {
                 spacing: root.gap;
                 for d[i] in root.tiles: Rectangle {
                     height: d.kind == "divider" ? 7px : root.tile;
+                    property <bool> over: root.drag-from >= 0 && d.kind == "pin" && root.drag-y >= self.absolute-position.y && root.drag-y < self.absolute-position.y + self.height + root.gap;
+                    changed over => { if (self.over) { root.drag-over = i; } }
+                    if self.over && root.drag-from != i: Rectangle {
+                        y: root.drag-from < i ? parent.height + root.gap / 2 - 1.5px : -root.gap / 2 - 1.5px;
+                        x: 4px;
+                        height: 3px;
+                        width: parent.width - 8px;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                    }
                     if d.kind == "divider": Rectangle {
                         x: (root.tile - 26px) / 2;
                         y: 3px;
@@ -435,6 +513,9 @@ export component Dock inherits Window {
                         secondary(y) => { root.secondary(i, y); }
                         middle => { root.middle(i); }
                         hover(on, x) => { root.tile-hover(i, on, x); }
+                        drag-start => { root.drag-from = i; root.drag-over = i; root.drag-glyph = d.glyph; }
+                        drag-move(x, y) => { root.drag-x = x; root.drag-y = y; }
+                        drag-end(x, y) => { root.finish-drag(); }
                         lift: root.pad-h;
                     }
                 }
@@ -500,5 +581,28 @@ export component Dock inherits Window {
         pick(i) => { root.preview-pick(i); }
         close(i) => { root.preview-close(i); }
         hovered(on) => { root.preview-hover(on); }
+    }
+
+    // The app being carried, under the pointer.
+    if root.drag-from >= 0: Rectangle {
+        x: root.drag-x - self.width / 2;
+        y: root.drag-y - self.height / 2;
+        width: root.tile;
+        height: root.tile;
+        border-radius: root.taskbar ? 6px : Theme.r-cap;
+        background: Theme.sel;
+        border-width: 1px;
+        border-color: Theme.edge;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 4px;
+        Glyph {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            data: root.drag-glyph;
+            size: root.icon-size;
+            ink: Theme.ink;
+            accent: Theme.accent;
+        }
     }
 }

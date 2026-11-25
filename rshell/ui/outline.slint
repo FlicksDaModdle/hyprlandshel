@@ -23,6 +23,8 @@ export component Outline inherits Path {
     stroke: root.ink;
     stroke-width: root.thickness;
     stroke-line-join: round;
+    // `fill` is the path's own: the same shape, so the fill and the line meet exactly (a
+    // rectangle's own background has its own, differently rounded, edge).
     fill: transparent;
     commands: "M " + (root.x0 + root.r) + " " + root.y0
         + " L " + (root.x1 - root.r) + " " + root.y0

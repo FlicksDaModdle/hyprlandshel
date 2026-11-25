@@ -26,6 +26,7 @@ mod extras;
 mod osk;
 mod plugins;
 mod timers;
+mod tzauto;
 mod glyphs;
 mod iconpick;
 mod greetd;

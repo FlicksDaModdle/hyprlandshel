@@ -94,6 +94,14 @@ export component Launcher inherits Window {
     callback dismiss-into-dock();
     callback toggle-power();
     callback power(string);
+    // Right-click on a result: the menu for it (whether it can be pinned is answered in menu-app / menu-pinned).
+    callback result-menu(int);
+    callback pin-result(int);
+    in property <bool> menu-app;
+    in property <bool> menu-pinned;
+    property <int> menu-row: -1;
+    property <length> menu-x;
+    property <length> menu-y;
 
     property <bool> listing: root.query != "" || root.show-all;
     // Typing goes to the search field from the moment it opens.
@@ -509,6 +517,14 @@ export component Launcher inherits Window {
                                 mouse-cursor: pointer;
                                 moved => { root.hover(i); }
                                 clicked => { root.run-result(i); }
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                        root.menu-x = self.absolute-position.x + self.mouse-x;
+                                        root.menu-y = self.absolute-position.y + self.mouse-y;
+                                        root.menu-row = i;
+                                        root.result-menu(i);
+                                    }
+                                }
                             }
                         }
                         if root.results.length == 0: Text {
@@ -679,5 +695,48 @@ export component Launcher inherits Window {
         border-radius: Theme.r-cap;
         border-width: 1px;
         border-color: Theme.edge;
+    }
+
+    // Right-click on an app in the results: pin it to the dock, or take it off.
+    if root.menu-row >= 0 && root.menu-app: TouchArea {
+        clicked => { root.menu-row = -1; }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { root.menu-row = -1; }
+        }
+    }
+    if root.menu-row >= 0 && root.menu-app: Rectangle {
+        x: max(8px, min(root.menu-x, root.width - self.width - 8px));
+        y: max(8px, min(root.menu-y, root.height - self.height - 8px));
+        width: 196px;
+        height: 40px;
+        border-radius: Theme.r-sm;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.edge;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000055;
+        drop-shadow-offset-y: 4px;
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            border-radius: Theme.r-sm - 3px;
+            background: pinbtn.has-hover ? Theme.hover : transparent;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.menu-pinned ? "Unpin from dock" : "Pin to dock";
+                color: Theme.ink;
+                font-size: Theme.fs(13);
+                font-weight: 500;
+            }
+            pinbtn := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pin-result(root.menu-row); root.menu-row = -1; }
+            }
+        }
     }
 }

@@ -127,6 +127,7 @@ pub enum Action {
     ToastHover(bool),
     DockActivate(usize, usize),
     DockMenu(usize, usize, f32),
+    DockMove(usize, usize, usize),
     DockMiddle(usize, usize),
     TileHover(usize, usize, bool, f32),
     ShowDesktop,
@@ -464,6 +465,9 @@ struct BarOn {
     latch: bool,
     hide_at: Option<Instant>,
     dock_tiles: Vec<crate::dock::Tile>,
+    /// The tiles the dock shows, kept and changed in place: a new model each time would rebuild
+    /// every tile, and the focused one's highlight would pop in instead of moving.
+    dock_model: Rc<VecModel<crate::DockTileData>>,
     dock_input: Vec<(i32, i32, i32, i32)>,
     /// Over a fullscreen window: on the overlay layer, keeping no room.
     over: bool,
@@ -893,6 +897,8 @@ pub struct App {
     /// Screen corners: (monitor, which, its window, its surface), and what
     /// they were made for, to know when to make them again.
     corners: Vec<(String, i32, crate::Corner, usize)>,
+    /// When each pinned app was last started from the dock, by its key.
+    launched: HashMap<String, Instant>,
     corners_for: Option<(Vec<(String, bool)>, u32, [bool; 4])>,
     lock_wanted: bool,
     logind: Receiver<&'static str>,
@@ -928,6 +934,7 @@ impl App {
         let (updates_now, updates_now_rx) = channel();
         extras::updates(extras_tx.clone(), updates_now_rx, w());
         extras::mail(extras_tx, w());
+        crate::tzauto::start();
 
         let look = theme::load();
         let look_stamp = theme::modified();
@@ -982,6 +989,8 @@ impl App {
             wire_taskbar(&dock, i, &actions);
             theme_into!(dock, &look, us);
             dock.set_us(us);
+            let dock_model: Rc<VecModel<crate::DockTileData>> = Rc::new(VecModel::default());
+            dock.set_tiles(ModelRc::from(dock_model.clone()));
             dock.set_preview_scale(preview_scale(&theme::raw()));
             dock.set_magnify(dock_magnify(&theme::raw()));
             {
@@ -989,6 +998,8 @@ impl App {
                 dock.on_activate(move |t, _| q.borrow_mut().push(Action::DockActivate(i, t as usize)));
                 let q = actions.clone();
                 dock.on_secondary(move |t, x| q.borrow_mut().push(Action::DockMenu(i, t as usize, x)));
+                let q = actions.clone();
+                dock.on_reorder(move |from, to| q.borrow_mut().push(Action::DockMove(i, from as usize, to as usize)));
                 let q = actions.clone();
                 dock.on_middle(move |t| q.borrow_mut().push(Action::DockMiddle(i, t as usize)));
                 let q = actions.clone();
@@ -1040,6 +1051,7 @@ impl App {
                 latch: false,
                 hide_at: None,
                 dock_tiles: Vec::new(),
+                dock_model,
                 dock_input: Vec::new(),
                 over: false,
                 fullscreen: false,
@@ -1281,6 +1293,7 @@ impl App {
             pending_input: Vec::new(),
             lock: crate::lock::Lock::new(&wake),
             corners: Vec::new(),
+            launched: HashMap::new(),
             corners_for: None,
             lock_wanted: false,
             logind: crate::lock::watch_logind(&wake),
@@ -1887,7 +1900,15 @@ impl App {
                     d
                 })
                 .collect();
-            b.dock.set_tiles(model(rows));
+            if slint::Model::row_count(&*b.dock_model) == rows.len() {
+                for (i, r) in rows.into_iter().enumerate() {
+                    if slint::Model::row_data(&*b.dock_model, i).as_ref() != Some(&r) {
+                        slint::Model::set_row_data(&*b.dock_model, i, r);
+                    }
+                }
+            } else {
+                b.dock_model.set_vec(rows);
+            }
             b.dock_tiles = tiles;
         }
         self.publish_dock_targets();
@@ -1970,7 +1991,7 @@ impl App {
             }
             let g = b.dock_geom;
             let hides = g.hides || b.fullscreen;
-            let revealed = !hides || b.latch || launcher_here == Some(i) || (held && focused == i) || panel_on == Some(i) || b.panel_surface.is_some();
+            let revealed = !hides || b.latch || launcher_here == Some(i) || (held && focused == i) || panel_on == Some(i) || b.panel_surface.is_some() || b.dock.get_dragging();
             b.dock.set_covered(covering && focused == i);
             if !revealed && b.dock.get_preview_open() || (launcher_here == Some(i) && self.prev_show.is_some()) {
                 close_prev = true;
@@ -2284,7 +2305,16 @@ impl App {
             Tile::Divider => {}
             Tile::Pin { index, windows } => {
                 if windows.is_empty() {
-                    if let Some(argv) = self.pinned.get(index).and_then(crate::dock::command_for) {
+                    let Some(p) = self.pinned.get(index) else { return };
+                    // Started a moment ago and its window not there yet: a second click is
+                    // impatience, not a second window. (An app open on another workspace
+                    // still gets a new window here: the dock shows this workspace's.)
+                    let now = Instant::now();
+                    if self.launched.get(&p.key).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(6)) {
+                        return;
+                    }
+                    if let Some(argv) = crate::dock::command_for(p) {
+                        self.launched.insert(p.key.clone(), now);
                         crate::launcher::launch(&argv, "");
                     }
                 } else {
@@ -2339,6 +2369,16 @@ impl App {
             }
             _ => return None,
         })
+    }
+
+    /// A pinned app dropped on another pinned app's place: it takes that slot.
+    fn dock_move(&mut self, bar: usize, from: usize, to: usize) {
+        use crate::dock::Tile;
+        let Some(b) = self.bars.get(bar) else { return };
+        let (Some(Tile::Pin { index: a, .. }), Some(Tile::Pin { index: z, .. })) = (b.dock_tiles.get(from), b.dock_tiles.get(to)) else { return };
+        let Some(key) = self.pinned.get(*a).map(|p| p.key.clone()) else { return };
+        crate::dock::move_pin_to(&theme::raw(), &key, *z);
+        self.dock_tiles();
     }
 
     fn dock_menu(&mut self, shell: &mut wl::Shell, qh: &QueueHandle<wl::Shell>, bar: usize, t: usize, x: f32) {
@@ -4274,6 +4314,9 @@ impl App {
             host.dock.set_open_panel("".into());
             host.closing = true;
             host.anim.hide(grows, &m);
+            // The dock was held in view by the panel (and, for its own menu, by the pointer
+            // having been on it): it goes after a moment unless the pointer is on it again.
+            host.hide_at = Some(Instant::now() + Duration::from_millis(500));
             // Clicks go through to what's under it while it fades.
             if let Some(id) = host.panel_surface {
                 shell_input_off(id, &mut self.pending_input);
@@ -4930,6 +4973,7 @@ impl App {
             }
             Action::DockActivate(bar, t) => self.dock_activate(shell, qh, bar, t),
             Action::DockMenu(bar, t, x) => self.dock_menu(shell, qh, bar, t, x),
+            Action::DockMove(bar, from, to) => self.dock_move(bar, from, to),
             Action::ShowDesktop => crate::dock::toggle_desktop(),
             Action::TileHover(bar, t, on, x) => self.dock_hover(bar, t, on, x),
             Action::PreviewHover(bar, on) => {
@@ -5314,6 +5358,7 @@ impl App {
                 close(self, shell);
                 self.power(&k);
             }
+            Wants::Repin => self.dock_tiles(),
             Wants::Command(k) => {
                 close(self, shell);
                 match k {

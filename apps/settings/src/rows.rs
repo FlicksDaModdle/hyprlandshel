@@ -261,6 +261,7 @@ pub const PANES: &[(&str, &str, &str, &str)] = &[
     ("Keyboard", "keyboard", "", "Layout, key repeat and the modifier behaviour libinput exposes."),
     ("Mouse", "mouse", "", "Pointer speed, acceleration profile, buttons and wheel."),
     ("Touchpad", "touchpad", "", "Tapping, scrolling, palm rejection and click behaviour."),
+    ("Date & time", "clock", "", "The time zone, the clock, and whether this laptop sets them from the network and where it is."),
     ("Network", "wifi", "Wi-Fi & network", "Wi-Fi networks — joining, university sign-in, saved networks and connection details."),
     ("Bluetooth", "bluetooth", "", "Your devices, and adding new ones."),
     ("Sound", "volume", "", "Devices, levels, balance, connectors and modes, each app\u{2019}s volume and output."),
@@ -302,7 +303,7 @@ pub fn categories() -> Vec<Category> {
             id: "System",
             icon: "monitor",
             note: "Displays, sound, notifications and power.",
-            items: [&["Display", "Sound", "Notifications", "Power"][..], if rog { &["Laptop"] } else { &[] }].concat(),
+            items: [&["Display", "Sound", "Notifications", "Date & time", "Power"][..], if rog { &["Laptop"] } else { &[] }].concat(),
         },
         Category { id: "Connections", icon: "wifi", note: "Wi-Fi and Bluetooth.", items: vec!["Network", "Bluetooth"] },
         Category { id: "Input", icon: "keyboard", note: "Keyboard, mouse and touchpad.", items: vec!["Keyboard", "Mouse", "Touchpad"] },
@@ -389,6 +390,7 @@ pub fn rows_for(pane: &str, c: &Ctx) -> Vec<Spec> {
         "Sound" => vec![panel("sound")],
         "Laptop" => laptop(c),
         "Power" => power(p),
+        "Date & time" => datetime(p),
         "Hyprland" => hyprland(p),
         "Keyboard" => keyboard(p),
         "Mouse" => mouse(p),
@@ -2051,6 +2053,70 @@ fn hyprland(p: &Prefs) -> Vec<Spec> {
         .adv(),
     ])
     .collect()
+}
+
+fn timedate(key: &str) -> String {
+    system::run("timedatectl", &["show", "-p", key, "--value"]).unwrap_or_default()
+}
+
+fn datetime(p: &Prefs) -> Vec<Spec> {
+    let zone = timedate("Timezone");
+    let ntp = timedate("NTP") == "yes";
+    let local_rtc = timedate("LocalRTC") == "yes";
+    let auto = p.b("tzAuto");
+    let now = system::run("date", &["+%A %-d %B %Y, %H:%M  (%Z, UTC%:z)"]).unwrap_or_default();
+    let mut r = vec![
+        info("Now", "What this laptop thinks it is", &now),
+        toggle_with(
+            "Set time zone automatically",
+            "Looks up where you are from your internet address when the network changes, and switches the zone. A VPN can make it pick the VPN\u{2019}s country",
+            auto,
+            |c, v| {
+                c.set("tzAuto", json!(v));
+            },
+        ),
+    ];
+    if auto {
+        r.push(info("Time zone", "Follows your location while the switch above is on", &zone));
+    } else {
+        let mut zones: Vec<String> = system::run("timedatectl", &["list-timezones"]).unwrap_or_default().lines().map(String::from).collect();
+        if zones.is_empty() {
+            zones.push(zone.clone());
+        }
+        r.push(menu_with("Time zone", "Used by the bar, calendar, lock screen and every app", zones, &zone, |c, v| {
+            if system::run("timedatectl", &["set-timezone", &v]).is_none() {
+                c.ui.toast = Some("Couldn\u{2019}t change the time zone \u{2014} polkit refused it".into());
+            }
+        }));
+    }
+    r.push(toggle_with("Set time automatically", "Keeps the clock right over the network (NTP)", ntp, |c, v| {
+        if system::run("timedatectl", &["set-ntp", if v { "true" } else { "false" }]).is_none() {
+            c.ui.toast = Some("Couldn\u{2019}t change the time service".into());
+        }
+    }));
+    if !ntp {
+        r.push(text("Set date and time", "Year-month-day, then the time \u{2014} for example 2026-11-25 14:30", "", "2026-11-25 14:30", "Set", |c, v| {
+            let v: String = v.chars().filter(|ch| ch.is_ascii_digit() || matches!(ch, '-' | ':' | ' ')).collect();
+            let v = if v.matches(':').count() == 1 { format!("{v}:00") } else { v };
+            if system::run("timedatectl", &["set-time", &v]).is_none() {
+                c.ui.toast = Some("That isn\u{2019}t a date and time I can set".into());
+            }
+        }));
+    }
+    r.push(seg_with("Clock format", "24-hour, or 12-hour with meridiem", &[("24 h", "24"), ("12 h", "12")], if p.b("clock24") { "24" } else { "12" }, |c, v| {
+        c.set("clock24", json!(v == "24"))
+    }));
+    r.push(toggle_with(
+        "Hardware clock in local time",
+        "On if Windows shares this laptop (it keeps local time); off is the Linux norm and copes with zone and daylight-saving changes",
+        local_rtc,
+        |c, v| {
+            if system::run("timedatectl", &["set-local-rtc", if v { "1" } else { "0" }]).is_none() {
+                c.ui.toast = Some("Couldn\u{2019}t change the hardware clock mode".into());
+            }
+        },
+    ));
+    r
 }
 
 fn keyboard(p: &Prefs) -> Vec<Spec> {

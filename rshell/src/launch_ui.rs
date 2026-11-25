@@ -19,6 +19,8 @@ pub enum Act {
     RunResult(i32),
     OpenRecent(i32),
     Hover(i32),
+    ResultMenu(i32),
+    PinResult(i32),
     ShowAll(bool),
     Page(i32),
     Close,
@@ -47,6 +49,8 @@ pub enum Wants {
     Command(&'static str),
     /// A session action (lock, suspend …), from the power menu.
     Power(String),
+    /// The dock's pins changed (an app pinned or unpinned from the results).
+    Repin,
 }
 
 /// The dock's pill on the screen the launcher opens on, logical px (the morph's start and end).
@@ -118,6 +122,8 @@ impl Host {
         on!(on_run_result, |i| Act::RunResult(i));
         on!(on_open_recent, |i| Act::OpenRecent(i));
         on!(on_hover, |i| Act::Hover(i));
+        on!(on_result_menu, |i| Act::ResultMenu(i));
+        on!(on_pin_result, |i| Act::PinResult(i));
         on!(on_set_show_all, |b| Act::ShowAll(b));
         on!(on_set_page, |p| Act::Page(p));
         on!(on_dismiss, | | Act::Close);
@@ -640,6 +646,27 @@ impl Host {
                 if let Some(r) = self.recent.get(i.max(0) as usize) {
                     launcher::launch(&["xdg-open".into(), r.path.clone()], "");
                     return Wants::Close;
+                }
+            }
+            Act::ResultMenu(i) => {
+                let entry = match self.hits.get(i.max(0) as usize) {
+                    Some(Hit::App(e)) => self.entries.get(*e).cloned(),
+                    _ => None,
+                };
+                self.ui.set_menu_app(entry.is_some());
+                self.ui.set_menu_pinned(entry.as_ref().is_some_and(|e| crate::dock::is_pinned_entry(&crate::theme::raw(), e)));
+            }
+            Act::PinResult(i) => {
+                if let Some(Hit::App(e)) = self.hits.get(i.max(0) as usize).cloned() {
+                    if let Some(entry) = self.entries.get(e).cloned() {
+                        let raw = crate::theme::raw();
+                        if crate::dock::is_pinned_entry(&raw, &entry) {
+                            crate::dock::unpin_entry(&raw, &entry);
+                        } else {
+                            crate::dock::pin_entry(&raw, &entry);
+                        }
+                        return Wants::Repin;
+                    }
                 }
             }
             Act::Hover(i) => {
