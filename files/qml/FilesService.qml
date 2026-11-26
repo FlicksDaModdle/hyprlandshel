@@ -1212,8 +1212,11 @@ QtObject {
     }
 
     // An empty file, the way Explorer's New > Text Document works.
-    function newFile(path) {
-        run(["sh", "-c", '[ -e "$1" ] && exit 1; : > "$1"', "new-file", path],
+    // `body` is what it starts with (a script's shebang, a page's skeleton);
+    // `exec` makes it runnable. Never overwrites: an existing name fails.
+    function newFile(path, body, exec) {
+        run(["sh", "-c", '[ -e "$1" ] && exit 1; printf "%s" "$2" > "$1" || exit 1; [ "$3" = 1 ] && chmod +x -- "$1"; exit 0',
+             "new-file", path, body || "", exec ? "1" : "0"],
             root.parent(path));
     }
 

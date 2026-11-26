@@ -47,6 +47,34 @@ QtObject {
     property string renaming: ""
     property bool creatingFolder: false
     property bool creatingFile: false
+    // What the new file starts as, set by startNew(): its suggested name,
+    // contents, whether it is runnable, and the glyph its tile wears.
+    property string newName: "New text document.txt"
+    property string newBody: ""
+    property bool newExec: false
+    property string newIcon: "file"
+
+    // The things the New menu makes. Folder is first and is not a file.
+    readonly property var newKinds: [
+        { n: "Folder", icon: "folder", folder: true },
+        { n: "Text document", icon: "file", name: "New text document.txt", body: "" },
+        { n: "Markdown note", icon: "file", name: "Untitled.md", body: "# \n" },
+        { n: "Shell script", icon: "terminal", name: "script.sh", body: "#!/bin/sh\nset -eu\n\n", exec: true },
+        { n: "Python script", icon: "terminal", name: "script.py", body: "#!/usr/bin/env python3\n\n", exec: true },
+        { n: "HTML page", icon: "globe", name: "index.html", body: "<!doctype html>\n<html>\n<head>\n  <meta charset=\"utf-8\">\n  <title></title>\n</head>\n<body>\n\n</body>\n</html>\n" },
+        { n: "JSON file", icon: "file", name: "data.json", body: "{}\n" },
+        { n: "Empty file", icon: "file", name: "Untitled", body: "" }
+    ]
+    function startNew(kind) {
+        root.creatingFolder = !!kind.folder;
+        root.creatingFile = !kind.folder;
+        if (!kind.folder) {
+            root.newName = kind.name;
+            root.newBody = kind.body || "";
+            root.newExec = !!kind.exec;
+            root.newIcon = kind.icon;
+        }
+    }
     property bool confirmingEmpty: false
 
     // Filtering the folder you are in, the way both Nautilus and Explorer
@@ -428,7 +456,7 @@ QtObject {
         root.creatingFile = false;
         if (!name) return;
         const path = root.svc.join(root.cwd, name);
-        if (wasFile) root.svc.newFile(path);
+        if (wasFile) root.svc.newFile(path, root.newBody, root.newExec);
         else root.svc.makeDirectory(path);
     }
 

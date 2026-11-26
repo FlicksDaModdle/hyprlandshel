@@ -17,6 +17,22 @@ PanelSurface {
     // What was right-clicked: an entry, or null for the background.
     property var target: null
     property bool open: false
+    // Opened from the toolbar's New button: only the things to make.
+    property bool newMode: false
+
+    // One entry per thing New can make, for the toolbar button and for the
+    // folder's own right-click menu.
+    function newItems() {
+        return menu.app.newKinds.map(k => ({ n: k.n, icon: k.icon, run: () => menu.app.startNew(k) }));
+    }
+    function openNew(x, y) {
+        menu.subs = [];
+        menu.target = null;
+        menu.newMode = true;
+        menu.atX = x;
+        menu.atY = y;
+        menu.open = true;
+    }
 
     showSeam: false
     // Liquid: it swells out of where it was opened, width a beat ahead of
@@ -34,6 +50,7 @@ PanelSurface {
     implicitHeight: column.implicitHeight + 12
 
     function openAt(x, y, entry) {
+        menu.newMode = false;
         menu.subs = [];
         menu.target = entry || null;
         // Right-clicking something outside the selection makes it the
@@ -114,6 +131,8 @@ PanelSurface {
         const out = [];
         const t = menu.target;
 
+        if (menu.newMode) return menu.newItems();
+
         if (menu.app.inTrash) {
             if (t) {
                 out.push({ n: "Restore" + (count > 1 ? " " + count + " items" : ""),
@@ -181,8 +200,7 @@ PanelSurface {
         } else {
             out.push({ n: "New folder", icon: "plus",
                        run: () => menu.app.creatingFolder = true });
-            out.push({ n: "New file", icon: "file",
-                       run: () => menu.app.creatingFile = true });
+            out.push({ n: "New", icon: "plus", sub: menu.newItems().slice(1) });
             if (menu.svc.hasClipboard)
                 out.push({ n: "Paste", icon: "download",
                            run: () => menu.app.pasteHere() });

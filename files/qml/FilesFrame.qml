@@ -1098,6 +1098,15 @@ PanelSurface {
                     font.weight: Font.DemiBold
                     color: Appearance.inkOnAccent
                 }
+
+                MonoIcon {
+                    visible: !toolbar.compact
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "chevronDown"
+                    size: 14
+                    inkColor: Appearance.inkOnAccent
+                    monochrome: true
+                }
             }
 
             MouseArea {
@@ -1105,7 +1114,13 @@ PanelSurface {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: frame.app.creatingFolder = true
+                onClicked: {
+                    // Under the button, its right edge on the button's.
+                    const host = frame.app.menuLayer;
+                    if (!host || !frame.app.menu) { frame.app.creatingFolder = true; return; }
+                    const p = newButton.mapToItem(host, newButton.width, newButton.height + 6);
+                    frame.app.menu.openNew(p.x - frame.app.menu.implicitWidth, p.y);
+                }
             }
         }
 
