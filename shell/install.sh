@@ -192,12 +192,14 @@ else
     add_pkg "$(pkg hyprland hyprland hyprland hyprland)"
 fi
 
+# The shell is the Rust one (hyprshell-rs) and needs nothing from Quickshell.
+# The older QML shell is still installed as a fallback it can fall back on
+# if the Rust one ever fails to start; it is optional.
 if command -v qs >/dev/null 2>&1; then
     QSVER="$(qs --version 2>/dev/null | sed -n 1p)"
-    ok "quickshell (qs)" "${QSVER:-installed}"
+    ok "quickshell (qs)" "${QSVER:-installed} — the fallback shell"
 else
-    fail "quickshell (qs)" "not installed — see https://quickshell.org/docs/guide/install"
-    MISSING_REQUIRED=$((MISSING_REQUIRED + 1))
+    warn "quickshell (qs)" "not installed — only the fallback shell needs it; the Rust shell does not"
 fi
 
 if command -v fc-list >/dev/null 2>&1 && fc-list 2>/dev/null | grep -qi inter; then
@@ -217,6 +219,18 @@ else
 fi
 
 head1 "Optional — each one only affects the feature named"
+# What the Rust shell is built against (headers, not just the libraries).
+if command -v pkg-config >/dev/null 2>&1; then
+    for _lib in "pam:pam-devel:pam:libpam0g-dev:pam-devel:pam" "xkbcommon:libxkbcommon:libxkbcommon:libxkbcommon-dev:libxkbcommon-devel:libxkbcommon" "fontconfig:fontconfig:fontconfig:libfontconfig-dev:fontconfig-devel:fontconfig-devel" "wayland-client:wayland:wayland:libwayland-dev:wayland-devel:wayland-devel"; do
+        IFS=: read -r _pc _arch _unused _deb _fed _sus <<<"$_lib"
+        if pkg-config --exists "$_pc" 2>/dev/null; then ok "lib$_pc" "headers present"; else
+            [ "$_pc" = pam ] && [ -e /usr/include/security/pam_appl.h ] && { ok "libpam" "headers present"; continue; }
+            warn "lib$_pc" "headers missing — needed to build the shell"; add_pkg "$(pkg "$_arch" "$_deb" "$_fed" "$_sus")"
+        fi
+    done
+else
+    need pkg-config required "finds the libraries the shell is built against" pkgconf pkg-config pkgconf-pkg-config pkg-config
+fi
 need nmcli         optional "Wi-Fi tile, Network pane"   networkmanager network-manager NetworkManager NetworkManager
 need bluetoothctl  optional "Bluetooth tile and pane"    bluez-utils bluez bluez bluez
 # hyprshell-daemon and the cursor builder (rust/): Bluetooth pairing and
@@ -225,7 +239,7 @@ need bluetoothctl  optional "Bluetooth tile and pane"    bluez-utils bluez bluez
 # laptop controls, and the accent cursor drawn with resvg. Without cargo
 # the shell polls nmcli/brightnessctl/pactl, pairs only what asks no
 # questions, and has none of the rest.
-need cargo         optional "builds hyprshell-daemon (no polling) and the cursor builder" rust cargo cargo cargo
+need cargo         required "builds the shell itself, Settings and hyprshell-daemon" rust cargo cargo cargo
 # ASUS laptops: Settings → Laptop (performance profile, charge limit,
 # keyboard light, GPU mode) talks to asusctl's service. Only asked for on
 # an ASUS machine.
@@ -702,8 +716,24 @@ fi
 #
 # The reload takes a few seconds on a large shell, and until it is done the
 # call is refused, so it is asked again for a while rather than once.
+# The Rust shell: built, put where the start script runs it from, and made
+# the one that starts (~/.config/hyprshell/engine). The fallback QML shell
+# is untouched above and takes over by itself if this one keeps failing.
+RUST_SHELL=0
+if [ "$MODE" != check ] && [ "$CARGO_OK" = 1 ] && [ -x "$SRC/../tools/hyprshell-dev" ]; then
+    head1 "The shell"
+    if "$SRC/../tools/hyprshell-dev" use rust; then
+        RUST_SHELL=1
+        ok "Rust shell" "built and set to start at login"
+    else
+        warn "Rust shell" "did not build — the fallback shell stays in use. Run tools/hyprshell-dev build to see why"
+    fi
+fi
+
 RUNNING=0
-if command -v qs >/dev/null 2>&1 && pgrep -x qs >/dev/null 2>&1; then
+if [ "$RUST_SHELL" = 1 ] && pgrep -x hyprshell-rs >/dev/null 2>&1; then
+    RUNNING=1
+elif command -v qs >/dev/null 2>&1 && pgrep -x qs >/dev/null 2>&1; then
     RUNNING=1
     head1 "Generated files"
     _synced=0
@@ -723,7 +753,37 @@ fi
 
 # ── next steps ───────────────────────────────────────────────────────────────
 head1 "Next"
-if [ "$RUNNING" = 1 ]; then
+if [ "$RUST_SHELL" = 1 ]; then
+    if [ "$RUNNING" = 1 ]; then
+cat <<EOF
+  1. The shell has been restarted with this version. Changes to
+     hyprland.lua take effect the next time Hyprland reloads its config, or
+     at the next login.
+EOF
+    else
+cat <<EOF
+  1. Log out and back in, and pick Hyprland at the login screen: the bar,
+     dock and wallpaper start by themselves.
+
+     To see it first without logging out, from inside a Hyprland session:
+
+         setsid -f ~/.local/share/hyprshell/start-shell.sh --restart
+
+     If it ever fails to start, the log is in \$XDG_RUNTIME_DIR/hyprshell-rs.log
+     (tools/hyprshell-dev logs), and the fallback shell starts in its place.
+EOF
+    fi
+cat <<EOF
+
+  2. Everything is set in Settings (super + ,); it writes
+     $QS_DIR/theme.json
+     the moment you change something. Pin and rearrange apps by dragging them
+     on the dock, or right-click one in the launcher's search.
+
+  3. After pulling a new version, run ./install.sh again: it rebuilds and
+     restarts the shell, and keeps your settings.
+EOF
+elif [ "$RUNNING" = 1 ]; then
 cat <<EOF
   1. The running shell has reloaded itself with this version. If anything
      looks stale, restart it with super + shift + R, or start it afresh

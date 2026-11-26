@@ -55,9 +55,16 @@ the command line:
     ./install.sh --check --all         what each part is missing, changing nothing
     ./install.sh --list                what is installed already
 
-`--deps` uses pacman on Arch and CachyOS, and paru or yay for anything (such
-as quickshell) that is only in the AUR. A part that fails does not stop the
-others; the summary at the end says how each went.
+`--deps` installs the packages the chosen parts need, by the names your
+distribution uses: pacman (with paru or yay for the AUR) on Arch and CachyOS,
+and apt, dnf or zypper on Debian and Ubuntu, Fedora, and openSUSE. The shell
+itself is the Rust one: it needs a Rust toolchain and a few development
+libraries, and nothing from Quickshell (which stays optional, as a fallback if
+the Rust shell ever fails to start). It needs **Hyprland 0.55 or newer**, which
+some distributions' own repositories don't have yet; the installer says so up
+front. A part that fails does not stop the others; the summary at the end says
+how each went. Run `./install.sh` again after pulling a new version: it
+rebuilds and restarts the shell, and your settings stay.
 
 `--apps` builds the Rust apps (in `apps/`, Slint for the windows): ROG
 Control Center, Notes, Snapshots, Disks, Passwords and Keys, Documents (PDF,

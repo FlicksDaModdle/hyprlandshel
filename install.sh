@@ -64,7 +64,7 @@ note() { printf '  %s%s%s\n' "$DIM" "$1" "$RST"; }
 # ── the parts ──────────────────────────────────────────────────────────────
 # key | folder | name | what it is | rough time to build
 PARTS=(
-    "shell|shell|Shell|bar, dock, launcher, panels, settings, wallpapers|a minute"
+    "shell|shell|Shell|bar, dock, launcher, panels, Settings, wallpapers (Rust)|2–5 minutes (builds it)"
     "terminal|term|Terminal|the terminal, in the shell's design|2–4 minutes (Rust + Qt)"
     "files|files|Files|the file manager|1–2 minutes"
     "images|images|Images|the image viewer, default for pictures|under a minute"
@@ -85,7 +85,7 @@ part_exists(){ [ -x "$ROOT/$(part_dir "$1")/install.sh" ] || [ -f "$ROOT/$(part_
 # Is it there already? Only for the list; each installer decides for itself.
 installed() {
     case "$1" in
-        shell)    [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/hyprshell/shell.qml" ] ;;
+        shell)    [ -x "${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/rust/bin/hyprshell-rs" ] || [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/hyprshell/shell.qml" ] ;;
         terminal) command -v hyprshell-term >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-term" ] ;;
         files)    command -v hyprshell-files >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-files" ] ;;
         images)   command -v hyprshell-images >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-images" ] ;;
@@ -133,6 +133,33 @@ done
 
 banner() {
     printf '\n%s  ◆ Hyprshell%s  %sinstaller%s\n' "$ACC$BOLD" "$RST" "$DIM" "$RST"
+    preflight
+}
+
+# One line on what this is being installed onto, and a plain word for
+# anything that will stop it.
+preflight() {
+    local name hv hl cargo bits=""
+    name=$( [ -r /etc/os-release ] && . /etc/os-release && printf '%s' "${PRETTY_NAME:-Linux}" )
+    hv=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([0-9][0-9.]*\).*/\1/p;s/^Tag: v\([0-9][0-9.]*\).*/\1/p' | sed -n 1p)
+    [ -n "$hv" ] || hv=$(Hyprland --version 2>/dev/null | sed -n 's/^Hyprland \([0-9][0-9.]*\).*/\1/p' | sed -n 1p)
+    if [ -z "$hv" ]; then
+        command -v Hyprland >/dev/null 2>&1 && bits="Hyprland ${GRN}found${RST}" || bits="Hyprland ${YEL}not installed${RST}"
+    elif [ "$(printf '%s\n0.55\n' "$hv" | sort -V | head -1)" = "0.55" ]; then
+        bits="Hyprland ${GRN}$hv${RST}"
+    else
+        bits="Hyprland ${RED}$hv — needs 0.55 or newer${RST}"
+    fi
+    if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1; then
+        bits="$bits · Rust ${GRN}ready${RST}"
+    else
+        bits="$bits · Rust ${YEL}missing (--deps installs it)${RST}"
+    fi
+    [ -n "${WAYLAND_DISPLAY:-}" ] && bits="$bits · ${GRN}in a Wayland session${RST}"
+    printf '  %s%s%s  ·  %s\n' "$DIM" "$name" "$RST" "$bits"
+    local free; free=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print int($4/1024/1024)}')
+    [ -n "$free" ] && [ "$free" -lt 6 ] 2>/dev/null && printf '  %sOnly %s GB free in your home folder; building the apps wants about 6.%s\n' "$YEL" "$free" "$RST"
+    return 0
 }
 
 list_parts() {
@@ -179,7 +206,7 @@ menu() {
         say ""
         local dmark="[ ]"; [ "$DEPS" = 1 ] && dmark="${ACC}[✓]${RST}"
         local omark="[ ]"; [ "$SHELL_ONLY" = 1 ] && omark="${ACC}[✓]${RST}"
-        printf '   %sd%s  %s  Install the packages they need first (pacman)\n' "$BOLD" "$RST" "$dmark"
+        printf '   %sd%s  %s  Install the packages they need first\n' "$BOLD" "$RST" "$dmark"
         printf '   %sk%s  %s  Keep my own Hyprland config (the shell only adds itself)\n' "$BOLD" "$RST" "$omark"
         say ""
         printf '   %sa%s all   %ss%s shell only   %sn%s none   %sEnter%s install   %sq%s quit\n' \
@@ -245,11 +272,67 @@ if [ "$CHECK" = 0 ] && [ "$YES" = 0 ] && [ -t 0 ]; then
 fi
 
 # ── packages ───────────────────────────────────────────────────────────────
-is_arch() { [ -r /etc/os-release ] && ( . /etc/os-release; case "${ID:-}${ID_LIKE:-}" in *arch*) exit 0 ;; *) exit 1 ;; esac ); }
+# Names are kept once, as Arch has them, with the other families' names beside:
+#   arch | debian/ubuntu | fedora | opensuse     ("-" = nothing to install there)
+declare -A PKGMAP=(
+    [hyprland]="hyprland|hyprland|hyprland|hyprland"
+    [inter-font]="inter-font|fonts-inter|rsms-inter-fonts|inter-fonts"
+    [ttf-jetbrains-mono]="ttf-jetbrains-mono|fonts-jetbrains-mono|jetbrains-mono-fonts|jetbrains-mono-fonts"
+    [networkmanager]="networkmanager|network-manager|NetworkManager|NetworkManager"
+    [bluez-utils]="bluez-utils|bluez|bluez|bluez"
+    [rust]="rust|cargo rustc|cargo rust|cargo rust"
+    [pkgconf]="pkgconf|pkg-config|pkgconf-pkg-config|pkg-config"
+    [pam-dev]="pam|libpam0g-dev|pam-devel|pam-devel"
+    [xkbcommon-dev]="libxkbcommon|libxkbcommon-dev|libxkbcommon-devel|libxkbcommon-devel"
+    [fontconfig-dev]="fontconfig|libfontconfig-dev|fontconfig-devel|fontconfig-devel"
+    [wayland-dev]="wayland|libwayland-dev|wayland-devel|wayland-devel"
+    [brightnessctl]="brightnessctl|brightnessctl|brightnessctl|brightnessctl"
+    [grim]="grim|grim|grim|grim"
+    [slurp]="slurp|slurp|slurp|slurp"
+    [wl-clipboard]="wl-clipboard|wl-clipboard|wl-clipboard|wl-clipboard"
+    [wf-recorder]="wf-recorder|wf-recorder|wf-recorder|wf-recorder"
+    [tesseract]="tesseract|tesseract-ocr|tesseract|tesseract-ocr"
+    [tesseract-data-eng]="tesseract-data-eng|tesseract-ocr-eng|tesseract-langpack-eng|tesseract-ocr-traineddata-english"
+    [libnotify]="libnotify|libnotify-bin|libnotify|libnotify-tools"
+    [playerctl]="playerctl|playerctl|playerctl|playerctl"
+    [pacman-contrib]="pacman-contrib|-|-|-"
+    [kvantum]="kvantum|qt6-style-kvantum|kvantum|kvantum-qt6"
+    [base-devel]="base-devel|build-essential|gcc gcc-c++ make|gcc gcc-c++ make"
+    [cmake]="cmake|cmake|cmake|cmake"
+    [qt6-base]="qt6-base|qt6-base-dev|qt6-qtbase-devel|qt6-base-devel"
+    [qt6-declarative]="qt6-declarative|qt6-declarative-dev|qt6-qtdeclarative-devel|qt6-declarative-devel"
+    [vulkan-headers]="vulkan-headers|libvulkan-dev|vulkan-headers|vulkan-headers"
+    [qt6-imageformats]="qt6-imageformats|qt6-image-formats-plugins|qt6-qtimageformats|qt6-imageformats"
+    [qt6-svg]="qt6-svg|qt6-svg-dev|qt6-qtsvg-devel|qt6-svg-devel"
+    [kimageformats]="kimageformats|kimageformat6-plugins|kf6-kimageformats|kimageformats"
+    [qt6-webengine]="qt6-webengine|qt6-webengine-dev|qt6-qtwebengine-devel|qt6-webengine-devel"
+    [gnome-keyring]="gnome-keyring|gnome-keyring|gnome-keyring|gnome-keyring"
+    [xdg-utils]="xdg-utils|xdg-utils|xdg-utils|xdg-utils"
+    [firefox]="firefox|firefox|firefox|MozillaFirefox"
+    [go]="go|golang-go|golang|go"
+    [mpv]="mpv|mpv|mpv|mpv"
+    [pipewire-pulse]="pipewire-pulse|pipewire-pulse|pipewire-pulseaudio|pipewire-pulseaudio"
+    [udisks2]="udisks2|udisks2|udisks2|udisks2"
+    [opus]="opus|libopus-dev|opus-devel|libopus-devel"
+    [noto-fonts-emoji]="noto-fonts-emoji|fonts-noto-color-emoji|google-noto-emoji-color-fonts|noto-coloremoji-fonts"
+    [greetd]="greetd|greetd|greetd|greetd"
+)
 
+# The family this machine is in: arch, debian, fedora, suse, or unknown.
+family() {
+    [ -r /etc/os-release ] || { echo unknown; return; }
+    ( . /etc/os-release; case "${ID:-}${ID_LIKE:-}" in
+        *arch*) echo arch ;; *debian*|*ubuntu*) echo debian ;; *fedora*|*rhel*) echo fedora ;;
+        *suse*) echo suse ;; *) echo unknown ;; esac )
+}
+FAMILY=$(family)
+is_arch() { [ "$FAMILY" = arch ]; }
+
+# What the parts need, by the names above. The shell is the Rust one: it
+# needs a toolchain and the libraries it links, and nothing from Quickshell.
 pkgs_for() {
     case "$1" in
-        shell)    echo "hyprland quickshell inter-font ttf-jetbrains-mono networkmanager bluez-utils rust brightnessctl grim slurp wl-clipboard wf-recorder tesseract tesseract-data-eng libnotify playerctl pacman-contrib kvantum" ;;
+        shell)    echo "hyprland inter-font ttf-jetbrains-mono networkmanager bluez-utils rust pkgconf pam-dev xkbcommon-dev fontconfig-dev wayland-dev brightnessctl grim slurp wl-clipboard wf-recorder tesseract tesseract-data-eng libnotify playerctl pacman-contrib kvantum" ;;
         terminal) echo "base-devel cmake rust qt6-base qt6-declarative" ;;
         files)    echo "base-devel cmake qt6-base qt6-declarative vulkan-headers" ;;
         images)   echo "base-devel cmake qt6-base qt6-declarative qt6-imageformats qt6-svg kimageformats" ;;
@@ -261,15 +344,52 @@ pkgs_for() {
     esac
 }
 
+# This machine's package names for a list of the generic ones.
+native_names() {
+    local idx out="" n e names
+    case "$FAMILY" in arch) idx=1 ;; debian) idx=2 ;; fedora) idx=3 ;; suse) idx=4 ;; *) idx=1 ;; esac
+    for n in "$@"; do
+        e="${PKGMAP[$n]:-$n|$n|$n|$n}"
+        names=$(printf '%s' "$e" | cut -d'|' -f"$idx")
+        [ "$names" = "-" ] || out="$out $names"
+    done
+    printf '%s\n' $out | awk 'NF && !seen[$0]++' | tr '\n' ' '
+}
+
+# Installs what is missing on Debian, Fedora and openSUSE: all at once, and
+# if that fails, one at a time so that one name this release lacks does not
+# cost the rest.
+install_native() {
+    local mgr yes="" pk missing="" bad=""
+    case "$FAMILY" in
+        debian) mgr="sudo apt-get install"; [ "$YES" = 1 ] && yes="-y" ;;
+        fedora) mgr="sudo dnf install";     [ "$YES" = 1 ] && yes="-y" ;;
+        suse)   mgr="sudo zypper install";  [ "$YES" = 1 ] && yes="-y" ;;
+    esac
+    [ "$FAMILY" = debian ] && sudo apt-get update -qq 2>/dev/null
+    for pk in "$@"; do
+        case "$FAMILY" in
+            debian) dpkg -s "$pk" >/dev/null 2>&1 || missing="$missing $pk" ;;
+            *)      rpm -q "$pk" >/dev/null 2>&1 || missing="$missing $pk" ;;
+        esac
+    done
+    if [ -z "$missing" ]; then note "Everything is already here."; return; fi
+    note "Installing:$missing"
+    if ! $mgr $yes $missing; then
+        for pk in $missing; do $mgr $yes "$pk" >/dev/null 2>&1 || bad="$bad $pk"; done
+        [ -n "$bad" ] && say "  ${YEL}Not available on this release:$bad${RST}"
+    fi
+}
+
 if [ "$DEPS" = 1 ] && [ "$CHECK" = 0 ]; then
     head1 "Packages"
-    if ! is_arch; then
-        note "Only Arch and CachyOS are installed for automatically. Each part below says what it is missing."
-    else
-        all=""
-        for p in "${CHOSEN[@]}"; do all="$all $(pkgs_for "$(part_key "$p")")"; done
+    all=""
+    for p in "${CHOSEN[@]}"; do all="$all $(pkgs_for "$(part_key "$p")")"; done
+    generic=$(printf '%s\n' $all | awk '!seen[$0]++' | tr '\n' ' ')
+    case "$FAMILY" in
+    arch)
         # One each, in the order first wanted.
-        want=$(printf '%s\n' $all | awk '!seen[$0]++' | tr '\n' ' ')
+        want=$(native_names $generic)
         repo=""; aur=""
         for pk in $want; do
             if pacman -Qq "$pk" >/dev/null 2>&1; then continue; fi
@@ -291,8 +411,15 @@ if [ "$DEPS" = 1 ] && [ "$CHECK" = 0 ]; then
                 say "  ${YEL}Not in your repositories:$aur${RST}"
                 note "Install them from the AUR (with paru or yay), then run this again."
             fi
-        fi
-    fi
+        fi ;;
+    debian|fedora|suse)
+        install_native $(native_names $generic)
+        if ! command -v hyprctl >/dev/null 2>&1; then
+            say "  ${YEL}Hyprland is not installed, and ${FAMILY^}'s own repositories may not have a version new enough (0.55 or newer).${RST}"
+            note "See https://wiki.hypr.land/Getting-Started/Installation/ for this distribution."
+        fi ;;
+    *)  note "This distribution is not one I know the package names for. Each part below says what it is missing." ;;
+    esac
 fi
 
 # ── the parts ──────────────────────────────────────────────────────────────
