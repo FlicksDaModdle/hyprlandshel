@@ -16,6 +16,9 @@ export global Theme {
     in-out property <color> div: #f8f4f438;
     in-out property <color> seam: #ff563c3d;
     in-out property <bool> dark: true;
+    // "shell" (the default look), "windows" or "macos": the system the desktop is dressed as.
+    in-out property <string> style: "shell";
+    in-out property <bool> flat: root.style != "shell";
     in-out property <length> r-cap: 14px;
     in-out property <length> r-sm: 9px;
     in-out property <string> font: "Inter";

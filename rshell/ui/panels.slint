@@ -93,7 +93,7 @@ component Drop inherits Rectangle {
         ink: Theme.edge;
     }
     // Between the corners: the software renderer doesn't clip to them.
-    if root.seam && !root.tb: HorizontalLayout {
+    if root.seam && !root.tb && Theme.style == "shell": HorizontalLayout {
         x: frame.x + frame.border-radius;
         width: max(0px, frame.width - 2 * frame.border-radius);
         y: frame.y;
@@ -344,39 +344,51 @@ component CcTile inherits Rectangle {
     callback dragging(length, length);
     callback drag-end();
     property <bool> has-more: !root.editing && (tile.kind == "wifi" || tile.kind == "wifi-off" || tile.kind == "bluetooth");
-    height: 88px;
-    border-radius: Theme.r-cap;
-    background: tile.on ? Theme.accent : (t.has-hover ? Theme.sel : Theme.hover);
+    // macOS: a round icon beside the words, on a quiet module; the icon takes the accent.
+    property <bool> mac: Theme.style == "macos";
+    // The accent fills the tile (Windows, and the default); on macOS only the round icon.
+    property <bool> filled: root.tile.on && !root.mac;
+    height: root.mac ? 60px : Theme.style == "windows" ? 76px : 88px;
+    border-radius: root.mac ? 16px : Theme.r-cap;
+    background: root.filled ? Theme.accent : (t.has-hover ? Theme.sel : Theme.hover);
     animate background { duration: 160ms; }
+    if root.mac: Rectangle {
+        x: 12px; y: (root.height - self.height) / 2;
+        width: 36px; height: 36px; border-radius: 18px;
+        background: root.tile.on ? Theme.accent : Theme.sel;
+        animate background { duration: 160ms; }
+    }
     Glyph {
-        x: 12px; y: 12px;
+        x: root.mac ? 21px : 12px;
+        y: root.mac ? (root.height - 18px) / 2 : 12px;
         data: root.tile.glyph;
         size: 18px;
         monochrome: (root.tile.on);
         ink: root.tile.on ? Theme.ink-on-accent : Theme.ink;
     }
     VerticalLayout {
-        x: 12px;
-        width: root.width - 24px;
-        y: root.height - self.preferred-height - 11px;
+        x: root.mac ? 58px : 12px;
+        width: root.width - (root.mac ? 58px + (root.has-more ? 30px : 10px) : 24px);
+        y: root.mac ? (root.height - self.preferred-height) / 2 : root.height - self.preferred-height - 11px;
         height: self.preferred-height;
         spacing: 2px;
         Text {
             text: root.tile.name;
+            overflow: elide;
             font-size: Theme.fs(12);
             font-weight: 600;
-            color: root.tile.on ? Theme.ink-on-accent : Theme.ink;
+            color: root.filled ? Theme.ink-on-accent : Theme.ink;
         }
         Text {
             text: root.tile.sub;
             overflow: elide;
             font-size: Theme.fs(11);
             font-weight: 400;
-            opacity: root.tile.on ? 0.75 : 1;
-            color: root.tile.on ? Theme.ink-on-accent : Theme.ink3;
+            opacity: root.filled ? 0.75 : 1;
+            color: root.filled ? Theme.ink-on-accent : Theme.ink3;
         }
     }
-    Rectangle {
+    if Theme.style == "shell": Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 8px;
         width: min(28px, parent.width * 0.25);
@@ -957,10 +969,13 @@ component ControlCenter inherits PanelSurface {
     property <length> drag-base-y;
     property <length> drag-x;
     property <length> drag-y;
-    pure function slot-x(i: int) -> length { return 12px + mod(i, 3) * (root.tile-w + 6px); }
-    pure function slot-y(i: int) -> length { return floor(i / 3) * 94px; }
+    // Tiles per row and a row's height: Windows keeps three across, macOS has two, wider.
+    property <int> cols: Theme.style == "macos" ? 2 : 3;
+    property <length> row-h: (Theme.style == "macos" ? 60px : Theme.style == "windows" ? 76px : 88px) + 6px;
+    pure function slot-x(i: int) -> length { return 12px + mod(i, root.cols) * (root.tile-w + 6px); }
+    pure function slot-y(i: int) -> length { return floor(i / root.cols) * root.row-h; }
     // The slot the dragged tile is over.
-    property <int> drag-to: min(root.tiles.length - 1, max(0, round(root.drag-y / 94px)) * 3 + max(0, min(2, round((root.drag-x - 12px) / (root.tile-w + 6px)))));
+    property <int> drag-to: min(root.tiles.length - 1, max(0, round(root.drag-y / root.row-h)) * root.cols + max(0, min(root.cols - 1, round((root.drag-x - 12px) / (root.tile-w + 6px)))));
     // Where tile j sits while another is dragged: the ones between shift over.
     pure function slot-of(j: int, from: int, to: int) -> int {
         if (from < 0 || j == from) { return j; }
@@ -1002,7 +1017,7 @@ component ControlCenter inherits PanelSurface {
     callback set-brightness(float);
     callback set-mic(float);
     callback toggle-mic();
-    property <length> tile-w: (root.width - 24px - 12px) / 3;
+    property <length> tile-w: (root.width - 24px - (root.cols - 1) * 6px) / root.cols;
     // One layout over the panes, so the panel takes the shown one's height.
     VerticalLayout {
     if root.pane == "applet": apane := VerticalLayout {
@@ -1729,7 +1744,7 @@ component ControlCenter inherits PanelSurface {
             }
         }
         Rectangle {
-            height: ceil((root.tiles.length + (root.editing ? 1 : 0)) / 3) * 94px + 6px;
+            height: ceil((root.tiles.length + (root.editing ? 1 : 0)) / root.cols) * root.row-h + 6px;
             animate height { duration: 220ms; easing: cubic-bezier(0.33, 1, 0.68, 1); }
             for t[i] in root.tiles: CcTile {
                 property <int> at: root.slot-of(i, root.drag-from, root.drag-to);
@@ -1771,13 +1786,13 @@ component ControlCenter inherits PanelSurface {
                 animate x { duration: 150ms; easing: ease-out; }
                 animate y { duration: 150ms; easing: ease-out; }
                 width: root.tile-w;
-                height: 88px;
+                height: root.row-h - 6px;
                 border-radius: Theme.r-cap;
                 border-width: 1.5px;
                 border-color: addt.has-hover ? Theme.accent : Theme.div;
                 background: addt.has-hover ? Theme.hover : transparent;
-                Glyph { x: (parent.width - 22px) / 2; y: 20px; data: Icons.plus; size: 22px; ink: addt.has-hover ? Theme.accent : Theme.ink2; }
-                Text { y: 54px; width: parent.width; horizontal-alignment: center; text: "Add"; font-size: Theme.fs(12); font-weight: 600; color: addt.has-hover ? Theme.accent : Theme.ink2; }
+                Glyph { x: (parent.width - 22px) / 2; y: parent.height / 2 - 20px; data: Icons.plus; size: 22px; ink: addt.has-hover ? Theme.accent : Theme.ink2; }
+                Text { y: parent.height / 2 + 8px; width: parent.width; horizontal-alignment: center; text: "Add"; font-size: Theme.fs(12); font-weight: 600; color: addt.has-hover ? Theme.accent : Theme.ink2; }
                 addt := TouchArea { enabled: root.editing; mouse-cursor: pointer; clicked => { root.show-pane("add"); } }
             }
         }

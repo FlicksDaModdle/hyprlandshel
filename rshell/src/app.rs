@@ -265,6 +265,7 @@ macro_rules! theme_into {
         g.set_div(t.div.slint());
         g.set_seam(t.seam.slint());
         g.set_dark(t.dark);
+        g.set_style(t.style.clone().into());
         g.set_r_cap(t.r);
         g.set_r_sm(t.r_sm);
         g.set_us($us);
@@ -6331,11 +6332,11 @@ impl App {
             "closePanels" => self.close_panel(),
             // The control center open on its Wi-Fi or Bluetooth list
             // (Settings → Network / Bluetooth).
-            "showWifi" | "showBluetooth" => {
+            "showWifi" | "showBluetooth" | "showControl" => {
                 if self.open.as_ref().map(|o| o.1.as_str()) != Some("control") {
                     self.toggle_from_key(shell, qh, "control");
                 }
-                self.set_cc_pane(if name == "showWifi" { "wifi" } else { "bluetooth" });
+                self.set_cc_pane(match name { "showWifi" => "wifi", "showBluetooth" => "bluetooth", _ => "" });
             }
             // The password screen for a network: "askWifi <name>", or
             // "askWifi" alone for the hidden-network one.

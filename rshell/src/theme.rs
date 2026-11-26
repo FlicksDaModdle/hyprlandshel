@@ -33,6 +33,8 @@ const PRESETS: [(&str, &str); 4] =
 #[derive(Clone)]
 pub struct Theme {
     pub dark: bool,
+    /// "shell", "windows" or "macos".
+    pub style: String,
     /// "light", "dark" or "auto", as Settings has it.
     pub mode: String,
     pub dnd: bool,
@@ -213,7 +215,32 @@ pub fn load() -> Theme {
     let ink_a = |d: f32, l: f32| Rgba(ir, ig, ib, if dark { d } else { l });
     let t = (num("translucency", 50.0).clamp(0.0, 100.0) / 100.0) as f32;
     let alpha = 1.0 - t * if dark { 0.56 } else { 0.44 };
-    let panel = if dark { Rgba(29, 27, 26, alpha) } else { Rgba(248, 247, 247, alpha) };
+    let style = match v["windowMode"].as_str() {
+        Some("windows") => "windows",
+        Some("macos") => "macos",
+        _ => "shell",
+    };
+    // Windows 11: Mica, solid and neutral; macOS: vibrancy, translucent.
+    let panel = match (style, dark) {
+        ("windows", true) => Rgba(32, 32, 32, 1.0 - t * 0.14),
+        ("windows", false) => Rgba(243, 243, 243, 1.0 - t * 0.12),
+        ("macos", true) => Rgba(30, 30, 32, 1.0 - t * 0.5),
+        ("macos", false) => Rgba(246, 246, 248, 1.0 - t * 0.4),
+        (_, true) => Rgba(29, 27, 26, alpha),
+        (_, false) => Rgba(248, 247, 247, alpha),
+    };
+    // Corners as each system draws them: Windows flyouts 8, controls 4; macOS panels 20, controls 11.
+    let (r_panel, r_ctl) = match style {
+        "windows" => (8.0, 4.0),
+        "macos" => (20.0, 11.0),
+        _ => (14.0, 9.0),
+    };
+    // Typefaces the system would use, when this machine has one; else the chosen font.
+    let system_font: Option<&str> = match style {
+        "windows" => ["Segoe UI Variable", "Segoe UI", "Selawik"].into_iter().find(|f| installed_font(f)),
+        "macos" => ["SF Pro Text", "SF Pro", "SF Pro Display"].into_iter().find(|f| installed_font(f)),
+        _ => None,
+    };
 
     let rf = (num("rounding", 100.0) / 100.0) as f32;
     let screen_scales = text("screenScales")
@@ -227,6 +254,7 @@ pub fn load() -> Theme {
 
     Theme {
         dark,
+        style: style.to_string(),
         mode: mode.to_string(),
         dnd: flag("dnd", false),
         show_tray: flag("showTray", true),
@@ -239,22 +267,22 @@ pub fn load() -> Theme {
             speed: if CALM.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { num("animSpeed", 100.0).clamp(0.0, 250.0) },
         },
         panels_grow: flag("panelsGrow", true),
-        seam: Rgba(accent.0, accent.1, accent.2, if dark { 0.24 } else { 0.18 }),
+        seam: Rgba(accent.0, accent.1, accent.2, if style == "shell" { if dark { 0.24 } else { 0.18 } } else { 0.0 }),
         accent,
         ink_on_accent,
         ink: if dark { Rgba(0xf8, 0xf4, 0xf4, 1.0) } else { Rgba(0x20, 0x1e, 0x1d, 1.0) },
         ink2: if dark { Rgba(0xba, 0xb6, 0xb6, 1.0) } else { Rgba(0x60, 0x5d, 0x5d, 1.0) },
         ink3: if dark { Rgba(0x8a, 0x86, 0x86, 1.0) } else { Rgba(0x6b, 0x68, 0x68, 1.0) },
-        edge: ink_a(0.16, 0.14),
+        edge: match style { "windows" => ink_a(0.10, 0.12), "macos" => ink_a(0.14, 0.10), _ => ink_a(0.16, 0.14) },
         rule: ink_a(0.10, 0.09),
         div: ink_a(0.22, 0.18),
         hover: ink_a(0.09, 0.07),
         sel: ink_a(0.14, 0.10),
         panel,
-        r: (14.0 * rf).round(),
-        r_sm: (9.0 * rf).round(),
+        r: (r_panel * rf).round(),
+        r_sm: (r_ctl * rf).round(),
         font_factor: (num("fontScale", 100.0).clamp(75.0, 150.0) / 100.0) as f32,
-        font: v["uiFont"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or("Inter").to_string(),
+        font: v["uiFont"].as_str().map(str::trim).filter(|f| !f.is_empty()).or(system_font).unwrap_or("Inter").to_string(),
         bar_height: num("barHeight", 40.0) as f32,
         bar_font: num("barFontSize", 12.0) as f32,
         bar_title: num("barTitleSize", 12.0) as f32,
@@ -314,4 +342,21 @@ pub fn set(key: &str, value: Value) {
 /// theme.json as it is, for settings this shell passes on without using.
 pub fn raw() -> Value {
     std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
+/// Is a typeface of this name installed? Asked of fontconfig once per name.
+fn installed_font(name: &str) -> bool {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    if let Some((_, ok)) = seen.iter().find(|(n, _)| n == name) {
+        return *ok;
+    }
+    let ok = std::process::Command::new("fc-list")
+        .arg(name)
+        .output()
+        .map(|o| !o.stdout.is_empty())
+        .unwrap_or(false);
+    seen.push((name.to_string(), ok));
+    ok
 }
