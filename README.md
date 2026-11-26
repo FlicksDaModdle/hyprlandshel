@@ -1,6 +1,6 @@
 # Hyprshell
 
-A Hyprland desktop built from a single design: a Quickshell shell, a matching
+A Hyprland desktop built from a single design: a Rust shell (Slint), a matching
 terminal, a file manager, an image viewer, a task manager, an email app, a
 browser and a login screen.
 
@@ -14,7 +14,7 @@ browser and a login screen.
     browser/  Hyprshell Browser — Firefox's engine with the design's interface
     greeter/  the login screen, run by greetd, in your theme
 
-![The desktop: bar, dock and Settings → Appearance](docs/screenshots/settings.png)
+![Settings → Appearance](docs/screenshots/settings.png)
 
 <table>
 <tr>

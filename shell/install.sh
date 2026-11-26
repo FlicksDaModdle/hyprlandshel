@@ -8,7 +8,8 @@
 #
 #   ./install.sh --check        report only, change nothing
 #   ./install.sh                install (prompts before touching anything)
-#   ./install.sh --shell-only   install only the Quickshell tree, and print
+#   ./install.sh --with-quickshell  also install the old Quickshell (QML) fallback shell
+  ./install.sh --shell-only   install only the shell, and print
 #                               the lines to add to an existing Hyprland config
 #   ./install.sh --force        don't prompt
 #   ./install.sh --debug        trace every command (for reporting a bug here)
@@ -43,12 +44,16 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 
 MODE=install
 FORCE=0
+# The Quickshell (QML) shell is a fallback and is no longer installed unless
+# asked for: ./install.sh --with-quickshell
+WITH_QS=0
 
 for arg in "$@"; do
     case "$arg" in
         --check)      MODE=check ;;
         --shell-only) MODE=shell-only ;;
         --force)      FORCE=1 ;;
+        --with-quickshell) WITH_QS=1 ;;
         --debug)      set -x ;;
         -h|--help)    usage; exit 0 ;;
         *)            echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -193,8 +198,8 @@ else
 fi
 
 # The shell is the Rust one (hyprshell-rs) and needs nothing from Quickshell.
-# The older QML shell is still installed as a fallback it can fall back on
-# if the Rust one ever fails to start; it is optional.
+# The older QML shell is only installed with --with-quickshell; it is a fallback
+# the Rust one can fall back on.
 if command -v qs >/dev/null 2>&1; then
     QSVER="$(qs --version 2>/dev/null | sed -n 1p)"
     ok "quickshell (qs)" "${QSVER:-installed} — the fallback shell"
@@ -401,7 +406,8 @@ fi
 
 # ── confirm ──────────────────────────────────────────────────────────────────
 head1 "About to install"
-printf '  %s  <- the Quickshell tree\n' "$QS_DIR"
+if [ "$WITH_QS" = 1 ]; then printf '  %s  <- the Quickshell tree\n' "$QS_DIR"
+else printf '  %s  <- your settings (theme.json); no Quickshell is installed\n' "$QS_DIR"; fi
 if command -v kitty >/dev/null 2>&1; then
     printf '  %s  <- kitty.conf and the two palettes\n' "$KITTY_DIR"
 fi
@@ -418,7 +424,7 @@ printf '  %sAnything already there is moved to <name>.bak.%s, not deleted.%s\n' 
 # lock screen — so this one is checked before anything is touched
 # (tools/check.sh), and not installed if it fails: yours stays as it was.
 head1 "Checking"
-if [ -f "$SRC/tools/check.sh" ]; then
+if [ "$WITH_QS" = 1 ] && [ -f "$SRC/tools/check.sh" ]; then
     if bash "$SRC/tools/check.sh"; then
         ok "this version" "no errors found"
     else
@@ -442,9 +448,16 @@ backup() {
 head1 "Installing"
 
 mkdir -p "$(dirname "$QS_DIR")" || die "could not create $(dirname "$QS_DIR")"
-backup "$QS_DIR"
-cp -r -- "$SRC/quickshell" "$QS_DIR" || die "could not copy the Quickshell tree to $QS_DIR"
-printf '  installed %s\n' "$QS_DIR"
+if [ "$WITH_QS" = 1 ]; then
+    backup "$QS_DIR"
+    cp -r -- "$SRC/quickshell" "$QS_DIR" || die "could not copy the Quickshell tree to $QS_DIR"
+    printf '  installed %s\n' "$QS_DIR"
+else
+    # Only the folder that holds theme.json and the helper binaries; none of
+    # the QML. Whatever an earlier install left there is kept as it is.
+    mkdir -p "$QS_DIR" || die "could not create $QS_DIR"
+    printf '  using     %s (settings and helpers; no Quickshell)\n' "$QS_DIR"
+fi
 
 # For Settings → Updates (scripts/hyprshell-update.py): where this checkout
 # is, and the commit the shell is now installed from.
@@ -500,7 +513,7 @@ fi
 # Directories are walked, so a store that grows subdirectories later is
 # carried too.
 OLD="$QS_DIR.bak.$STAMP"
-if [ -d "$OLD" ]; then
+if [ "$WITH_QS" = 1 ] && [ -d "$OLD" ]; then
     kept=0
     # -print rather than -exec: the names are handled one at a time so a
     # path with a space in it stays one path.
