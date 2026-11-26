@@ -524,10 +524,32 @@ fn main() {
                 let weak = ui.as_weak();
                 let st2 = st.clone();
                 kit::spawn(
-                    move || if folder { kit::portal::open_folder(&title) } else { kit::portal::open_file(&title, &[]) },
+                    {
+                        let font = key == "@font";
+                        move || {
+                            if folder {
+                                kit::portal::open_folder(&title)
+                            } else if font {
+                                kit::portal::open_file(&title, &[("Fonts", &["*.ttf", "*.otf", "*.ttc", "*.otc", "*.TTF", "*.OTF"]), ("All files", &["*"])])
+                            } else {
+                                kit::portal::open_file(&title, &[])
+                            }
+                        }
+                    },
                     move |picked| {
                         let (Some(ui), Some(path)) = (weak.upgrade(), picked) else { return };
                         let mut s = st2.borrow_mut();
+                        if key == "@font" {
+                            match import_font(&path) {
+                                Ok(family) => {
+                                    s.c.set("uiFont", serde_json::json!(family.clone()));
+                                    s.c.ui.toast = Some(format!("Imported {family} and set it as the interface font"));
+                                }
+                                Err(e) => s.c.ui.toast = Some(e),
+                            }
+                            show(&ui, &mut s);
+                            return;
+                        }
                         let path = path.display().to_string();
                         if let Some(list) = key.strip_prefix('+') {
                             // Added to a list (the live wallpaper's folders
@@ -2191,4 +2213,26 @@ fn keyring_notify(weak: slint::Weak<AppWindow>) -> keyring::Notify {
             });
         });
     })
+}
+
+/// Copy a .ttf/.otf/.ttc into ~/.local/share/fonts, refresh fontconfig and
+/// return the family name to select.
+fn import_font(src: &std::path::Path) -> Result<String, String> {
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+        return Err("That isn't a .ttf, .otf or .ttc font file".into());
+    }
+    let out = std::process::Command::new("fc-scan").args(["--format", "%{family[0]}\\n"]).arg(src).output().map_err(|_| "fontconfig (fc-scan) isn't installed".to_string())?;
+    let family = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
+    if family.is_empty() {
+        return Err("Couldn't read a font from that file".into());
+    }
+    let dir = kit::home().join(".local/share/fonts/hyprshell");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    let dest = dir.join(src.file_name().ok_or("No file name")?);
+    if dest != src {
+        std::fs::copy(src, &dest).map_err(|e| format!("Couldn't copy the font: {e}"))?;
+    }
+    let _ = std::process::Command::new("fc-cache").arg("-f").arg(&dir).status();
+    Ok(family)
 }
