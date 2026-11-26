@@ -1506,7 +1506,7 @@ fn dock(p: &Prefs) -> Vec<Spec> {
 }
 
 fn launcher(p: &Prefs) -> Vec<Spec> {
-    vec![
+    let mut r = vec![
         header("Size", "Panel, tiles and icons scale together"),
         slider(p, "Overall size", "Everything at once — the panel, the tiles, the icons and the type, in proportion", 70.0, 220.0, "%", "launcherSize"),
         header("Stretch", "Optional, on top of the size above. These change one dimension and leave the content alone.").adv(),
@@ -1534,10 +1534,28 @@ fn launcher(p: &Prefs) -> Vec<Spec> {
             "Files and folders in your home folder, by name, after the apps and commands. Hidden folders, node_modules and caches are left out. Indexed when the launcher opens; let go after ten idle minutes.",
             "launcherFiles",
         ),
+        header("Hidden apps", "Apps you hid from search with a right-click. They stay installed and pinned").adv(),
+    ];
+    let hidden: Vec<String> = p.raw("launcherHidden").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    if hidden.is_empty() {
+        r.push(info("Hidden apps", "Right-click an app in the launcher's results and choose Hide from search", "None").adv());
+    }
+    for id in hidden {
+        let name = id.trim_end_matches(".desktop").to_string();
+        r.push(
+            action(&name, "Hidden from the launcher", "Show again", move |c| {
+                let list: Vec<serde_json::Value> = c.p.raw("launcherHidden").as_array().cloned().unwrap_or_default().into_iter().filter(|v| v.as_str() != Some(id.as_str())).collect();
+                c.set("launcherHidden", serde_json::Value::Array(list));
+            })
+            .adv(),
+        );
+    }
+    r.extend(vec![
         header("Text", "").adv(),
         slider(p, "Entry names", "App and command names in the grid and results", 8.0, 26.0, "px", "launcherTitleSize").adv(),
         slider(p, "Secondary text", "Categories, hints and the section headings", 7.0, 22.0, "px", "launcherMetaSize").adv(),
-    ]
+    ]);
+    r
 }
 
 fn keybinds(c: &Ctx) -> Vec<Spec> {

@@ -21,6 +21,7 @@ pub enum Act {
     Hover(i32),
     ResultMenu(i32),
     PinResult(i32),
+    HideResult(i32),
     ShowAll(bool),
     Page(i32),
     Close,
@@ -124,6 +125,7 @@ impl Host {
         on!(on_hover, |i| Act::Hover(i));
         on!(on_result_menu, |i| Act::ResultMenu(i));
         on!(on_pin_result, |i| Act::PinResult(i));
+        on!(on_hide_result, |i| Act::HideResult(i));
         on!(on_set_show_all, |b| Act::ShowAll(b));
         on!(on_set_page, |p| Act::Page(p));
         on!(on_dismiss, | | Act::Close);
@@ -231,7 +233,11 @@ impl Host {
     pub fn open(&mut self, raw: &serde_json::Value, m: &Motion, grows: bool, pill: Option<Pill>) {
         // The Settings app has its own command in the list; its desktop
         // entry would be a second "Settings".
-        self.entries = launcher::entries().into_iter().filter(|e| e.exec.first().and_then(|a| a.rsplit('/').next()) != Some("hyprshell-settings")).collect();
+        let hidden = launcher::hidden(raw);
+        self.entries = launcher::entries()
+            .into_iter()
+            .filter(|e| e.exec.first().and_then(|a| a.rsplit('/').next()) != Some("hyprshell-settings") && !hidden.contains(&e.id))
+            .collect();
         self.settings = launcher::settings_index();
         self.wants_icons = self.entries.iter().any(|e| !e.icon.is_empty() && !self.icons.contains_key(&e.id));
         self.pinned = launcher::pinned(raw);
@@ -666,6 +672,16 @@ impl Host {
                             crate::dock::pin_entry(&raw, &entry);
                         }
                         return Wants::Repin;
+                    }
+                }
+            }
+            Act::HideResult(i) => {
+                if let Some(Hit::App(e)) = self.hits.get(i.max(0) as usize).cloned() {
+                    if let Some(entry) = self.entries.get(e).cloned() {
+                        launcher::set_hidden(&entry.id, true);
+                        self.entries.retain(|x| x.id != entry.id);
+                        self.selected = 0;
+                        self.refresh();
                     }
                 }
             }

@@ -489,6 +489,21 @@ pub fn save_pinned(list: &[Pinned]) {
     crate::theme::set("dockPinned", Value::String(serde_json::to_string(&v).unwrap_or_default()));
 }
 
+/// Apps hidden from the launcher's search and grid (theme.json's
+/// launcherHidden, by desktop-entry id). They stay installed and pinned.
+pub fn hidden(raw: &Value) -> Vec<String> {
+    raw["launcherHidden"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+pub fn set_hidden(id: &str, hide: bool) {
+    let mut list = hidden(&crate::theme::raw());
+    list.retain(|h| h != id);
+    if hide {
+        list.push(id.to_string());
+    }
+    crate::theme::set("launcherHidden", Value::Array(list.into_iter().map(Value::String).collect()));
+}
+
 /// The desktop entry for a window class, by id or StartupWMClass.
 pub fn entry_for_class(cls: &str) -> Option<Entry> {
     let c = cls.to_lowercase();

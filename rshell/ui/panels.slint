@@ -681,6 +681,210 @@ component MixLevel inherits VerticalLayout {
     FillSlider { trough: 16px; opacity: root.muted ? 0.55 : 1; value: root.vol; moved(v) => { root.moved(v); } }
 }
 
+// Joining a secured network, on a screen of its own: the network, a field
+// for the password (shown on request), and what went wrong if it did.
+component JoinPage inherits Rectangle {
+    in property <string> ssid;
+    in property <bool> hidden;
+    in property <int> bars;
+    in property <bool> busy;
+    in property <string> error;
+    in-out property <string> secret;
+    in-out property <string> name;
+    callback back();
+    callback submit(string, string);
+    property <bool> reveal: false;
+    property <string> target: root.hidden ? root.name : root.ssid;
+    property <bool> ready: root.target != "" && root.secret.character-count >= 8 && !root.busy;
+    property <bool> arrived: false;
+    init => { self.arrived = true; }
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+        x: root.arrived ? 0px : 28px;
+        width: root.width;
+        opacity: root.arrived ? 1 : 0;
+        animate x { duration: 280ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        animate opacity { duration: 200ms; easing: ease-out; }
+        HorizontalLayout {
+            height: 50px;
+            padding-left: 10px;
+            padding-right: 14px;
+            spacing: 10px;
+            Rectangle {
+                y: 10px;
+                width: 30px;
+                height: 30px;
+                border-radius: Theme.r-sm;
+                background: jb.has-hover ? Theme.hover : transparent;
+                Glyph { x: 7px; y: 7px; data: Icons.chevron-left; size: 15px; ink: Theme.ink2; }
+                jb := TouchArea { enabled: !root.busy; mouse-cursor: pointer; clicked => { root.back(); } }
+            }
+            Text { horizontal-stretch: 1; vertical-alignment: center; text: root.hidden ? "Other network" : "Join network"; font-size: Theme.fs(13); font-weight: 600; color: Theme.ink; }
+        }
+        Rule {}
+        VerticalLayout {
+            padding: 18px;
+            padding-top: 20px;
+            padding-bottom: 20px;
+            spacing: 14px;
+            // The network, as a badge and its name.
+            VerticalLayout {
+                spacing: 8px;
+                alignment: center;
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: 26px;
+                    background: Theme.sel;
+                    border-width: 1px;
+                    border-color: Theme.seam;
+                    Glyph { x: 14px; y: 14px; data: Icons.wifi; size: 24px; ink: Theme.accent; }
+                }
+                if !root.hidden: Text {
+                    horizontal-alignment: center;
+                    overflow: elide;
+                    text: root.ssid;
+                    font-size: Theme.fs(15);
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+                if !root.hidden: Text {
+                    horizontal-alignment: center;
+                    text: "Secured network · " + (root.bars >= 4 ? "excellent" : root.bars == 3 ? "good" : root.bars == 2 ? "fair" : "weak") + " signal";
+                    font-size: Theme.fs(11);
+                    color: Theme.ink3;
+                }
+                if root.hidden: Text {
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    text: "Type the name of a network that doesn\u{2019}t announce itself.";
+                    font-size: Theme.fs(11);
+                    color: Theme.ink3;
+                }
+            }
+            if root.hidden: VerticalLayout {
+                spacing: 5px;
+                Text { text: "Network name"; font-size: Theme.fs(11); font-weight: 600; color: Theme.ink2; }
+                Rectangle {
+                    height: 38px;
+                    border-radius: Theme.r-sm;
+                    background: Theme.hover;
+                    border-width: nm.has-focus ? 2px : 1px;
+                    border-color: nm.has-focus ? Theme.accent : Theme.edge;
+                    FocusScope {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        nm := TextInput {
+                            height: 38px;
+                            vertical-alignment: center;
+                            enabled: !root.busy;
+                            text <=> root.name;
+                            font-size: Theme.fs(13);
+                            color: Theme.ink;
+                            accepted => { pw.focus(); }
+                            init => { self.focus(); }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 5px;
+                Text { text: "Password"; font-size: Theme.fs(11); font-weight: 600; color: Theme.ink2; }
+                Rectangle {
+                    height: 38px;
+                    border-radius: Theme.r-sm;
+                    background: Theme.hover;
+                    border-width: pw.has-focus ? 2px : 1px;
+                    border-color: root.error != "" && !pw.has-focus ? Theme.accent : pw.has-focus ? Theme.accent : Theme.edge;
+                    animate border-color { duration: 120ms; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        FocusScope {
+                            horizontal-stretch: 1;
+                            key-pressed(e) => {
+                                if (e.text == Key.Escape && !root.busy) { root.back(); return accept; }
+                                reject
+                            }
+                            pw := TextInput {
+                                width: parent.width;
+                                height: 38px;
+                                vertical-alignment: center;
+                                enabled: !root.busy;
+                                input-type: root.reveal ? InputType.text : InputType.password;
+                                text <=> root.secret;
+                                font-size: Theme.fs(13);
+                                color: Theme.ink;
+                                accepted => { if (root.ready) { root.submit(root.target, root.secret); } }
+                                init => { if (!root.hidden) { self.focus(); } }
+                            }
+                            Text {
+                                x: 0px;
+                                y: (parent.height - self.height) / 2;
+                                visible: root.secret == "";
+                                text: "Enter the password";
+                                font-size: Theme.fs(13);
+                                color: Theme.ink3;
+                            }
+                        }
+                        Rectangle {
+                            width: sh.preferred-width + 14px;
+                            height: 24px;
+                            y: 7px;
+                            border-radius: Theme.r-sm;
+                            background: st.has-hover ? Theme.sel : transparent;
+                            sh := Text { x: 7px; y: (parent.height - self.height) / 2; text: root.reveal ? "Hide" : "Show"; font-size: Theme.fs(11); font-weight: 600; color: Theme.ink2; }
+                            st := TouchArea { mouse-cursor: pointer; clicked => { root.reveal = !root.reveal; } }
+                        }
+                    }
+                }
+                // What is wrong, or what is asked: one line that is always
+                // there, so the screen doesn't jump.
+                Text {
+                    wrap: word-wrap;
+                    min-height: 28px;
+                    text: root.busy ? "Joining " + root.target + "…"
+                        : root.error != "" ? root.error
+                        : root.secret != "" && root.secret.character-count < 8 ? "A Wi-Fi password is at least 8 characters."
+                        : "";
+                    font-size: Theme.fs(11);
+                    color: root.error != "" && !root.busy ? Theme.accent : Theme.ink3;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 36px;
+                    width: cl.preferred-width + 32px;
+                    border-radius: Theme.r-sm;
+                    background: cn.has-hover && !root.busy ? Theme.sel : Theme.hover;
+                    opacity: root.busy ? 0.5 : 1;
+                    cl := Text { x: 16px; y: (parent.height - self.height) / 2; text: "Cancel"; font-size: Theme.fs(12.5); font-weight: 600; color: Theme.ink; }
+                    cn := TouchArea { enabled: !root.busy; mouse-cursor: pointer; clicked => { root.back(); } }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: Theme.r-sm;
+                    background: Theme.accent;
+                    opacity: root.ready ? (jn.has-hover ? 0.9 : 1) : 0.4;
+                    animate opacity { duration: 120ms; }
+                    Text {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        text: root.busy ? "Joining…" : "Join";
+                        font-size: Theme.fs(12.5);
+                        font-weight: 600;
+                        color: Theme.ink-on-accent;
+                    }
+                    jn := TouchArea { enabled: root.ready; mouse-cursor: pointer; clicked => { root.submit(root.target, root.secret); } }
+                }
+            }
+        }
+    }
+}
+
 component ControlCenter inherits PanelSurface {
     // "" the tiles and sliders; "wifi" or "bluetooth" a list.
     in property <string> pane;
@@ -690,6 +894,14 @@ component ControlCenter inherits PanelSurface {
     // The network whose password is being asked for ("" for none), and
     // what went wrong last.
     in property <string> asking;
+    // The password screen is open (for `asking`, or for a hidden network
+    // whose name is typed), how strong that network is, and whether it is
+    // being joined right now.
+    in property <bool> asking-open;
+    in property <bool> asking-hidden;
+    in property <int> asking-bars;
+    in property <bool> asking-busy;
+    in-out property <string> hidden-name;
     in-out property <string> secret;
     in property <string> wifi-note;
     in property <bool> bt-on;
@@ -703,6 +915,8 @@ component ControlCenter inherits PanelSurface {
     callback bt(bool);
     callback join(string);
     callback join-secret(string, string);
+    callback ask-cancel();
+    callback ask-hidden();
     callback disconnect();
     callback forget(string);
     callback device(string);
@@ -1229,7 +1443,7 @@ component ControlCenter inherits PanelSurface {
         }
       }
     }
-    if root.pane == "wifi": RadioPane {
+    if root.pane == "wifi" && !root.asking-open: RadioPane {
         heading: "Wi-Fi";
         sub: root.wifi-sub;
         on: root.wifi-on;
@@ -1305,47 +1519,17 @@ component ControlCenter inherits PanelSurface {
                             }
                         }
                     }
-                    // The password, under the network that asked for it.
-                    if root.asking == n.ssid: HorizontalLayout {
-                        padding: 6px;
-                        padding-left: 36px;
-                        spacing: 6px;
-                        Rectangle {
-                            height: 32px;
-                            border-radius: Theme.r-sm;
-                            background: Theme.hover;
-                            border-width: pw.has-focus ? 2px : 1px;
-                            border-color: pw.has-focus ? Theme.accent : Theme.edge;
-                            FocusScope {
-                                x: 10px;
-                                width: parent.width - 20px;
-                                pw := TextInput {
-                                    height: 32px;
-                                    vertical-alignment: center;
-                                    input-type: InputType.password;
-                                    text <=> root.secret;
-                                    font-size: Theme.fs(12.5);
-                                    color: Theme.ink;
-                                    accepted => { root.join-secret(n.ssid, root.secret); }
-                                    init => { self.focus(); }
-                                }
-                            }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 0;
-                            height: 32px;
-                            width: jl.preferred-width + 22px;
-                            border-radius: Theme.r-sm;
-                            background: Theme.accent;
-                            jl := Text {
-                                x: 11px; y: (parent.height - self.height) / 2;
-                                text: "Join";
-                                font-size: Theme.fs(12);
-                                font-weight: 600;
-                                color: Theme.ink-on-accent;
-                            }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.join-secret(n.ssid, root.secret); } }
-                        }
+                }
+                if root.wifi-on: Rectangle {
+                    height: 40px;
+                    border-radius: Theme.r-sm;
+                    background: otn.has-hover ? Theme.hover : transparent;
+                    otn := TouchArea { mouse-cursor: pointer; clicked => { root.ask-hidden(); } }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        spacing: 10px;
+                        Glyph { y: 12px; data: Icons.plus; size: 16px; ink: Theme.ink2; }
+                        Text { vertical-alignment: center; text: "Other network…"; font-size: Theme.fs(12.5); font-weight: 500; color: Theme.ink2; }
                     }
                 }
                 if root.wifi-note != "": Text {
@@ -1356,6 +1540,17 @@ component ControlCenter inherits PanelSurface {
                 }
             }
         }
+    }
+    if root.pane == "wifi" && root.asking-open: JoinPage {
+        ssid: root.asking;
+        hidden: root.asking-hidden;
+        bars: root.asking-bars;
+        busy: root.asking-busy;
+        error: root.wifi-note;
+        secret <=> root.secret;
+        name <=> root.hidden-name;
+        back => { root.ask-cancel(); }
+        submit(n, k) => { root.join-secret(n, k); }
     }
     if root.pane == "bluetooth": RadioPane {
         heading: "Bluetooth";
@@ -2971,6 +3166,11 @@ export component Panels inherits Window {
     in property <string> wifi-sub;
     in property <[WifiRow]> networks;
     in property <string> asking;
+    in property <bool> asking-open;
+    in property <bool> asking-hidden;
+    in property <int> asking-bars;
+    in property <bool> asking-busy;
+    in-out property <string> hidden-name;
     in-out property <string> secret;
     in property <string> wifi-note;
     in property <bool> bt-on;
@@ -3000,6 +3200,8 @@ export component Panels inherits Window {
     callback bt(bool);
     callback join(string);
     callback join-secret(string, string);
+    callback ask-cancel();
+    callback ask-hidden();
     callback disconnect();
     callback forget(string);
     callback device(string);
@@ -3208,7 +3410,7 @@ export component Panels inherits Window {
             manage-shortcuts => { root.manage-shortcuts(); }
             pane: root.cc-pane;
             wifi-on: root.wifi-on; wifi-sub: root.wifi-sub; networks: root.networks;
-            asking: root.asking; secret <=> root.secret; wifi-note: root.wifi-note;
+            asking: root.asking; asking-open: root.asking-open; asking-hidden: root.asking-hidden; asking-bars: root.asking-bars; asking-busy: root.asking-busy; hidden-name <=> root.hidden-name; secret <=> root.secret; wifi-note: root.wifi-note;
             bt-on: root.bt-on; bt-sub: root.bt-sub; devices: root.devices;
             pair-name: root.pair-name; pair-code: root.pair-code;
             show-pane(p) => { root.show-pane(p); }
@@ -3226,6 +3428,8 @@ export component Panels inherits Window {
             bt(v) => { root.bt(v); }
             join(n) => { root.join(n); }
             join-secret(n, s) => { root.join-secret(n, s); }
+            ask-cancel => { root.ask-cancel(); }
+            ask-hidden => { root.ask-hidden(); }
             disconnect => { root.disconnect(); }
             forget(n) => { root.forget(n); }
             device(m) => { root.device(m); }

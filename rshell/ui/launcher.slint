@@ -97,6 +97,7 @@ export component Launcher inherits Window {
     // Right-click on a result: the menu for it (whether it can be pinned is answered in menu-app / menu-pinned).
     callback result-menu(int);
     callback pin-result(int);
+    callback hide-result(int);
     in property <bool> menu-app;
     in property <bool> menu-pinned;
     property <int> menu-row: -1;
@@ -708,7 +709,7 @@ export component Launcher inherits Window {
         x: max(8px, min(root.menu-x, root.width - self.width - 8px));
         y: max(8px, min(root.menu-y, root.height - self.height - 8px));
         width: 196px;
-        height: 40px;
+        height: 76px;
         border-radius: Theme.r-sm;
         background: Theme.panel;
         border-width: 1px;
@@ -720,7 +721,7 @@ export component Launcher inherits Window {
             x: 4px;
             y: 4px;
             width: parent.width - 8px;
-            height: parent.height - 8px;
+            height: 34px;
             border-radius: Theme.r-sm - 3px;
             background: pinbtn.has-hover ? Theme.hover : transparent;
             Text {
@@ -736,6 +737,28 @@ export component Launcher inherits Window {
             pinbtn := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.pin-result(root.menu-row); root.menu-row = -1; }
+            }
+        }
+        Rectangle {
+            x: 4px;
+            y: 38px;
+            width: parent.width - 8px;
+            height: 34px;
+            border-radius: Theme.r-sm - 3px;
+            background: hidebtn.has-hover ? Theme.hover : transparent;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: "Hide from search";
+                color: Theme.ink;
+                font-size: Theme.fs(13);
+                font-weight: 500;
+            }
+            hidebtn := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.hide-result(root.menu-row); root.menu-row = -1; }
             }
         }
     }

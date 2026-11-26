@@ -28,9 +28,7 @@ shows. Your chats and their recent history arrive from the phone.
 - It follows the shell's theme, accent and text size like the other apps.
 
 Not (yet): calls, polls and other interactive messages, status updates,
-channels, community admin. **Chats Web** (`chats-web/`, `./install.sh
---chats-web`) is WhatsApp Web itself in a window, for calls and anything
-else Chats doesn't do; both can be linked at once.
+channels, community admin.
 
 ## How it works
 

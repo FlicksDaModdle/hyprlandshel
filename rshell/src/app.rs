@@ -146,6 +146,8 @@ pub enum Action {
     Bt(bool),
     Join(String),
     JoinSecret(String, String),
+    AskCancel,
+    AskHidden,
     Disconnect,
     Forget(String),
     Device(String),
@@ -216,6 +218,25 @@ fn send_shortcut(mods: &str, key: &str) {
 
 /// Whether Wi-Fi counts as on: what it was asked to be if that was a moment
 /// ago and NetworkManager hasn't caught up, else what NetworkManager says.
+/// NetworkManager's words for why a join failed, in ours. A wrong
+/// password is reported as "secrets were required" or "login failed".
+fn friendly_net_error(e: &str, with_password: bool) -> String {
+    let l = e.to_lowercase();
+    if with_password && (l.contains("secrets were required") || l.contains("login failed") || l.contains("supplicant") || l.contains("timed out")) {
+        "Couldn\u{2019}t join. The password may be wrong \u{2014} check it and try again.".into()
+    } else if l.contains("could not be found") || l.contains("no network with ssid") {
+        "That network isn\u{2019}t in range right now.".into()
+    } else if l.contains("ip configuration") || l.contains("dhcp") {
+        "Joined the network but it didn\u{2019}t hand out an address. Try again in a moment.".into()
+    } else if l.contains("can't be reached") {
+        "NetworkManager isn\u{2019}t answering.".into()
+    } else if e.is_empty() {
+        "Couldn\u{2019}t join that network.".into()
+    } else {
+        e.to_string()
+    }
+}
+
 fn wifi_shown(want: Option<(bool, Instant)>, actual: bool, now: Instant) -> bool {
     match want {
         Some((w, at)) if now.duration_since(at) < Duration::from_secs(5) => w,
@@ -833,6 +854,10 @@ pub struct App {
     /// being worked on, and a pairing question: (id, name, code).
     cc_pane: String,
     asking: String,
+    /// The password screen is for a network whose name is typed.
+    asking_hidden: bool,
+    /// The last join was sent with a password (so a failure stays on its screen).
+    joining_secret: bool,
     joining: String,
     wifi_note: String,
     bt_busy: String,
@@ -1181,6 +1206,8 @@ impl App {
             icon_for: None,
             cc_pane: String::new(),
             asking: String::new(),
+            asking_hidden: false,
+            joining_secret: false,
             joining: String::new(),
             wifi_note: String::new(),
             bt_busy: String::new(),
@@ -1454,13 +1481,26 @@ impl App {
                     continue;
                 }
                 Some("net-done") => {
-                    if ev["ok"] != true {
-                        let e = ev["error"].as_str().unwrap_or("");
-                        self.wifi_note = if self.joining.is_empty() { e.to_string() } else { format!("Couldn't join {}: {e}", self.joining) };
+                    // A join that was asked for on the password screen stays on
+                    // it when it fails, with the reason; when it works the
+                    // screen goes and so does the password.
+                    let ok = ev["ok"] == true;
+                    if !ok {
+                        let e = friendly_net_error(ev["error"].as_str().unwrap_or(""), self.joining_secret);
+                        self.wifi_note = if self.joining.is_empty() || self.joining_secret { e } else { format!("Couldn't join {}: {e}", self.joining) };
                     } else {
                         self.wifi_note.clear();
+                        if self.joining_secret {
+                            self.asking.clear();
+                            self.asking_hidden = false;
+                            for b in &self.bars {
+                                b.panels.set_secret("".into());
+                                b.panels.set_hidden_name("".into());
+                            }
+                        }
                     }
                     self.joining.clear();
+                    self.joining_secret = false;
                     self.refresh_lists();
                     continue;
                 }
@@ -3373,6 +3413,7 @@ impl App {
                 busy: self.joining == a.ssid,
             })
             .collect();
+        let asking_bars = s.aps.iter().find(|a| a.ssid == self.asking).map(|a| ((a.signal + 12) / 25).clamp(1, 4) as i32).unwrap_or(2);
         let devs: Vec<crate::BtRow> = s
             .bt_devices
             .iter()
@@ -3408,6 +3449,10 @@ impl App {
             p.set_wifi_sub(wifi_sub.clone().into());
             p.set_networks(model(nets.clone()));
             p.set_asking(self.asking.clone().into());
+            p.set_asking_open(!self.asking.is_empty() || self.asking_hidden);
+            p.set_asking_hidden(self.asking_hidden);
+            p.set_asking_bars(asking_bars);
+            p.set_asking_busy(self.joining_secret && !self.joining.is_empty());
             p.set_wifi_note(self.wifi_note.clone().into());
             p.set_bt_on(s.bt_on);
             p.set_bt_sub(bt_sub.clone().into());
@@ -3430,6 +3475,7 @@ impl App {
         }
         self.cc_pane = pane.to_string();
         self.asking.clear();
+        self.asking_hidden = false;
         self.wifi_note.clear();
         match pane {
             "wifi" => {
@@ -5065,8 +5111,9 @@ impl App {
                     self.joining = ssid.clone();
                     self.net(json!({ "cmd": "net-join", "ssid": ssid }));
                 } else {
-                    // Its password, in a field under it.
-                    self.asking = if self.asking == ssid { String::new() } else { ssid };
+                    // Its password, on a screen of its own.
+                    self.asking = ssid;
+                    self.asking_hidden = false;
                 }
                 self.refresh_lists();
             }
@@ -5092,17 +5139,40 @@ impl App {
             Action::Timer(c) => self.timer_cmd(c),
             Action::Clip(c) => self.clip_cmd(c),
             Action::JoinSecret(ssid, secret) => {
-                if secret.is_empty() {
+                let ssid = ssid.trim().to_string();
+                if secret.is_empty() || ssid.is_empty() || !self.joining.is_empty() {
                     return;
                 }
-                self.asking.clear();
+                let hidden = self.asking_hidden;
+                // Stays on its screen while it joins; the password goes to
+                // the daemon's input, and from there straight to
+                // NetworkManager: never on a command line.
                 self.joining = ssid.clone();
-                // The password goes to the daemon's input, and from there
-                // straight to NetworkManager: never on a command line.
-                self.net(json!({ "cmd": "net-join", "ssid": ssid, "secret": secret }));
-                for b in &self.bars {
-                    b.panels.set_secret("".into());
+                self.joining_secret = true;
+                self.wifi_note.clear();
+                let mut cmd = json!({ "cmd": "net-join", "ssid": ssid, "secret": secret });
+                if hidden {
+                    cmd["hidden"] = json!(true);
                 }
+                self.net(cmd);
+                self.refresh_lists();
+            }
+            Action::AskCancel => {
+                if self.joining.is_empty() {
+                    self.asking.clear();
+                    self.asking_hidden = false;
+                    self.wifi_note.clear();
+                    for b in &self.bars {
+                        b.panels.set_secret("".into());
+                        b.panels.set_hidden_name("".into());
+                    }
+                    self.refresh_lists();
+                }
+            }
+            Action::AskHidden => {
+                self.asking.clear();
+                self.asking_hidden = true;
+                self.wifi_note.clear();
                 self.refresh_lists();
             }
             Action::Disconnect => self.net(json!({ "cmd": "net-disconnect" })),
@@ -6267,6 +6337,17 @@ impl App {
                 }
                 self.set_cc_pane(if name == "showWifi" { "wifi" } else { "bluetooth" });
             }
+            // The password screen for a network: "askWifi <name>", or
+            // "askWifi" alone for the hidden-network one.
+            "askWifi" => {
+                if self.open.as_ref().map(|o| o.1.as_str()) != Some("control") {
+                    self.toggle_from_key(shell, qh, "control");
+                }
+                self.set_cc_pane("wifi");
+                self.asking = arg.trim().to_string();
+                self.asking_hidden = self.asking.is_empty();
+                self.refresh_lists();
+            }
             // Settings → Display → Identify: "identify DP-1,eDP-1", the
             // screens in the order its map numbers them.
             "identify" => self.identify(shell, qh, arg),
@@ -6603,6 +6684,8 @@ fn wire_panels(p: &Panels, q: &Queue) {
     on!(on_alarm_remove, |i| Action::Timer(TimerCmd::AlarmRemove(i)));
     on!(on_set_timer_sound, |o| Action::Timer(TimerCmd::Sound(o)));
     on!(on_join_secret, |n, s| Action::JoinSecret(n.to_string(), s.to_string()));
+    on!(on_ask_cancel, | | Action::AskCancel);
+    on!(on_ask_hidden, | | Action::AskHidden);
     on!(on_disconnect, | | Action::Disconnect);
     on!(on_forget, |n| Action::Forget(n.to_string()));
     on!(on_device, |m| Action::Device(m.to_string()));

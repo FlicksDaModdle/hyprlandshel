@@ -51,7 +51,7 @@ the command line:
     ./install.sh --shell-only          the shell, keeping your Hyprland config
     ./install.sh --terminal --files    any mix: --shell --terminal --files
                                        --images --mail --tasks --browser
-                                       --apps --chats-web --greeter
+                                       --apps --greeter
     ./install.sh --check --all         what each part is missing, changing nothing
     ./install.sh --list                what is installed already
 
@@ -67,8 +67,7 @@ of them.
 
 Chats is a WhatsApp client: a native window in the shell's design, with a
 small Go service (whatsmeow) that is a linked device, like WhatsApp Web. See
-`apps/chats/README.md`. `--chats-web` adds Chats Web, WhatsApp Web itself in
-a recoloured window, for calls (`chats-web/README.md`).
+`apps/chats/README.md`.
 
 Each part also has its own README and its own `install.sh`, which still work
 on their own. The shell works without the file manager; the file manager
