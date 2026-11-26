@@ -37,7 +37,7 @@ test_showcase() {
     sleep 4
     cmd toggleNotifications; sleep 1; snap notifications; cmd closePanels; sleep 0.6
     cmd "screenshot region"; sleep 1.5; snap snip; keys "" esc; sleep 0.5
-    pkill -x hyprshell-rs 2>/dev/null; sleep 1
+    while read -r pid name; do [ "$name" = hyprshell-rs ] && kill "$pid"; done < <(tt_ours); sleep 1
     start_settings Appearance
     sleep 2; snap settings
 }
