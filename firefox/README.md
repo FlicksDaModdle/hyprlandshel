@@ -144,7 +144,7 @@ It can give Firefox the shell's colours, radii, spacing, weights and the
 accent seam. It **recolours** Firefox's icons; it does not replace them
 with the shell's own monoline glyphs. Doing that means overriding
 `list-style-image` on every button with an inline SVG, which is possible
-— the pack is right there in `shell/quickshell/modules/icons` — but it is
+— the pack is right there in `shell/icons` — but it is
 thirty-odd icons and a half-finished set looks worse than a consistent
 borrowed one. Ask if you want it.
 

@@ -44,7 +44,7 @@ its own faces (Howdy's stay, for the fallback).
   auth required pam_howdy.so
   ```
 
-  `shell/quickshell/scripts/howdy-setup.sh` writes these lines, for the lock
+  `shell/scripts/howdy-setup.sh` writes these lines, for the lock
   screen (`/etc/pam.d/hyprshell-lock`) and greetd.
 
 ## Who can ask what

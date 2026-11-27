@@ -1,18 +1,12 @@
 # Hyprshell
 
-A Hyprland desktop built from a single design: a Rust shell (Slint), a matching
-terminal, a file manager, an image viewer, a task manager, an email app, a
-browser and a login screen.
+A complete Hyprland desktop built from one design: a shell written in Rust
+with Slint, and a matching set of apps — terminal, files, images, task
+manager, mail, a browser, a login screen, and more.
 
-    shell/    the shell — bar, dock, launcher, panels, settings, lock screen,
-              plus the Hyprland and kitty configuration it assumes
-    term/     the terminal
-    files/    the file manager, a standalone Qt 6 application
-    images/   Images — the image viewer, and what opens pictures
-    tasks/    the task manager — processes, performance, services, startup
-    mail/     Mail — Gmail, Outlook and IMAP, with its own background service
-    browser/  Hyprshell Browser — Firefox's engine with the design's interface
-    greeter/  the login screen, run by greetd, in your theme
+Everything is set in one place (Settings, `Super + ,`), shares one theme, and
+follows it live: light or dark, accent colour, fonts, corner radius, bar and
+dock layout, and a Windows 11 or macOS look if you prefer.
 
 ![Settings → Appearance](docs/screenshots/settings.png)
 
@@ -22,11 +16,11 @@ browser and a login screen.
 <td><img src="docs/screenshots/launcher.png" alt="Launcher, grown out of the dock"><br><sub>Launcher, grown out of the dock</sub></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/snip.png" alt="Super+Shift+S freezes the screen to choose a shot"><br><sub>Super+Shift+S: the screen frozen to choose a shot</sub></td>
 <td><img src="docs/screenshots/notifications.png" alt="Notifications"><br><sub>Notifications</sub></td>
+<td><img src="docs/screenshots/snip.png" alt="Super+Shift+S freezes the screen to choose a shot"><br><sub>Super+Shift+S: the screen frozen to choose a shot</sub></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/files.png" alt="Files"><br><sub>Files</sub></td>
+<td><img src="docs/screenshots/files.png" alt="Files, with the New menu open"><br><sub>Files, with the New menu</sub></td>
 <td><img src="docs/screenshots/images.png" alt="Images"><br><sub>Images</sub></td>
 </tr>
 <tr>
@@ -38,13 +32,43 @@ browser and a login screen.
 <sub>Taken in a headless test compositor without a GPU, so without the blur
 behind the bar, dock and panels that Hyprland draws on a real machine.</sub>
 
+## What's in it
+
+    rshell/    the shell: bar, dock, launcher, control center, notifications,
+               overview, lock screen and the login screen (one program,
+               hyprshell-rs), drawn with Slint
+    shell/     what the shell runs on: the Hyprland and kitty configuration,
+               the background service (hyprshell-daemon), theming, helper
+               scripts, the minimise plugin, and the installer
+    apps/      Settings and the smaller apps, in Rust: Notes, Snapshots, Disks,
+               Passwords and Keys, Documents, Music, Videos, Sound Recorder,
+               Chats, ROG Control Center
+    files/     Files, the file manager (Qt 6), and the file dialog every app uses
+    term/      the terminal
+    images/    the image viewer
+    tasks/     the task manager: processes, performance, services, startup
+    mail/      Mail: Gmail, Outlook and IMAP, with its own background service
+    browser/   Hyprshell Browser: Firefox's engine in the design's interface
+    greeter/   installs the login screen for greetd
+    spotify/   the Spotify theme (Spicetify)
+
+Each part has its own README and its own `install.sh`, and works on its own:
+the shell runs without the file manager, and the file manager picks up the
+shell's theme when it is there.
+
 ## Installing
 
+You need **Hyprland 0.55 or newer** (the config is Lua), a Rust toolchain, and
+a few development libraries. The installer checks all of it first and says what
+is missing.
+
+    git clone <this repository> hyprshell
+    cd hyprshell
     ./install.sh
 
-asks which parts you want: a checklist with everything but the login screen
-ticked, and an option to install the packages they need first. Or say it on
-the command line:
+It asks which parts you want: a checklist with everything but the login screen
+ticked, and an option to install the packages they need. Or say it on the
+command line:
 
     ./install.sh --all --deps          everything, packages included
     ./install.sh --shell               just the shell
@@ -57,25 +81,51 @@ the command line:
 
 `--deps` installs the packages the chosen parts need, by the names your
 distribution uses: pacman (with paru or yay for the AUR) on Arch and CachyOS,
-and apt, dnf or zypper on Debian and Ubuntu, Fedora, and openSUSE. The shell
-itself is the Rust one: it needs a Rust toolchain and a few development
-libraries, and nothing from Quickshell (which stays optional, as a fallback if
-the Rust shell ever fails to start). It needs **Hyprland 0.55 or newer**, which
-some distributions' own repositories don't have yet; the installer says so up
-front. A part that fails does not stop the others; the summary at the end says
-how each went. Run `./install.sh` again after pulling a new version: it
-rebuilds and restarts the shell, and your settings stay.
+and apt, dnf or zypper on Debian and Ubuntu, Fedora, and openSUSE. A part that
+fails does not stop the others; the summary at the end says how each went.
 
-`--apps` builds the Rust apps (in `apps/`, Slint for the windows): ROG
-Control Center, Notes, Snapshots, Disks, Passwords and Keys, Documents (PDF,
-CBZ, EPUB), Music, Videos (mpv underneath, loaded at run time), Sound
-Recorder and Chats. `apps/install.sh --only music,video` installs just some
-of them.
+Nothing is deleted: a config the installer would replace is moved aside as
+`<name>.bak.<date>`, so putting it back is a `mv`.
 
-Chats is a WhatsApp client: a native window in the shell's design, with a
-small Go service (whatsmeow) that is a linked device, like WhatsApp Web. See
-`apps/chats/README.md`.
+Run `./install.sh` again after pulling a new version. It rebuilds and
+restarts the shell, and your settings stay.
 
-Each part also has its own README and its own `install.sh`, which still work
-on their own. The shell works without the file manager; the file manager
-works without the shell, and picks up the shell's theme when it is there.
+### The login screen
+
+    sudo ./greeter/install.sh
+
+Installs the shell's own login screen for greetd, in your theme. If anything
+goes wrong there, switch to a text console (`Ctrl+Alt+F2`), log in, and run
+`sudo ./greeter/install.sh --uninstall`.
+
+## Using it
+
+- **Settings:** `Super + ,`. Every setting is written to
+  `~/.config/quickshell/hyprshell/theme.json` the moment you change it, and the
+  shell, the apps and the terminal follow. (The folder name is a leftover from
+  an earlier version of the shell; nothing in it needs Quickshell.)
+- **Launcher:** tap `Super`. Right-click a result to pin it
+  to the dock or hide it from search.
+- **Dock:** drag apps to rearrange them; right-click for the menu.
+- **Wi-Fi, Bluetooth, volume, brightness:** the control center, `Super + C`.
+- **Looks:** Settings → Desktop style switches between the Hyprshell, Windows 11
+  and macOS looks. Settings → Fonts takes any installed family, or a `.ttf` /
+  `.otf` file you import.
+- **Date and time:** Settings → Date & time can follow your time zone
+  automatically.
+
+## Developing
+
+    tools/hyprshell-dev build          build the shell, Settings and the daemon
+    tools/hyprshell-dev install        build, then restart the running shell
+    tools/hyprshell-dev test           the automated tests
+    tools/hyprshell-dev logs           the shell's log
+
+The tests run the shell, Settings and the login screen in a private headless
+sway with stand-ins for NetworkManager, PAM, greetd and the rest, drive them
+with a virtual pointer and keyboard, and compare screenshots. Nothing of yours
+is touched. See `tools/test/README.md`.
+
+The screenshots above come from the same machinery:
+`tools/hyprshell-dev test showcase --keep` and `tools/hyprshell-dev test apps
+--keep` take them, with a made-up user and files, in the dark theme.

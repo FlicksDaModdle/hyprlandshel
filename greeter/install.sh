@@ -14,17 +14,14 @@
 #   sudo ./install.sh --quiet-boot  …and keep the boot's text off the screen
 #                                  (adds quiet-boot options to Limine's
 #                                  kernel command line; a copy is kept)
-#   sudo ./install.sh --rust       the Rust login screen (hyprshell-rs
-#                                  --greeter, built in rshell/) in place of
-#                                  the Quickshell one; run again without it to
-#                                  go back
+#                                  (the login screen is hyprshell-rs
+#                                  --greeter, built in rshell/)
 #
 # How it fits together:
 #
 #   greetd  →  /etc/hyprshell-greeter/start.sh (a clear console, no cursor)
 #           →  Hyprland, with /etc/hyprshell-greeter/hyprland.lua
-#           →  quickshell -p /usr/share/hyprshell-greeter/shell.qml
-#              (--rust: /usr/share/hyprshell-greeter/hyprshell-rs --greeter)
+#           →  /usr/share/hyprshell-greeter/hyprshell-rs --greeter
 #
 # The greeter runs as greetd's own unprivileged user. Your password goes to
 # greetd, which checks it with PAM and starts your session as you.
@@ -40,7 +37,7 @@ REPO=$(cd "$HERE/.." && pwd)
 # Everything below is under $ROOT, which is / unless --root is given (for
 # trying the install out on a scratch directory).
 ROOT=""
-enable=0 uninstall=0 themeonly=0 status=0 keyring=1 quietboot=0 rust=0
+enable=0 uninstall=0 themeonly=0 status=0 keyring=1 quietboot=0 rust=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --enable)    enable=1 ;;
@@ -49,7 +46,7 @@ while [ $# -gt 0 ]; do
         --status)    status=1 ;;
         --no-keyring) keyring=0 ;;
         --quiet-boot) quietboot=1 ;;
-        --rust)      rust=1 ;;
+        --rust)      ;;   # the only login screen now; accepted so old commands still work
         --root)      shift; ROOT="${1%/}" ;;
         -h|--help)   sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) printf 'unknown option %s\n' "$1" >&2; exit 2 ;;
@@ -193,7 +190,7 @@ copy_theme() {
 }
 
 # Each person's folder, where their shell keeps the greeter's copy of their
-# theme, wallpaper and picture (services/GreeterSync.qml): theirs to write,
+# theme, wallpaper and picture (the shell's greeter sync): theirs to write,
 # everyone's to read.
 user_folder() {
     p=$1
@@ -282,13 +279,8 @@ fi
 
 # ── what it needs ─────────────────────────────────────────────────────────
 command -v greetd >/dev/null 2>&1 || [ -x /usr/bin/greetd ] || die "greetd is not installed (pacman -S greetd)"
-QS=$(command -v qs 2>/dev/null || command -v quickshell 2>/dev/null || true)
 RS="$REPO/rshell/target/release/hyprshell-rs"
-if [ "$rust" = 1 ]; then
-    [ -x "$RS" ] || die "the Rust shell isn't built — (cd rshell && cargo build --release) first"
-else
-    [ -n "$QS" ] || die "quickshell is not installed"
-fi
+[ -x "$RS" ] || die "the shell isn't built — (cd rshell && cargo build --release) first"
 if command -v start-hyprland >/dev/null 2>&1; then
     COMP="$(command -v start-hyprland) -- --config /etc/hyprshell-greeter/hyprland.lua"
 elif command -v Hyprland >/dev/null 2>&1; then
@@ -298,24 +290,12 @@ else
 fi
 
 # ── the greeter itself ────────────────────────────────────────────────────
-# Its own files, and the three parts of the shell it is drawn with — the
-# theme and the shared components — copied beside it: Quickshell only
-# loads what is inside the folder a config lives in.
+# The same binary as the shell, run with --greeter. Copied, not linked:
+# greetd's user can't reach your home.
 rm -rf "$SHARE.new"
-mkdir -p "$SHARE.new/shell/modules"
-cp "$HERE"/*.qml "$SHARE.new/"
-cp -R "$REPO/shell/quickshell/config" "$SHARE.new/shell/config"
-cp -R "$REPO/shell/quickshell/modules/common" "$SHARE.new/shell/modules/common"
-cp -R "$REPO/shell/quickshell/modules/icons" "$SHARE.new/shell/modules/icons"
-# The wallpaper's animations and contour map, which the login screen draws
-# under the card exactly as the desktop does.
-cp -R "$REPO/shell/quickshell/modules/background" "$SHARE.new/shell/modules/background"
+mkdir -p "$SHARE.new"
+install -m 755 "$RS" "$SHARE.new/hyprshell-rs"
 sh "$HERE/source-sum.sh" > "$SHARE.new/.source" 2>/dev/null || true
-# The Rust login screen, beside it: the same binary as the Rust shell, run
-# with --greeter. Copied, not linked: greetd's user can't reach your home.
-if [ "$rust" = 1 ]; then
-    install -m 755 "$RS" "$SHARE.new/hyprshell-rs"
-fi
 rm -rf "$SHARE"
 mv "$SHARE.new" "$SHARE"
 chmod -R a+rX "$SHARE"
@@ -361,12 +341,8 @@ if [ -n "$PERSON" ]; then
 fi
 
 mkdir -p "$ETC"
-# What its Hyprland starts: the Rust greeter, or Quickshell with the QML one.
-if [ "$rust" = 1 ]; then
-    greeter_cmd="/usr/share/hyprshell-greeter/hyprshell-rs --greeter"
-else
-    greeter_cmd="$QS -p /usr/share/hyprshell-greeter/shell.qml"
-fi
+# What its Hyprland starts.
+greeter_cmd="/usr/share/hyprshell-greeter/hyprshell-rs --greeter"
 sed -e "s|@STATE@|/var/lib/hyprshell-greeter|g" \
     -e "s|@SHARE@|/usr/share/hyprshell-greeter|g" \
     -e "s|@CACHE@|/var/cache/hyprshell-greeter|g" \
@@ -495,4 +471,3 @@ elif systemctl is-enabled greetd.service >/dev/null 2>&1; then
 else
     note "greetd is not enabled${others:+ (${others# } is)} — run again with --enable, or: sudo systemctl enable greetd"
 fi
-note "to see it without logging out: qs -p $HERE/shell.qml  (Escape leaves)"

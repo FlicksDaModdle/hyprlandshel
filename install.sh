@@ -33,8 +33,8 @@
 # And how:
 #
 #   --deps         install the packages the chosen parts need first (Arch and
-#                  CachyOS: pacman, and paru or yay for quickshell if it is
-#                  not in your repositories). Without it, each part reports
+#                  CachyOS: pacman, and paru or yay for AUR packages
+#                  that are not in your repositories). Without it, each part reports
 #                  what is missing and the exact command to get it.
 #   --yes          don't ask; take the defaults
 #   --default-browser   make Hyprshell Browser the default browser
@@ -85,7 +85,7 @@ part_exists(){ [ -x "$ROOT/$(part_dir "$1")/install.sh" ] || [ -f "$ROOT/$(part_
 # Is it there already? Only for the list; each installer decides for itself.
 installed() {
     case "$1" in
-        shell)    [ -x "${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/rust/bin/hyprshell-rs" ] || [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/hyprshell/shell.qml" ] ;;
+        shell)    [ -x "${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/rust/bin/hyprshell-rs" ] ;;
         terminal) command -v hyprshell-term >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-term" ] ;;
         files)    command -v hyprshell-files >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-files" ] ;;
         images)   command -v hyprshell-images >/dev/null 2>&1 || [ -x "$PREFIX/bin/hyprshell-images" ] ;;
@@ -329,7 +329,7 @@ FAMILY=$(family)
 is_arch() { [ "$FAMILY" = arch ]; }
 
 # What the parts need, by the names above. The shell is the Rust one: it
-# needs a toolchain and the libraries it links, and nothing from Quickshell.
+# needs a toolchain and the libraries it links.
 pkgs_for() {
     case "$1" in
         shell)    echo "hyprland inter-font ttf-jetbrains-mono networkmanager bluez-utils rust pkgconf pam-dev xkbcommon-dev fontconfig-dev wayland-dev brightnessctl grim slurp wl-clipboard wf-recorder tesseract tesseract-data-eng libnotify playerctl pacman-contrib kvantum" ;;

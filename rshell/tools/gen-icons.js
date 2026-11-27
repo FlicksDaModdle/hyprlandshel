@@ -1,13 +1,13 @@
-// Writes ui/icons.slint from the shell's glyphs (shell/quickshell/modules/icons/IconPaths.js),
+// Writes ui/icons.slint from the shell's glyphs (shell/icons/IconPaths.js),
 // so the Rust shell draws exactly the icons the QML one does.
 //   node rshell/tools/gen-icons.js
 const fs = require("fs"), path = require("path");
-const src = fs.readFileSync(path.join(__dirname, "../../shell/quickshell/modules/icons/IconPaths.js"), "utf8")
+const src = fs.readFileSync(path.join(__dirname, "../../shell/icons/IconPaths.js"), "utf8")
     .replace(/^\.pragma library/m, "");
 const icons = new Function(src + "\nreturn icons;")();
 const kebab = s => s.replace(/[A-Z]/g, m => "-" + m.toLowerCase());
 const q = s => JSON.stringify(s || "");
-let out = "// Generated from shell/quickshell/modules/icons/IconPaths.js by rshell/tools/gen-icons.js:\n"
+let out = "// Generated from shell/icons/IconPaths.js by rshell/tools/gen-icons.js:\n"
         + "// the shell's own glyphs, so the Rust shell draws exactly the same icons.\n"
         + "export struct GlyphData { ink: string, acc: string, ink-w: string, acc-w: string, fill: string, fill-ink: string, "
         + "dot-x: float, dot-y: float, dot-r: float, dot-acc: bool }\n\nexport global Icons {\n";

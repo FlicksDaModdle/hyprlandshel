@@ -1767,13 +1767,13 @@ fn notifications(p: &Prefs) -> Vec<Spec> {
 }
 
 /// Settings → Network: the Wi-Fi panel, and Wi-Fi performance through the
-/// helper (shell/quickshell/scripts/wifi-tune.sh, WifiTune.qml).
+/// helper (shell/scripts/wifi-tune.sh, WifiTune.qml).
 ///
 /// It changes NetworkManager's files and services as root, so it is run only
 /// from a root-owned place: a script in the home folder could be edited by
 /// anything of yours, and would then run as root.
 const WIFI_HELPER: &str = "/usr/local/libexec/hyprshell-wifi-tune";
-const WIFI_HELPER_INSTALL: &str = "sudo install -m 755 -o root -g root <hyprlandshel>/shell/quickshell/scripts/wifi-tune.sh /usr/local/libexec/hyprshell-wifi-tune";
+const WIFI_HELPER_INSTALL: &str = "sudo install -m 755 -o root -g root <hyprlandshel>/shell/scripts/wifi-tune.sh /usr/local/libexec/hyprshell-wifi-tune";
 fn network() -> Vec<Spec> {
     let mut r = vec![panel("wifi")];
     if !std::path::Path::new(WIFI_HELPER).exists() {

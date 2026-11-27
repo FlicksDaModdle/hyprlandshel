@@ -29,7 +29,7 @@ To make it the handler for folders:
 
 The interface is the shell's, unchanged: the same QML, the same monoline
 icon pack, the same treatment of a selected thing — a quiet fill with an
-accent rule under it. What was Quickshell underneath is now about three
+accent rule under it. What was a shell runtime underneath is now about three
 hundred lines of C++:
 
     Proc      run an argv, collect or stream its output

@@ -68,5 +68,5 @@ actions, pacman/flatpak for installed apps, `nvidia-smi` for NVIDIA cards,
 `hwdata` for device names. Each missing one only takes away its own feature.
 
 Administrator actions need a polkit agent. The shell has one built in
-(Quickshell's polkit service); if your Quickshell build lacks it, run any
+(the shell's own polkit prompt); if that is not running, run any
 other agent, such as `hyprpolkitagent`.

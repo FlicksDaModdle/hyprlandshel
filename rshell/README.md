@@ -1,12 +1,15 @@
 # hyprshell-rs
 
-Hyprshell's shell in Rust, on Hyprland: the same bar, dock, launcher and
-panels as the Quickshell one (`shell/quickshell`), drawn with Slint, with no
-QML and no Quickshell. Being built a piece at a time on the `claude/rust-shell`
-branch; the Quickshell shell stays the one in use until this has caught up.
+Hyprshell's shell on Hyprland: the bar, dock, launcher, control center,
+notifications, overview, Alt+Tab, OSD, lock screen, polkit prompt, wallpaper and
+the login screen (`hyprshell-rs --greeter`), drawn with Slint on Wayland
+layer-shell surfaces. One program, no QML.
 
-    bash rshell/try.sh        build it, stop the Quickshell shell, run this
-                              instead; Ctrl+C puts the usual shell back
+    tools/hyprshell-dev build        build it, with Settings and the daemon
+    tools/hyprshell-dev install      …and restart the running shell
+
+Comments in the source that say "the Quickshell shell" refer to the earlier
+version this was ported from, which has been removed.
 
 ## How it's put together
 

@@ -2,7 +2,7 @@
 //
 //   node browser/tools/gen-icons.js
 //
-// The shell draws its icons from shell/quickshell/modules/icons/IconPaths.js:
+// The shell draws its icons from shell/icons/IconPaths.js:
 // 24-unit glyphs of 2px round strokes, ink, with one detail picked out in the
 // accent. The browser's buttons are drawn the same way, and where the shell
 // already has a glyph for something — home, download, reload, star, lock,
@@ -20,7 +20,7 @@ const OUT = path.join(ROOT, "browser", "app", "hyprshell", "icons");
 
 // The shell's table, loaded as it is. It is a QML JS library; the pragma line
 // is the only thing plain JavaScript does not accept.
-const src = fs.readFileSync(path.join(ROOT, "shell/quickshell/modules/icons/IconPaths.js"), "utf8")
+const src = fs.readFileSync(path.join(ROOT, "shell/icons/IconPaths.js"), "utf8")
   .replace(/^\.pragma library\s*$/m, "");
 const shell = new Function(src + "\nreturn { icons, circle, ellipse, rrect, join };")();
 const { circle, rrect, join } = shell;

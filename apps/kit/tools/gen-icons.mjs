@@ -12,7 +12,7 @@ function load(file) {
     vm.runInContext(src + "\n;globalThis.__icons = icons;", ctx);
     return ctx.__icons;
 }
-const tables = [load("../../files/qml/IconPaths.js"), load("../../shell/quickshell/modules/icons/IconPaths.js")];
+const tables = [load("../../files/qml/IconPaths.js"), load("../../shell/icons/IconPaths.js")];
 const out = {};
 for (const icons of tables) {
     for (const [k, v] of Object.entries(icons)) {

@@ -8,8 +8,7 @@
 #
 #   ./install.sh --check        report only, change nothing
 #   ./install.sh                install (prompts before touching anything)
-#   ./install.sh --with-quickshell  also install the old Quickshell (QML) fallback shell
-  ./install.sh --shell-only   install only the shell, and print
+#   ./install.sh --shell-only   install only the shell, and print
 #                               the lines to add to an existing Hyprland config
 #   ./install.sh --force        don't prompt
 #   ./install.sh --debug        trace every command (for reporting a bug here)
@@ -28,7 +27,7 @@ Hyprshell installer.
 
   ./install.sh --check        report only, change nothing
   ./install.sh                install (prompts before touching anything)
-  ./install.sh --shell-only   install only the Quickshell tree, and print
+  ./install.sh --shell-only   install only the shell, and print
                               the lines to add to an existing Hyprland config
   ./install.sh --force        don't prompt
   ./install.sh --debug        trace every command
@@ -38,22 +37,20 @@ EOF
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 HYPR_DIR="$CONFIG_HOME/hypr"
+# Where the shell keeps its settings (theme.json), helper programs and scripts.
+# The folder name is historical; nothing here needs Quickshell.
 QS_DIR="$CONFIG_HOME/quickshell/hyprshell"
 KITTY_DIR="$CONFIG_HOME/kitty"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 MODE=install
 FORCE=0
-# The Quickshell (QML) shell is a fallback and is no longer installed unless
-# asked for: ./install.sh --with-quickshell
-WITH_QS=0
 
 for arg in "$@"; do
     case "$arg" in
         --check)      MODE=check ;;
         --shell-only) MODE=shell-only ;;
         --force)      FORCE=1 ;;
-        --with-quickshell) WITH_QS=1 ;;
         --debug)      set -x ;;
         -h|--help)    usage; exit 0 ;;
         *)            echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -197,15 +194,6 @@ else
     add_pkg "$(pkg hyprland hyprland hyprland hyprland)"
 fi
 
-# The shell is the Rust one (hyprshell-rs) and needs nothing from Quickshell.
-# The older QML shell is only installed with --with-quickshell; it is a fallback
-# the Rust one can fall back on.
-if command -v qs >/dev/null 2>&1; then
-    QSVER="$(qs --version 2>/dev/null | sed -n 1p)"
-    ok "quickshell (qs)" "${QSVER:-installed} — the fallback shell"
-else
-    warn "quickshell (qs)" "not installed — only the fallback shell needs it; the Rust shell does not"
-fi
 
 if command -v fc-list >/dev/null 2>&1 && fc-list 2>/dev/null | grep -qi inter; then
     ok "Inter font" "text renders as designed"
@@ -326,8 +314,8 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
         *)         warn "QT_QPA_PLATFORM" "is '${QT_QPA_PLATFORM}' — no layer shell, so no bar/dock/wallpaper"
                    printf '      the installed hyprland.lua launches the shell with\n'
                    printf '      QT_QPA_PLATFORM=wayland regardless, so this only bites a shell\n'
-                   printf '      you start by hand. Use run.sh, which sets it for you:\n'
-                   printf '          %s/run.sh\n' "$QS_DIR" 
+                   printf '      you start by hand. Start it through start-shell.sh, which sets it:\n'
+                   printf '          ~/.local/share/hyprshell/start-shell.sh\n'
                    printf '      To find what sets it: grep -rn QT_QPA_PLATFORM ~/.profile\n'
                    printf '          ~/.bashrc ~/.zshrc ~/.zshenv /etc/environment 2>/dev/null\n' ;;
     esac
@@ -344,23 +332,11 @@ else
         for _i in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr"/*; do
             [ -d "$_i" ] && printf '          %s\n' "$(basename -- "$_i")"
         done
-        printf '      so this terminal was started outside that session. run.sh\n'
-        printf '      finds the live one and exports it for you:\n'
-        printf '          %s/run.sh\n' "$QS_DIR"
+        printf '      so this terminal was started outside that session. Run the\n'
+        printf '      shell from inside Hyprland, or log out and back in.\n'
     else
         printf '      and no Hyprland instance is running at all.\n'
     fi
-fi
-
-if [ -x "$QS_DIR/hyprshellctl" ]; then
-    if command -v hyprshellctl >/dev/null 2>&1; then
-        ok "hyprshellctl" "on PATH — run 'hyprshellctl doctor'"
-    else
-        ok "hyprshellctl" "installed (not on PATH; run $QS_DIR/hyprshellctl)"
-    fi
-else
-    warn "hyprshellctl" "missing from $QS_DIR — shortcuts still work; this is"
-    printf '      the diagnostic (hyprshellctl doctor)\n'
 fi
 
 head1 "Lock screen"
@@ -385,8 +361,6 @@ if [ -e "$HYPR_DIR/hyprland.lua" ]; then warn "hyprland.lua" "exists — would b
                                     else ok   "hyprland.lua" "not present"; fi
 if [ -e "$HYPR_DIR/hyprland.conf" ]; then warn "hyprland.conf" "exists — see the note below"
                                      else ok   "hyprland.conf" "not present"; fi
-if [ -e "$QS_DIR" ]; then warn "quickshell/hyprshell" "exists — would be backed up"
-                     else ok   "quickshell/hyprshell" "not present"; fi
 if command -v kitty >/dev/null 2>&1; then
     if [ -e "$KITTY_DIR/kitty.conf" ]; then warn "kitty.conf" "exists — would be backed up"
                                        else ok   "kitty.conf" "not present"; fi
@@ -406,8 +380,7 @@ fi
 
 # ── confirm ──────────────────────────────────────────────────────────────────
 head1 "About to install"
-if [ "$WITH_QS" = 1 ]; then printf '  %s  <- the Quickshell tree\n' "$QS_DIR"
-else printf '  %s  <- your settings (theme.json); no Quickshell is installed\n' "$QS_DIR"; fi
+printf '  %s  <- your settings (theme.json), the helper scripts and programs\n' "$QS_DIR"
 if command -v kitty >/dev/null 2>&1; then
     printf '  %s  <- kitty.conf and the two palettes\n' "$KITTY_DIR"
 fi
@@ -418,20 +391,6 @@ else
 fi
 printf '  %sAnything already there is moved to <name>.bak.%s, not deleted.%s\n' \
     "$DIM" "$STAMP" "$RST"
-
-# ── checked first ────────────────────────────────────────────────────────────
-# A shell with an error in it doesn't load at all — no bar, no dock, no
-# lock screen — so this one is checked before anything is touched
-# (tools/check.sh), and not installed if it fails: yours stays as it was.
-head1 "Checking"
-if [ "$WITH_QS" = 1 ] && [ -f "$SRC/tools/check.sh" ]; then
-    if bash "$SRC/tools/check.sh"; then
-        ok "this version" "no errors found"
-    else
-        die "this version of the shell has the errors above, so it wasn't installed — your shell is as it was.
-        Pull again in a while (git pull), when it's been fixed."
-    fi
-fi
 
 if [ "$FORCE" -ne 1 ]; then
     printf '\nProceed? [y/N] '
@@ -447,17 +406,12 @@ backup() {
 
 head1 "Installing"
 
-mkdir -p "$(dirname "$QS_DIR")" || die "could not create $(dirname "$QS_DIR")"
-if [ "$WITH_QS" = 1 ]; then
-    backup "$QS_DIR"
-    cp -r -- "$SRC/quickshell" "$QS_DIR" || die "could not copy the Quickshell tree to $QS_DIR"
-    printf '  installed %s\n' "$QS_DIR"
-else
-    # Only the folder that holds theme.json and the helper binaries; none of
-    # the QML. Whatever an earlier install left there is kept as it is.
-    mkdir -p "$QS_DIR" || die "could not create $QS_DIR"
-    printf '  using     %s (settings and helpers; no Quickshell)\n' "$QS_DIR"
-fi
+mkdir -p "$QS_DIR/bin" "$QS_DIR/scripts" || die "could not create $QS_DIR"
+# The helper scripts Settings and the lock screen run (face unlock, the
+# keyring, EDID, updates). Replaced each time, so they match this checkout.
+cp -f -- "$SRC"/scripts/* "$QS_DIR/scripts/" || die "could not copy the helper scripts to $QS_DIR/scripts"
+chmod +x "$QS_DIR"/scripts/*.sh "$QS_DIR"/scripts/*.py 2>/dev/null
+printf '  installed %s/scripts\n' "$QS_DIR"
 
 # For Settings → Updates (scripts/hyprshell-update.py): where this checkout
 # is, and the commit the shell is now installed from.
@@ -472,69 +426,8 @@ fi
 HS_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell"
 mkdir -p "$HS_DATA" 2>/dev/null && cp -- "$SRC/start-shell.sh" "$HS_DATA/start-shell.sh" 2>/dev/null \
     && chmod +x "$HS_DATA/start-shell.sh" && printf '  installed %s/start-shell.sh\n' "$HS_DATA"
-# Something to fall back to from the first start: the version running
-# before this install, until this one has loaded and takes its place.
-if [ ! -f "$HS_DATA/last-good/shell.qml" ] && [ -f "$QS_DIR.bak.$STAMP/shell.qml" ]; then
-    cp -a -- "$QS_DIR.bak.$STAMP" "$HS_DATA/last-good" 2>/dev/null \
-        && printf '  kept      the previous version, to fall back to if this one does not load\n'
-fi
-
-cp -- "$SRC/run.sh" "$QS_DIR/run.sh" 2>/dev/null && chmod +x "$QS_DIR/run.sh" \
-    && printf '  installed %s/run.sh\n' "$QS_DIR"
-cp -- "$SRC/hyprshellctl" "$QS_DIR/hyprshellctl" 2>/dev/null \
-    && chmod +x "$QS_DIR/hyprshellctl" \
-    && printf '  installed %s/hyprshellctl\n' "$QS_DIR"
-
-# ...and onto PATH, because a diagnostic you have to type the full path to
-# is a diagnostic nobody runs. ~/.local/bin is the XDG user location and is
-# already on PATH on most distributions.
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
-if mkdir -p "$BIN_DIR" 2>/dev/null; then
-    ln -sf "$QS_DIR/hyprshellctl" "$BIN_DIR/hyprshellctl" 2>/dev/null \
-        && printf '  linked    %s/hyprshellctl\n' "$BIN_DIR"
-    case ":${PATH}:" in
-        *":$BIN_DIR:"*) : ;;
-        *) printf '  note      %s is not on your PATH; add it, or run the copy\n' "$BIN_DIR"
-           printf '            at %s/hyprshellctl\n' "$QS_DIR" ;;
-    esac
-fi
-
-# Your files live *inside* the tree that was just moved aside, so without
-# this a reinstall would take them with it.
-#
-# The rule is "anything in the old directory that the new one does not
-# have is yours". Not a list of names: this used to carry theme.json
-# across and nothing else, so every icon drawn in the icon maker
-# vanished on the next reinstall — icons.json was sitting in the backup
-# directory, untouched and unreferenced. A list is a thing you have to
-# remember to add to, and the next file the shell learns to write would
-# have gone the same way.
-#
-# Directories are walked, so a store that grows subdirectories later is
-# carried too.
-OLD="$QS_DIR.bak.$STAMP"
-if [ "$WITH_QS" = 1 ] && [ -d "$OLD" ]; then
-    kept=0
-    # -print rather than -exec: the names are handled one at a time so a
-    # path with a space in it stays one path.
-    find "$OLD" -type f 2>/dev/null | while IFS= read -r f; do
-        rel="${f#"$OLD"/}"
-        # Shipped by this tree, so the new copy is the right one.
-        [ -e "$SRC/quickshell/$rel" ] && continue
-        # Our own, copied in or built here rather than from the source tree.
-        case "$rel" in run.sh|hyprshellctl|bin/hyprshell-agent|bin/hyprshell-cursors|bin/hyprshell-daemon) continue ;; esac
-        mkdir -p "$QS_DIR/$(dirname -- "$rel")" 2>/dev/null
-        if cp -- "$f" "$QS_DIR/$rel" 2>/dev/null; then
-            printf '  kept your %s\n' "$rel"
-        else
-            printf '  %scould not carry across %s — it is still in%s\n' \
-                   "$YEL" "$rel" "$RST"
-            printf '  %s  %s%s\n' "$YEL" "$OLD" "$RST"
-        fi
-    done
-    kept=$(find "$OLD" -type f 2>/dev/null | wc -l)
-    [ "$kept" -gt 0 ] || printf '  nothing of yours to carry across\n'
-fi
+# Nothing was moved aside above, so there is no earlier copy to restore from.
+OLD="$QS_DIR.none"
 
 # The Rust helpers (rust/). The daemon replaces the shell's polling of
 # nmcli, brightnessctl, pactl and pgrep with NetworkManager's D-Bus signals,
@@ -638,7 +531,7 @@ if command -v kitty >/dev/null 2>&1; then
                       | head -n1)"
             [ -n "$_theme" ] || _theme=light
         fi
-        # "auto" is dark from 19:00 to 07:00 — the same rule Appearance.qml uses.
+        # "auto" is dark from 19:00 to 07:00 — the same rule the shell uses.
         if [ "$_theme" = auto ]; then
             _hour="$(date +%H)"
             _hour="${_hour#0}"
@@ -656,7 +549,6 @@ if command -v kitty >/dev/null 2>&1; then
     # Recolour any kitty already running, and tell a running shell to re-read
     # the file it now shares with us. Both are best-effort.
     pkill -USR1 -x kitty 2>/dev/null || true
-    qs -c hyprshell ipc call shell syncTheming >/dev/null 2>&1 || true
 fi
 
 if [ "$MODE" != shell-only ]; then
@@ -673,31 +565,6 @@ if [ "$MODE" != shell-only ]; then
         printf '      mv %s/hyprland.conf %s/hyprland.conf.bak.%s\n' \
             "$HYPR_DIR" "$HYPR_DIR" "$STAMP"
     fi
-fi
-
-# ── the files other programs read ────────────────────────────────────────────
-#
-# The accent, written out where anything else can read it: a fastfetch
-# preset and one line of hex. The shell writes these itself whenever the
-# accent changes, but only while it is running — so they are written here
-# too, and exist from the moment this finishes rather than from the next
-# time the shell starts.
-#
-# The accent is resolved by hyprshell-accent-files (rust/tools) exactly as
-# config/Appearance.qml resolves it, reading the palette out of that file
-# rather than carrying a copy. It is built with the other Rust helpers
-# above; without cargo the shell writes these on its first start instead.
-ACCENT_TOOL="$RUST_TARGET/release/hyprshell-accent-files"
-if [ -x "$ACCENT_TOOL" ]; then
-    head1 "Accent"
-    if _accent=$("$ACCENT_TOOL" "$QS_DIR/config/Appearance.qml" "$CONFIG_HOME" 2>/dev/null); then
-        ok "fastfetch preset" "$CONFIG_HOME/fastfetch/presets/hyprshell.jsonc"
-        ok "accent" "$_accent — $CONFIG_HOME/hyprshell/accent"
-    else
-        warn "accent files" "could not be written"
-    fi
-else
-    warn "accent files" "left to the shell, which writes them when it starts (no Rust helpers built)"
 fi
 
 # ── the minimise plugin ──────────────────────────────────────────────────────
@@ -729,51 +596,33 @@ fi
 #
 # The reload takes a few seconds on a large shell, and until it is done the
 # call is refused, so it is asked again for a while rather than once.
-# The Rust shell: built, put where the start script runs it from, and made
-# the one that starts (~/.config/hyprshell/engine). The fallback QML shell
-# is untouched above and takes over by itself if this one keeps failing.
+# The shell: built, put where the start script runs it from, and set to
+# start at login.
 RUST_SHELL=0
 if [ "$MODE" != check ] && [ "$CARGO_OK" = 1 ] && [ -x "$SRC/../tools/hyprshell-dev" ]; then
     head1 "The shell"
-    if "$SRC/../tools/hyprshell-dev" use rust; then
+    if "$SRC/../tools/hyprshell-dev" install; then
         RUST_SHELL=1
-        ok "Rust shell" "built and set to start at login"
+        ok "shell" "built and set to start at login"
     else
-        warn "Rust shell" "did not build — the fallback shell stays in use. Run tools/hyprshell-dev build to see why"
+        warn "shell" "did not build. Run tools/hyprshell-dev build to see why"
     fi
 fi
 
 RUNNING=0
 if [ "$RUST_SHELL" = 1 ] && pgrep -x hyprshell-rs >/dev/null 2>&1; then
     RUNNING=1
-elif command -v qs >/dev/null 2>&1 && pgrep -x qs >/dev/null 2>&1; then
-    RUNNING=1
-    head1 "Generated files"
-    _synced=0
-    for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
-        sleep 1
-        if qs -c hyprshell ipc call shell syncTheming >/dev/null 2>&1; then
-            _synced=1
-            break
-        fi
-    done
-    if [ "$_synced" = 1 ]; then
-        ok "regenerated" "from your theme.json"
-    else
-        warn "not regenerated" "the running shell did not answer — restart it (super + shift + R)"
-    fi
 fi
 
 # ── next steps ───────────────────────────────────────────────────────────────
 head1 "Next"
-if [ "$RUST_SHELL" = 1 ]; then
-    if [ "$RUNNING" = 1 ]; then
+if [ "$RUNNING" = 1 ]; then
 cat <<EOF
   1. The shell has been restarted with this version. Changes to
      hyprland.lua take effect the next time Hyprland reloads its config, or
      at the next login.
 EOF
-    else
+else
 cat <<EOF
   1. Log out and back in, and pick Hyprland at the login screen: the bar,
      dock and wallpaper start by themselves.
@@ -783,9 +632,9 @@ cat <<EOF
          setsid -f ~/.local/share/hyprshell/start-shell.sh --restart
 
      If it ever fails to start, the log is in \$XDG_RUNTIME_DIR/hyprshell-rs.log
-     (tools/hyprshell-dev logs), and the fallback shell starts in its place.
+     (tools/hyprshell-dev logs).
 EOF
-    fi
+fi
 cat <<EOF
 
   2. Everything is set in Settings (super + ,); it writes
@@ -796,74 +645,15 @@ cat <<EOF
   3. After pulling a new version, run ./install.sh again: it rebuilds and
      restarts the shell, and keeps your settings.
 EOF
-elif [ "$RUNNING" = 1 ]; then
-cat <<EOF
-  1. The running shell has reloaded itself with this version. If anything
-     looks stale, restart it with super + shift + R, or start it afresh
-     (with the environment it needs — plain qs -c hyprshell leaves it out):
-
-         setsid -f ~/.local/share/hyprshell/start-shell.sh --restart
-
-  2. Changes to hyprland.lua take effect the next time Hyprland reloads
-     its config, or at the next login.
-EOF
-else
-cat <<EOF
-  1. Start the shell by hand first, so you can read any errors:
-
-         $QS_DIR/run.sh
-
-     Leave it running in a terminal. The bar, dock and wallpaper should
-     appear. Ctrl-C to stop it.
-
-  2. If that looks right, log out and back in — hyprland.lua autostarts it.
-EOF
-fi
-cat <<EOF
-
-  3. Preferences live in:
-
-         $QS_DIR/theme.json
-
-     Written the moment you change something in Settings (super + ,), and
-     re-read if you edit it by hand.
-
-  4. Edit the pinned apps to what you actually run:
-
-         $QS_DIR/config/Apps.qml
-EOF
 
 if [ "$MODE" = shell-only ]; then
     cat <<EOF
 
-  Your Hyprland config was left alone, so add these to it to reach the shell.
-  The full set of bindings is in $SRC/hypr/hyprland.lua.
+  Your Hyprland config was left alone. The shell is started by
+  ~/.local/share/hyprshell/start-shell.sh, and its keybindings are in
+  $SRC/hypr/hyprland.lua: copy the ones you want, and add
 
-      exec-once = $QS_DIR/run.sh
-
-      bind = SUPER, Tab,    exec, qs -c hyprshell ipc call shell toggleOverview
-      bind = SUPER, C,      exec, qs -c hyprshell ipc call shell toggleControlCenter
-      bind = SUPER, N,      exec, qs -c hyprshell ipc call shell toggleNotifications
-      bind = SUPER, L,      exec, qs -c hyprshell ipc call shell lock
-      bind = SUPER, comma,  exec, qs -c hyprshell ipc call shell openSettings Appearance
-      bindr = SUPER, SUPER_L, exec, qs -c hyprshell ipc call shell toggleLauncher
-
-      # Media keys through the shell, so its OSD is what appears
-      bindl = , XF86AudioRaiseVolume,  exec, qs -c hyprshell ipc call shell volumeUp
-      bindl = , XF86AudioLowerVolume,  exec, qs -c hyprshell ipc call shell volumeDown
-      bindl = , XF86AudioMute,         exec, qs -c hyprshell ipc call shell volumeMute
-      bindl = , XF86MonBrightnessUp,   exec, qs -c hyprshell ipc call shell brightnessUp
-      bindl = , XF86MonBrightnessDown, exec, qs -c hyprshell ipc call shell brightnessDown
-
-      # Compositor blur behind the shell's surfaces
-      layerrule = blur, ^(quickshell:bar)\$
-      layerrule = blur, ^(quickshell:dock)\$
-      layerrule = blur, ^(quickshell:panel)\$
-      layerrule = blur, ^(quickshell:launcher)\$
-      layerrule = noanim, ^(quickshell:launcher)\$
-      layerrule = blur, ^(quickshell:polkit)\$
-      layerrule = ignorealpha 0.38, ^(quickshell:polkit)\$
-      layerrule = blur, ^(quickshell:overview)\$
+      exec-once = sh ~/.local/share/hyprshell/start-shell.sh
 EOF
 fi
 
@@ -880,14 +670,14 @@ fi
 # Settings → Network's Wi-Fi performance runs this as root, so it is only run
 # from a root-owned copy; it needs installing (and updating) with sudo.
 WIFI_HELPER=/usr/local/libexec/hyprshell-wifi-tune
-if ! cmp -s "$SRC/quickshell/scripts/wifi-tune.sh" "$WIFI_HELPER" 2>/dev/null; then
+if ! cmp -s "$SRC/scripts/wifi-tune.sh" "$WIFI_HELPER" 2>/dev/null; then
     printf '\n  %s•%s The Wi-Fi performance helper (Settings → Network) is %s. To install it:\n' "$YEL" "$RST" "$([ -e "$WIFI_HELPER" ] && echo "older than this one" || echo "not installed")"
-    printf '      %ssudo install -m 755 -o root -g root %s/quickshell/scripts/wifi-tune.sh %s%s\n' "$BOLD" "$SRC" "$WIFI_HELPER" "$RST"
+    printf '      %ssudo install -m 755 -o root -g root %s/scripts/wifi-tune.sh %s%s\n' "$BOLD" "$SRC" "$WIFI_HELPER" "$RST"
 fi
 
 cat <<EOF
 
-  If the lock screen ever traps you: Ctrl+Alt+F2, log in, ${BOLD}pkill qs${RST}.
+  If the lock screen ever traps you: Ctrl+Alt+F2, log in, ${BOLD}pkill hyprshell-rs${RST}.
   Hyprland drops the lock when the client holding it exits.
 
   To undo all of this, move the .bak.$STAMP files back.

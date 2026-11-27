@@ -1,10 +1,10 @@
 -- Hyprland config for the "Hyprshell" desktop (Lua config, Hyprland 0.55+).
 -- Place at ~/.config/hypr/hyprland.lua
 --
--- This is the base compositor config the Quickshell shell (../quickshell/)
+-- This is the base compositor config the Hyprshell shell (../../rshell/)
 -- runs on top of. It intentionally stays out of the shell's way: the bar,
 -- dock, launcher, panels, overview, OSD and lock screen are all drawn by
--- Quickshell as layer-shell surfaces, not by Hyprland itself.
+-- the shell as layer-shell surfaces, not by Hyprland itself.
 
 ------------------
 ---- MONITORS ----
@@ -20,8 +20,7 @@ hl.monitor({
 ---------------------
 ---- MY PROGRAMS ----
 ---------------------
--- Edit these to match what's actually installed. Quickshell's dock reads
--- the same set from quickshell/config/Apps.qml — keep the two in sync.
+-- Edit these to match what's actually installed.
 
 -- The shell's own terminal, found the way the file manager is (see
 -- `filesApp` further down for why a bare name is not enough). Whatever
@@ -42,25 +41,11 @@ local browser     = "firefox"
 -- That is the fourth mechanism tried here, and the first with nothing in it
 -- that can fail to find anything:
 --
---   global shortcuts     need a Quickshell built with
---                        hyprland-global-shortcuts-v1. This one is not, so
---                        nothing registered and every bind was a silent
---                        no-op.
---
---   qs ipc call          has to find the running shell first. Naming the
---                        config makes it hash the config file path, read
---                        $XDG_RUNTIME_DIR/quickshell/by-path/<hash> and
---                        filter what it finds by display connection. On this
---                        machine that came back "No running instances for
---                        ~/.config/quickshell/hyprshell/shell.qml" while
---                        `qs list --all` printed the instance, its pid and
---                        that exact config path.
---
---   by pid, by id        the same call addressed differently — the route
---                        DankMaterialShell's helper takes. No better here.
+--   global shortcuts and IPC sockets both need the shell to be found first,
+--   and finding it is what failed.
 --
 -- So the shortcuts stop trying to find the shell. The shell opens
--- $XDG_RUNTIME_DIR/hyprshell.cmd and reads it (services/Commands.qml); a
+-- $XDG_RUNTIME_DIR/hyprshell.cmd and reads it (rshell/src/app.rs); a
 -- shortcut appends one line to it. There is no binary to locate, no socket,
 -- no protocol, no instance lookup and no agreement needed about how the
 -- shell was started — only that both ends see the same $XDG_RUNTIME_DIR,
@@ -73,7 +58,7 @@ local browser     = "firefox"
 -- failing shortcut is otherwise silent. Each one appends what it asked for
 -- and whether the shell's watcher was alive to $XDG_RUNTIME_DIR/
 -- hyprshell-bind.log, and writes down what it could see when it was not.
--- `hyprshellctl trace` prints it. Set this to false to stop.
+-- `cat $XDG_RUNTIME_DIR/hyprshell-bind.log` shows it. Set this to false to stop.
 local traceBinds = true
 local bindLog = '"$XDG_RUNTIME_DIR/hyprshell-bind.log"'
 
@@ -97,7 +82,7 @@ local function shell(fn, arg)
         .. 'commands"; if [ -f "$f.status" ]; then sed "s/^/    /" '
         .. '"$f.status"; else echo "    (no status file: no shell has '
         .. 'started a watcher since boot)"; fi; '
-        .. [[echo "  qs running: $(pgrep -x qs | tr '\n' ' ')"; } >>]]
+        .. [[echo "  shell running: $(pgrep -x hyprshell-rs | tr '\n' ' ')"; } >>]]
         .. bindLog .. " 2>&1"
 
     return head .. write .. " 2>>" .. bindLog .. "; " .. alive
@@ -257,7 +242,7 @@ hl.env("TERMCMD", "hyprshell-term")
 -- Memory. Two things the shell's process does not need to carry:
 --
 --   NVIDIA's EGL driver. On a hybrid laptop (an AMD or Intel GPU driving
---   the screen, an NVIDIA one beside it) glvnd can hand Quickshell the
+--   the screen, an NVIDIA one beside it) glvnd can hand the shell the
 --   NVIDIA driver, whose libraries are well over a hundred megabytes of
 --   the process and keep the discrete GPU awake. Mesa's is used instead,
 --   but only where Mesa has a GPU to drive: with the MUX set to the
@@ -269,7 +254,7 @@ local JEMALLOC_CONF = "background_thread:true,narenas:4,dirty_decay_ms:1000,muzz
 local function shell_env()
     -- (glibc's trim and mmap thresholds were tried here, and made the shell
     -- grow, 445 MB to 575 MB in minutes, where it had been 285 without.)
-    -- Quickshell allocates with jemalloc, which by default keeps freed
+    -- the shell allocates with jemalloc, which by default keeps freed
     -- memory for ten seconds in each of up to 4 arenas per CPU thread:
     -- here a few arenas, handed back after a second by a background thread.
     local env = "MALLOC_ARENA_MAX=2 MALLOC_CONF=" .. JEMALLOC_CONF
@@ -315,14 +300,11 @@ local function shell_env()
     return env
 end
 
-local launch = "pgrep -x qs >/dev/null 2>&1 || "
-    -- QT_LOGGING_RULES: Hyprland hangs up after answering each request on
-    -- its socket, and Quickshell logs every hang-up as a warning; the shell
-    -- asks it something on every window event (services/HyprIpc.qml).
-    .. "exec env " .. shell_env() .. " QT_QPA_PLATFORM=wayland QT_LOGGING_RULES='quickshell.io.socket.warning=false' "
-    -- Through start-shell.sh where it's installed: it falls back to the
-    -- last version that loaded if this one doesn't, and says why.
-    .. [[sh -c 'f="${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/start-shell.sh"; [ -f "$f" ] && exec sh "$f"; exec qs -c hyprshell']]
+local launch = "pgrep -x hyprshell-rs >/dev/null 2>&1 || "
+    .. "exec env " .. shell_env() .. " "
+    -- Through start-shell.sh: it keeps the shell running and says why if it
+    -- keeps crashing.
+    .. [[sh -c 'f="${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/start-shell.sh"; [ -f "$f" ] && exec sh "$f"; exit 1']]
 
 -- Reload only: WAYLAND_DISPLAY is empty on the first parse, so this does
 -- nothing then and the hook below does the real work.
@@ -445,7 +427,7 @@ hl.config({
 })
 
 -- Every animation is a spring: the same physics as the shell's own
--- (quickshell/modules/common/Spring.qml), which re-sends these with
+-- (the shell's spring animation), which re-sends these with
 -- Settings → Appearance → Animation applied once it is running. Arrive
 -- settles with a touch of give; leave, fade and border are critically
 -- damped, so they never swing.
@@ -661,7 +643,7 @@ hl.bind(mainMod .. " + R",           hl.dsp.layout("togglesplit"))
 --
 -- So pick one. "name" is the default because it is what Hyprland documents;
 -- if the tap does nothing at all on your keyboard, change this to "code".
--- `hyprshellctl doctor` step 5 prints what Hyprland actually registered.
+-- `hyprctl binds` prints what Hyprland actually registered.
 local superSpelling = "name"   -- "name" | "code"
 
 if superSpelling == "code" then
@@ -682,7 +664,7 @@ if window_mode ~= "macos" then
     hl.bind("SUPER + SPACE", hl.dsp.exec_cmd(shell("toggleLauncher")))
 end
 
--- Shell surfaces — routed into Quickshell over its IPC socket.
+-- Shell surfaces — routed into the shell.
 hl.bind(mainMod .. " + Tab",         hl.dsp.exec_cmd(shell("toggleOverview")))
 hl.bind(mainMod .. " + C",           hl.dsp.exec_cmd(shell("toggleControlCenter")))
 hl.bind(mainMod .. " + N",           hl.dsp.exec_cmd(shell("toggleNotifications")))
@@ -693,10 +675,10 @@ hl.bind(mainMod .. " + SHIFT + R",   hl.dsp.exec_cmd(shell("reloadShell")))
 hl.bind(mainMod .. " + L",           hl.dsp.exec_cmd(shell("lock")))
 hl.bind(mainMod .. " + D",           hl.dsp.exec_cmd(shell("showDesktop")))
 
--- Screenshots and recording, through the shell (services/Capture.qml):
+-- Screenshots and recording, through the shell :
 -- Print opens the capture toolbar. Super+Shift+S freezes the screen and
 -- lets you take a rectangle, a window or a whole screen of it, like the
--- Windows Snipping Tool (modules/capture/Snipper.qml). Shift+Print takes
+-- Windows Snipping Tool . Shift+Print takes
 -- the screen at once. Both save to ~/Pictures/Screenshots and copy to the
 -- clipboard. Super+Shift+Print starts or stops a screen recording.
 hl.bind("Print",                         hl.dsp.exec_cmd(shell("toggleCapture")))
@@ -824,13 +806,13 @@ hl.window_rule({
     float = true,
 })
 
--- The shell's own toplevels. Both Settings and Files are Quickshell
--- FloatingWindows when set to tiled, so they carry Quickshell's app id and
+-- The shell's own toplevels. Both Settings and Files are the shell
+-- windows when set to tiled, so they carry the shell's app id and
 -- are told apart by title. Giving Files a decent opening size matters
 -- because Hyprland only uses it in a floating layout; tiled, the layout
 -- decides and this is ignored.
 -- The file manager. Its own application now, so it carries its own app id
--- rather than Quickshell's, and the size only applies in a floating layout
+-- rather than the shell's, and the size only applies in a floating layout
 -- — tiled, the layout decides and this is ignored.
 hl.window_rule({
     name  = "hyprshell-files",
@@ -839,7 +821,7 @@ hl.window_rule({
 })
 
 -- The shell's own windows — Settings, Icon Maker, the screenshot editor —
--- carry Quickshell's app id, and all of them float, centred. Matched by the
+-- carry the shell's app id, and all of them float, centred. Matched by the
 -- app id alone: a window's title can still be empty at the moment it maps,
 -- which is when Hyprland decides, so a rule on the title "Settings" never
 -- matched and Settings opened tiled. The shell sends this rule too, and

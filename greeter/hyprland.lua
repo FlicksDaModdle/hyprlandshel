@@ -55,7 +55,7 @@ hl.config({
 })
 
 hl.on("hyprland.start", function()
-    -- The login screen (install.sh fills this in: Quickshell with
-    -- shell.qml, or the Rust one, `hyprshell-rs --greeter`).
+    -- The login screen (install.sh fills this in:
+    -- `hyprshell-rs --greeter`).
     hl.exec_cmd("@GREETER@; hyprctl dispatch 'hl.dsp.exit()'")
 end)

@@ -30,6 +30,7 @@ HOME = os.path.expanduser("~")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "hyprshell")
 STAMPS = os.path.join(STATE, "installed")
 CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
 
 
 def found(name):
@@ -47,11 +48,11 @@ APPS = ["rog", "notes", "snapshots", "disks", "keys", "docs", "music", "video", 
 # whether the installer itself must be root, and whether it's installed.
 PARTS = [
     dict(id="shell", name="Shell", note="Bar, dock, launcher, panels, Settings, lock screen",
-         paths=["shell", ":(exclude)shell/face", ":(exclude)shell/limine"],
+         paths=["shell", "rshell", ":(exclude)shell/face", ":(exclude)shell/limine"],
          install=["./shell/install.sh"], root=False,
-         present=lambda: os.path.isdir(os.path.join(CONFIG, "quickshell/hyprshell"))),
+         present=lambda: os.path.exists(os.path.join(DATA, "hyprshell/rust/bin/hyprshell-rs"))),
     dict(id="greeter", name="Login screen", note="The greeter, run by greetd",
-         paths=["greeter", "shell/quickshell/modules/common", "shell/quickshell/config"],
+         paths=["greeter", "rshell"],
          install=["./greeter/install.sh"], root=True,
          present=lambda: os.path.isdir("/usr/share/hyprshell-greeter")),
     dict(id="face", name="Face unlock", note="The IR camera service and its PAM module",
@@ -94,7 +95,7 @@ def git(repo, *args, timeout=60):
 
 
 def is_repo(path):
-    return (path and os.path.isfile(os.path.join(path, "shell/quickshell/shell.qml"))
+    return (path and os.path.isfile(os.path.join(path, "shell/install.sh"))
             and git(path, "rev-parse", "--git-dir")[0] == 0)
 
 

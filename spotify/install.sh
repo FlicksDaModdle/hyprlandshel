@@ -166,12 +166,8 @@ fi
 # now. Without the shell running, a start from its default dark theme,
 # which it replaces when it next runs.
 "$S" config </dev/null >/dev/null 2>&1 || true      # makes Spicetify's config the first time
-ctl=$(command -v hyprshellctl 2>/dev/null || true)
-[ -z "$ctl" ] && [ -x "$BIN/hyprshellctl" ] && ctl="$BIN/hyprshellctl"
-if [ -n "$ctl" ]; then
-    "$ctl" syncTheming >/dev/null 2>&1 || true
-    sleep 1.5
-fi
+# The theming watcher (started with the shell) writes the real theme; give it a moment if it is running.
+pgrep -f "hyprshell-theming watch" >/dev/null 2>&1 && sleep 1.5
 if [ ! -f "$THEME/color.ini" ] || [ ! -f "$THEME/user.css" ]; then
     mkdir -p "$THEME"
     {
@@ -179,7 +175,7 @@ if [ ! -f "$THEME/color.ini" ] || [ ! -f "$THEME/user.css" ]; then
         printf '    --hs-edge: rgba(248, 244, 244, 0.16);\n    --hs-rule: rgba(248, 244, 244, 0.1);\n'
         printf '    --hs-hover: rgba(248, 244, 244, 0.09);\n    --hs-sel: rgba(248, 244, 244, 0.14);\n'
         printf '    --hs-accent: #ff563c;\n    --hs-accent-soft: rgba(255, 86, 60, 0.16);\n}\n\n'
-        cat "$REPO/shell/quickshell/assets/spicetify/user.css"
+        cat "$REPO/shell/rust/theming/assets/spicetify-user.css"
     } > "$THEME/user.css"
     cat > "$THEME/color.ini" <<'INI'
 ; Hyprshell's default dark theme; the shell replaces this with the theme it

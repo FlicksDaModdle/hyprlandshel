@@ -3,7 +3,7 @@
 #   hyprshell-daemon   network, backlight, audio-device and night-light
 #                      state for the shell, from D-Bus, sysfs and PulseAudio
 #                      directly — in place of polling nmcli, brightnessctl,
-#                      pactl and pgrep (see ../quickshell/services/Daemon.qml)
+#                      pactl and pgrep (see daemon/src)
 #   hyprshell-cursors  builds the accent cursor theme, drawn with resvg (in
 #                      place of the Qt one in ../agent, which needs qt6-svg)
 #   hyprshell-theming  pushes the theme out to kitty, KDE and Qt apps,

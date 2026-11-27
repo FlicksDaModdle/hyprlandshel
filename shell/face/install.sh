@@ -22,7 +22,7 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-SETUP="$HERE/../quickshell/scripts/howdy-setup.sh"
+SETUP="$HERE/../scripts/howdy-setup.sh"
 SHARE=/usr/local/share/hyprshell-face
 PAMDIR=/usr/lib/security
 UNIT=/etc/systemd/system/hyprshell-faced.service

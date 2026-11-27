@@ -2,24 +2,20 @@
 
 Two things, both through `tools/hyprshell-dev`:
 
-## Switching between the Quickshell shell and the Rust one
+## Building and installing
 
 ```sh
-tools/hyprshell-dev status              # which is in use
-tools/hyprshell-dev use rust            # the Rust shell and Settings, now
-tools/hyprshell-dev use quickshell      # back
-tools/hyprshell-dev use rust settings   # only Settings (from the Quickshell shell)
-tools/hyprshell-dev use rust greeter    # the login screen too (sudo; from next boot)
-tools/hyprshell-dev build               # after pulling: rebuild what the switch runs
-tools/hyprshell-dev logs                # the Rust shell's log
+tools/hyprshell-dev build               # the shell, Settings and the daemon
+tools/hyprshell-dev install             # build, then restart the shell
+tools/hyprshell-dev install greeter     # …and the login screen (sudo; from next boot)
+tools/hyprshell-dev status              # what is installed and running
+tools/hyprshell-dev logs                # the shell's log
 ```
 
-The choice is kept in `~/.config/hyprshell/engine`, and `start-shell.sh` reads
-it whenever the shell starts (at login too). If the Rust shell keeps
-crashing — three times in two minutes — the Quickshell one takes over by
-itself and a notification says so, so trying it can't leave you without a
-desktop. The Rust programs run from `~/.local/share/hyprshell/rust/bin`,
-built from this checkout.
+The programs run from `~/.local/share/hyprshell/rust/bin`, built from this
+checkout. If the shell keeps crashing (three times in two minutes),
+`start-shell.sh` stops restarting it and a notification shows the end of its
+log.
 
 ## The tests
 
