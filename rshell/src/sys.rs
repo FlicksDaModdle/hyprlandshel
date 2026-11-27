@@ -21,3 +21,29 @@ pub fn battery() -> Option<Battery> {
     }
     None
 }
+
+/// Whether the computer is on mains power: a mains supply that says it is
+/// online. A desktop with no battery and no such supply counts as on mains.
+pub fn on_mains() -> bool {
+    let Ok(dir) = fs::read_dir("/sys/class/power_supply") else { return true };
+    let mut saw_mains = false;
+    let mut saw_battery = false;
+    for e in dir.flatten() {
+        let p = e.path();
+        match fs::read_to_string(p.join("type")).unwrap_or_default().trim() {
+            "Mains" | "USB" => {
+                saw_mains = true;
+                if fs::read_to_string(p.join("online")).is_ok_and(|o| o.trim() == "1") {
+                    return true;
+                }
+            }
+            "Battery" => saw_battery = true,
+            _ => {}
+        }
+    }
+    // No mains supply listed: going by the battery, if there is one.
+    if !saw_mains {
+        return !saw_battery || battery().is_some_and(|b| b.charging);
+    }
+    false
+}

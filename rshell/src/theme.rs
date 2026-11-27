@@ -55,6 +55,15 @@ pub struct Theme {
     pub hover: Rgba,
     pub sel: Rgba,
     pub panel: Rgba,
+    /// The window ground and the raised surface (Appearance.ground,
+    /// .surface), the sheet a window is drawn on (translucent, by the
+    /// Translucency slider) and what menus are filled with.
+    pub ground: Rgba,
+    pub surface: Rgba,
+    pub sheet: Rgba,
+    pub menu: Rgba,
+    pub font_family: String,
+    pub mono_family: String,
     pub r: f32,
     pub r_sm: f32,
     pub font_factor: f32,
@@ -212,6 +221,10 @@ pub fn load() -> Theme {
     let t = (num("translucency", 50.0).clamp(0.0, 100.0) / 100.0) as f32;
     let alpha = 1.0 - t * if dark { 0.56 } else { 0.44 };
     let panel = if dark { Rgba(29, 27, 26, alpha) } else { Rgba(248, 247, 247, alpha) };
+    let sheet_alpha = 1.0 - t * if dark { 0.24 } else { 0.20 };
+    let sheet = if dark { Rgba(35, 33, 32, sheet_alpha) } else { Rgba(250, 249, 249, sheet_alpha) };
+    let menu_alpha = 1.0 - (num("menuTranslucency", 8.0).clamp(0.0, 60.0) / 100.0) as f32;
+    let menu = if dark { Rgba(0x1f, 0x1d, 0x1c, menu_alpha) } else { Rgba(0xfb, 0xfa, 0xfa, menu_alpha) };
 
     let rf = (num("rounding", 100.0) / 100.0) as f32;
     let screen_scales = text("screenScales")
@@ -249,6 +262,12 @@ pub fn load() -> Theme {
         hover: ink_a(0.09, 0.07),
         sel: ink_a(0.14, 0.10),
         panel,
+        ground: if dark { Rgba(0x20, 0x1e, 0x1d, 1.0) } else { Rgba(0xf3, 0xf2, 0xf2, 1.0) },
+        surface: if dark { Rgba(0x2d, 0x2b, 0x2b, 1.0) } else { Rgba(0xea, 0xe9, 0xe9, 1.0) },
+        sheet,
+        menu,
+        font_family: "Inter".into(),
+        mono_family: "JetBrains Mono".into(),
         r: (14.0 * rf).round(),
         r_sm: (9.0 * rf).round(),
         font_factor: (num("fontScale", 100.0).clamp(75.0, 150.0) / 100.0) as f32,

@@ -13,6 +13,11 @@
 //!   cursors/       XCursor, rendered here at a set of sizes, for everything
 //!                  that loads a cursor theme itself: XWayland, GTK 3, older Qt.
 //!
+//!   hyprshell-cursors --draw <body> <outline> <accent> <size> <theme dir> [--preview sheet.png]
+//!
+//! draws the shell's own set (shapes.rs) in those colours, for a pointer of
+//! that size, rather than reading a spec.
+//!
 //! The spec, from the shell:
 //!   { "name": "Hyprshell", "sizes": [24, 32, 48, 64, 96],
 //!     "shapes": [ { "name": "default", "aliases": ["left_ptr", …],
@@ -31,6 +36,22 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+mod shapes;
+
+/// XCursor is bitmaps at fixed sizes, and an app asking for one that isn't
+/// there gets the nearest: so the size chosen, the sizes a scaled display
+/// multiplies it to, and the usual ones.
+fn xcursor_sizes(size: u32) -> Vec<u32> {
+    let mut out = vec![24, 32, 48, 64, 96];
+    for f in [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0] {
+        out.push((size as f64 * f).round() as u32);
+    }
+    out.retain(|v| *v <= 256);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 
 // ── a zip, stored (no compression), as hyprcursor reads one ──────────────
 
@@ -299,7 +320,38 @@ fn run(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--draw") {
+        if args.len() < 7 {
+            eprintln!("usage: hyprshell-cursors --draw <body> <outline> <accent> <size> <theme dir> [--preview sheet.png]");
+            return ExitCode::from(2);
+        }
+        let size: u32 = args[5].parse().unwrap_or(24).clamp(16, 96);
+        let spec = serde_json::json!({
+            "name": "Hyprshell",
+            "sizes": xcursor_sizes(size),
+            "shapes": shapes::shapes(&args[2], &args[3], &args[4]),
+        });
+        let file = std::env::temp_dir().join(format!("hyprshell-cursor-spec-{}.json", std::process::id()));
+        if let Err(e) = fs::write(&file, spec.to_string()) {
+            eprintln!("cannot write {}: {e}", file.display());
+            return ExitCode::FAILURE;
+        }
+        let mut rest = vec![args[0].clone(), file.to_string_lossy().to_string(), args[6].clone()];
+        rest.extend(args.drain(7..));
+        let r = run(&rest);
+        let _ = fs::remove_file(&file);
+        return match r {
+            Ok(target) => {
+                println!("{}", target.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.len() < 3 {
         eprintln!("usage: hyprshell-cursors <spec.json> <theme dir> [--preview sheet.png]");
         return ExitCode::from(2);
