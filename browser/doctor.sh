@@ -7,6 +7,8 @@
 #   ./doctor.sh --ab [URL]      open URL (Gemini by default) in both at once,
 #                               each with a brand new throwaway profile, and
 #                               Hyprshell Browser without its interface layer
+#   ./doctor.sh --memory        the memory each is using, all its processes
+#                               together
 #
 # The side-by-side takes everything else out of the question: no profile,
 # no extensions, no cookies, no interface code — the two differ only in how
@@ -21,6 +23,29 @@ XDG="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 # The Firefox this is compared against: the one on PATH.
 FIREFOX=$(command -v firefox 2>/dev/null || true)
+
+# Memory in use, each browser's processes together: PSS, so what two
+# processes share is counted once between them, not twice.
+if [ "${1:-}" = "--memory" ]; then
+    total() {  # total() EXE-PATH: "N processes, M MB"
+        n=0 kb=0
+        for p in /proc/[0-9]*; do
+            [ "$(readlink "$p/exe" 2>/dev/null)" = "$1" ] || continue
+            k=$(sed -n 's/^Pss: *\([0-9]*\) kB/\1/p' "$p/smaps_rollup" 2>/dev/null)
+            [ -n "$k" ] || continue
+            n=$((n + 1)) kb=$((kb + k))
+        done
+        echo "$n processes, $((kb / 1024)) MB"
+    }
+    ours=$(readlink -f "$LIB/firefox" 2>/dev/null)
+    theirs=$(readlink -f "${FIREFOX:-/nonexistent}" 2>/dev/null)
+    # The system firefox on PATH is usually a launcher script; the real one.
+    [ -x /usr/lib/firefox/firefox ] && theirs=/usr/lib/firefox/firefox
+    echo "Hyprshell Browser: ${ours:+$(total "$ours")}"
+    echo "Firefox:           ${theirs:+$(total "$theirs")}"
+    echo "(Open the same sites in each first, for a fair comparison.)"
+    exit 0
+fi
 
 if [ "${1:-}" = "--ab" ]; then
     url="${2:-https://gemini.google.com/app}"
