@@ -52,6 +52,27 @@ privileges as Firefox's own interface, and changes the interface itself:
 Extensions, sync, passwords, DRM and everything else are Firefox's own and
 work as they do there.
 
+## Lighter than Firefox as it ships
+
+Set as defaults in `app/hyprshell.cfg`, so `about:config` can turn any of
+them back:
+
+- **Memory** — tabs left alone are unloaded when memory runs low (a click
+  brings them back), one process per site instead of up to four, no spare
+  process kept warm for the next tab, fewer whole pages kept for Back.
+- **Nothing in the background you didn't ask for** — no Pocket, no
+  sponsored or recommended tiles and stories on the new tab, no telemetry,
+  studies or remote experiments, no add-on recommendations, and the AI
+  features (chatbot, link previews, smart tab groups) off, which otherwise
+  load models of their own.
+- **Video on the GPU** (VA-API) where the driver allows it, and the session
+  saved once a minute rather than every 15 seconds.
+
+Site isolation, DRM, extensions, sync and security updates are untouched.
+A setting you have changed yourself — or that came over with `--import` —
+keeps your value. `./doctor.sh --memory` shows what each browser is using,
+to compare with Firefox on the same tabs.
+
 ## How it is put together
 
 ```
