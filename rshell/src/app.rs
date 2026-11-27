@@ -1280,6 +1280,8 @@ impl App {
             snip_acts: Rc::new(RefCell::new(Vec::new())),
             wake,
         };
+        // A face login at the login screen gave the keyring no password.
+        crate::lock::keyring_unlock();
         app.refresh_hypr();
         app.refresh_look();
         app.refresh_second();

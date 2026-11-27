@@ -335,6 +335,24 @@ pub fn rgb(c: crate::theme::Rgba) -> (u8, u8, u8) {
     (c.0, c.1, c.2)
 }
 
+/// The login keyring unlocked with the password sealed for it (Settings →
+/// Login screen → Keyring), through the shell's face-keyring.sh: after a
+/// face unlock here, and once as the shell starts, for a face login at the
+/// login screen (FaceKeyring.qml). A no-op when no password was sealed, or
+/// the keyring is open already.
+pub fn keyring_unlock() {
+    let _ = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"cfg=${XDG_CONFIG_HOME:-$HOME/.config} data=${XDG_DATA_HOME:-$HOME/.local/share}
+               f="$cfg/quickshell/hyprshell/scripts/face-keyring.sh"
+               [ -s "$data/hyprshell/keyring.cred" ] && [ -f "$f" ] && exec bash "$f" --unlock"#,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 impl Lock {
     /// The lock surfaces and the screens they are on, for the card to draw behind.
     pub fn surfaces(&self) -> Vec<(usize, String)> {
@@ -707,16 +725,7 @@ impl Lock {
                         // shell's face-keyring.sh (FaceKeyring.unlock), when
                         // a password has been sealed for it (Settings → Login
                         // screen → Keyring); a no-op otherwise.
-                        let _ = std::process::Command::new("sh")
-                            .args([
-                                "-c",
-                                r#"cfg=${XDG_CONFIG_HOME:-$HOME/.config} data=${XDG_DATA_HOME:-$HOME/.local/share}
-                                   f="$cfg/quickshell/hyprshell/scripts/face-keyring.sh"
-                                   [ -s "$data/hyprshell/keyring.cred" ] && [ -f "$f" ] && exec bash "$f" --unlock"#,
-                            ])
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .spawn();
+                        keyring_unlock();
                         self.unlock_at = Some(now + if m.speed <= 0.0 { Duration::ZERO } else { Duration::from_millis(480) });
                     } else if self.pam.is_none() {
                         self.info = "Face not recognised · type your password".into();
