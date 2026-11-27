@@ -4497,6 +4497,7 @@ impl App {
             return;
         }
         self.sound.volume = v.clamp(0.0, 1.0);
+        self.sound.volume_pin = Some(Instant::now() + Duration::from_millis(600));
         self.daemon.send(json!({ "cmd": "pa-volume", "name": self.sound.sink, "volume": self.sound.volume }));
         if self.sound.muted {
             self.daemon.send(json!({ "cmd": "pa-mute", "name": self.sound.sink, "mute": false }));
@@ -5942,9 +5943,13 @@ impl App {
             self.osd_springs[1].snap(0.0);
             self.osd_springs[2].snap(0.86);
         }
-        self.osd_springs[0].go(0.0, 340.0, 1.0, &m);
-        self.osd_springs[1].go(1.0, 160.0, 0.0, &m);
-        self.osd_springs[2].go(1.0, 340.0, 1.0, &m);
+        // Already up (a key held down repeats this): the springs are left
+        // alone, so the pill stays put and only the level moves.
+        if self.osd_until.is_none() {
+            self.osd_springs[0].go(0.0, 340.0, 1.0, &m);
+            self.osd_springs[1].go(1.0, 160.0, 0.0, &m);
+            self.osd_springs[2].go(1.0, 340.0, 1.0, &m);
+        }
         self.last_frame = Instant::now();
         self.osd_until = Some(Instant::now() + Duration::from_millis(1600));
     }

@@ -51,7 +51,7 @@ export component Osd inherits Window {
                 Rectangle {
                     x: 0;
                     width: parent.width * clamp(root.muted ? 0 : root.value, 0, 1);
-                    animate width { duration: 180ms; easing: ease-out; }
+                    animate width { duration: 70ms; easing: ease-out; }
                     border-radius: 4px;
                     background: Theme.accent;
                 }

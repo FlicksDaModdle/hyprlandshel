@@ -42,6 +42,10 @@ pub struct BtDevice {
 
 #[derive(Clone, Default)]
 pub struct State {
+    /// Set when a key press or slider has just changed the level: until then
+    /// the daemon's reports (which can lag a step behind) don't overwrite it,
+    /// or holding a volume key makes the level jump back and forth.
+    pub volume_pin: Option<std::time::Instant>,
     pub aps: Vec<Ap>,
     pub bt_devices: Vec<BtDevice>,
     pub bt_scanning: bool,
@@ -277,8 +281,10 @@ pub fn apply(s: &mut State, ev: &Value) -> bool {
                 None
             };
             if let Some(d) = chosen.or_else(|| sinks.iter().find(|x| x["name"] == sink.as_str())).or(sinks.first()) {
-                s.volume = d["volume"].as_f64().unwrap_or(0.0);
-                s.muted = d["mute"].as_bool().unwrap_or(false);
+                if s.volume_pin.is_none_or(|t| std::time::Instant::now() >= t) {
+                    s.volume = d["volume"].as_f64().unwrap_or(0.0);
+                    s.muted = d["mute"].as_bool().unwrap_or(false);
+                }
                 s.sink = d["name"].as_str().unwrap_or("").to_string();
                 s.sink_desc = d["description"].as_str().unwrap_or("").to_string();
                 s.have_audio = true;
