@@ -32,10 +32,12 @@ later, templates in the editor, and calendar invitations.
 
 Formatted mail is drawn by `hyprshell-mail-html` (../html): Blitz, which is
 Firefox's CSS engine (Stylo) with Taffy layout, painted off the UI thread into
-pictures this window shows; clicks on links go back to it to find the link.
-Nothing in a message runs, and pictures that live on the web stay unloaded for
-now (inline ones are shown).
+pictures this window shows. The helper also reports where every line of text
+sits, so the text on the picture can be selected (drag, double-click a word,
+triple-click a paragraph, Ctrl+A for all), copied with Ctrl+C, and links
+followed with a click (pointer cursor over them). Nothing in a message runs,
+and pictures that live on the web stay unloaded for now (inline ones are shown).
 
 Not yet: the Mac-style window buttons, loading web pictures for senders you
-allow, text selection inside formatted mail, and `--compose` / `mailto:`
+allow, and `--compose` / `mailto:`
 arguments, so the Qt window is still the installed one.

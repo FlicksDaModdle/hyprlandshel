@@ -68,6 +68,11 @@ struct Place {
 }
 
 struct Mail {
+    /// Selected text in a formatted message: which one, where it began, where it is now.
+    html_sel: Option<(i64, htmlview::Pos, htmlview::Pos)>,
+    html_drag: bool,
+    html_down: Option<(f32, f32)>,
+    html_over_link: bool,
     /// Formatted messages drawn so far, by message and width.
     html: HashMap<(i64, u32), htmlview::Rendered>,
     html_pending: std::collections::HashSet<(i64, u32)>,
@@ -141,6 +146,10 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            html_sel: None,
+            html_drag: false,
+            html_down: None,
+            html_over_link: false,
             html: HashMap::new(),
             html_pending: Default::default(),
             html_helper: htmlview::Html::start(),
@@ -457,6 +466,29 @@ impl Mail {
         let search_focused = self.search.read(cx).focus_handle.is_focused(window);
         let ctrl = e.keystroke.modifiers.control;
         let k = e.keystroke.key.as_str();
+        if ctrl && self.compose.is_none() && !search_focused && self.setup.is_none() && self.tpl.is_none() && self.person.is_none() && self.oauth_app.is_none() {
+            if k == "c" {
+                if let Some((id, a, b)) = self.html_sel {
+                    if let Some(r) = self.html.get(&(id, self.html_width)) {
+                        let text = r.text(a, b);
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            self.say("Copied", cx);
+                        }
+                    }
+                    return;
+                }
+            } else if k == "a" {
+                if let Some((id, _, _)) = self.html_sel.or_else(|| self.open.map(|o| (o, (0, 0), (0, 0)))) {
+                    if let Some(r) = self.html.get(&(id, self.html_width)) {
+                        let (a, b) = r.all();
+                        self.html_sel = Some((id, a, b));
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
+        }
         // Writing: the boxes take the keys; Ctrl+Enter sends.
         if self.compose.is_some() {
             if k == "tab" {
@@ -921,7 +953,7 @@ impl Mail {
                         .detach();
                     }
                     let text = self.body_text(b);
-                    let drawn = self.html.get(&key).map(|r| (r.w, r.h, r.strips.clone()));
+                    let drawn = self.html.get(&key).is_some();
                     let mut col = div().flex().flex_col().text_size(px(14.0)).line_height(px(21.0)).text_color(t.ink);
                     for line in text.lines() {
                         let quoted = line.trim_start().starts_with('>');
@@ -931,28 +963,8 @@ impl Mail {
                             div().text_color(if quoted { t.ink3 } else { t.ink }).child(line.to_string())
                         });
                     }
-                    card = card.child(if let Some((w, h, strips)) = drawn {
-                        let bounds = self.html_bounds.entry(id).or_default().clone();
-                        let b2 = bounds.clone();
-                        let mut pane = div().id(SharedString::from(format!("html{id}"))).relative().w(px(w)).h(px(h)).flex_none().rounded(px(t.r_sm)).overflow_hidden().bg(rgb(0xffffff)).cursor(CursorStyle::Arrow)
-                            .on_click(cx.listener(move |m, e: &ClickEvent, _w, cx| {
-                                let o = b2.get().origin;
-                                let p = e.position();
-                                let (x, y) = (f32::from(p.x - o.x), f32::from(p.y - o.y));
-                                let rx = m.html_helper.link(id, x, y);
-                                cx.spawn(async move |_this, _cx| {
-                                    if let Some(href) = rx.await.ok().flatten() {
-                                        if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") {
-                                            let _ = std::process::Command::new("xdg-open").arg(href).spawn();
-                                        }
-                                    }
-                                })
-                                .detach();
-                            }));
-                        for (img_data, sh) in strips {
-                            pane = pane.child(gpui::img(img_data).w(px(w)).h(px(sh)).flex_none());
-                        }
-                        pane.child(gpui::canvas(move |b, _w, _cx| bounds.set(b), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+                    card = card.child(if drawn {
+                        self.html_pane(id, cx)
                     } else {
                         col.into_any_element()
                     });
@@ -999,6 +1011,92 @@ impl Mail {
             }
         }
         card
+    }
+
+    /// A formatted message: its picture, with the text on it selectable and its links live.
+    fn html_pane(&mut self, id: i64, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let key = (id, self.html_width);
+        let Some(r) = self.html.get(&key) else { return div().into_any_element() };
+        let (w, h, strips) = (r.w, r.h, r.strips.clone());
+        let rects = match self.html_sel {
+            Some((m, a, b)) if m == id && a != b => r.rects(a, b),
+            _ => vec![],
+        };
+        let bounds = self.html_bounds.entry(id).or_default().clone();
+        let local = move |bounds: &std::cell::Cell<gpui::Bounds<gpui::Pixels>>, p: gpui::Point<gpui::Pixels>| {
+            let o = bounds.get().origin;
+            (f32::from(p.x - o.x), f32::from(p.y - o.y))
+        };
+        let (b1, b2, b3) = (bounds.clone(), bounds.clone(), bounds.clone());
+        let mut pane = div().id(SharedString::from(format!("html{id}"))).relative().w(px(w)).h(px(h)).flex_none().rounded(px(t.r_sm)).overflow_hidden().bg(rgb(0xffffff))
+            .cursor(if self.html_over_link { CursorStyle::PointingHand } else { CursorStyle::IBeam })
+            .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                w.focus(&m.focus);
+                let (x, y) = local(&b1, e.position);
+                let Some(r) = m.html.get(&(id, m.html_width)) else { return };
+                let Some(p) = r.pos_at(x, y) else { return };
+                m.html_down = Some((x, y));
+                match e.click_count {
+                    1 => {
+                        m.html_sel = Some((id, p, p));
+                        m.html_drag = true;
+                    }
+                    2 => {
+                        let (a, b) = r.word_at(p);
+                        m.html_sel = Some((id, a, b));
+                    }
+                    _ => {
+                        let (a, b) = r.block_at(p);
+                        m.html_sel = Some((id, a, b));
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(move |m, e: &MouseMoveEvent, _w, cx| {
+                let (x, y) = local(&b2, e.position);
+                let Some(r) = m.html.get(&(id, m.html_width)) else { return };
+                if m.html_drag {
+                    if let (Some(p), Some((sid, a, _))) = (r.pos_at(x, y), m.html_sel) {
+                        if sid == id {
+                            m.html_sel = Some((id, a, p));
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                let over = r.link_at(x, y).is_some();
+                if over != m.html_over_link {
+                    m.html_over_link = over;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |m, e: &MouseUpEvent, _w, cx| {
+                m.html_drag = false;
+                let (x, y) = local(&b3, e.position);
+                // A click that did not drag follows a link.
+                let moved = m.html_down.map(|(dx, dy)| (dx - x).abs() > 3.0 || (dy - y).abs() > 3.0).unwrap_or(true);
+                if !moved {
+                    if let Some(href) = m.html.get(&(id, m.html_width)).and_then(|r| r.link_at(x, y)).map(str::to_string) {
+                        if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") {
+                            let _ = std::process::Command::new("xdg-open").arg(href).spawn();
+                        }
+                    }
+                    if let Some((sid, a, b)) = m.html_sel {
+                        if sid == id && a == b {
+                            m.html_sel = None;
+                        }
+                    }
+                }
+                cx.notify();
+            }));
+        for (img_data, sh) in strips {
+            pane = pane.child(gpui::img(img_data).w(px(w)).h(px(sh)).flex_none());
+        }
+        for (x, y, rw, rh) in rects {
+            pane = pane.child(div().absolute().left(px(x)).top(px(y)).w(px(rw)).h(px(rh)).bg(gpui::rgba(0x1a73e84d)));
+        }
+        pane.child(gpui::canvas(move |b, _w, _cx| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).into_any_element()
     }
 
     fn invite_card(&mut self, id: i64, b: &Value, cx: &mut Context<Self>) -> gpui::AnyElement {

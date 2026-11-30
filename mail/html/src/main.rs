@@ -103,7 +103,82 @@ fn main() {
                 let _ = writeln!(out, "{}", serde_json::json!({ "href": href }));
                 let _ = out.flush();
             }
+            Some("T") if f.len() == 2 => {
+                let id: i64 = f[1].parse().unwrap_or(0);
+                let v = match docs.iter().find(|d| d.0 == id) {
+                    Some((_, scale, doc)) => text_layer(doc, *scale),
+                    None => serde_json::json!({ "lines": [], "links": [] }),
+                };
+                let _ = writeln!(out, "{v}");
+                let _ = out.flush();
+            }
             _ => {}
         }
     }
+}
+
+/// Where every piece of text sits, so the window can select and copy it:
+/// lines in reading order, each a list of [text, x, width, link] in CSS pixels
+/// from the top-left of the message; `link` indexes `links`, or is -1.
+fn text_layer(doc: &HtmlDocument, scale: f32) -> serde_json::Value {
+    use parley::PositionedLayoutItem;
+    let mut links: Vec<String> = vec![];
+    let mut lines = vec![];
+    let mut roots = vec![];
+    doc.visit(|id, node| {
+        if node.flags.is_inline_root() {
+            roots.push(id);
+        }
+    });
+    for (ri, rid) in roots.into_iter().enumerate() {
+        let Some(node) = doc.get_node(rid) else { continue };
+        let Some(el) = node.element_data() else { continue };
+        let Some(data) = el.inline_layout_data.as_ref() else { continue };
+        let lay = node.final_layout();
+        let abs = node.absolute_position(0.0, 0.0);
+        let ox = abs.x + lay.padding.left + lay.border.left + data.content_box_subpixel_offset.x;
+        let oy = abs.y + lay.padding.top + lay.border.top + data.content_box_subpixel_offset.y + data.block_offset;
+        for line in data.layout.lines() {
+            let m = line.metrics();
+            let mut cl = vec![];
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
+                let href = {
+                    let mut found = None;
+                    for nid in doc.node_chain(gr.style().brush.id) {
+                        let Some(n) = doc.get_node(nid) else { break };
+                        if n.element_data().is_some_and(|e| &*e.name.local == "a") {
+                            found = n.attr(blitz_dom::local_name!("href")).map(str::to_string);
+                            break;
+                        }
+                    }
+                    found
+                };
+                let li = match href {
+                    Some(h) => match links.iter().position(|x| *x == h) {
+                        Some(i) => i as i64,
+                        None => {
+                            links.push(h);
+                            links.len() as i64 - 1
+                        }
+                    },
+                    None => -1,
+                };
+                let mut x = gr.offset() / scale;
+                for c in gr.run().visual_clusters() {
+                    let r = c.text_range();
+                    let t = data.text.get(r).unwrap_or("");
+                    let w = c.advance() / scale;
+                    if !t.is_empty() {
+                        cl.push(serde_json::json!([t, ox + x, w, li]));
+                    }
+                    x += w;
+                }
+            }
+            if !cl.is_empty() {
+                lines.push(serde_json::json!({ "y": oy + m.block_min_coord / scale, "h": (m.block_max_coord - m.block_min_coord) / scale, "root": ri, "c": cl }));
+            }
+        }
+    }
+    serde_json::json!({ "lines": lines, "links": links })
 }

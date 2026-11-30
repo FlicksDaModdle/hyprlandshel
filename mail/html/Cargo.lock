@@ -783,6 +783,7 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "parley",
  "serde_json",
 ]
 

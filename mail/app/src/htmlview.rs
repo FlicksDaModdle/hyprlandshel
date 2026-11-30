@@ -12,7 +12,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Arc};
 
+/// One line of text as laid out: clusters of (text, x, width, link index or -1).
+pub struct Line {
+    pub y: f32,
+    pub h: f32,
+    pub root: i64,
+    pub c: Vec<(String, f32, f32, i64)>,
+}
+
 pub struct Rendered {
+    pub lines: Vec<Line>,
+    pub links: Vec<String>,
     /// Logical size of the whole message.
     pub w: f32,
     pub h: f32,
@@ -73,7 +83,18 @@ fn render(p: &mut Proc, id: i64, width: u32, scale: f32, html: &str) -> Option<R
     if !p.known.contains(&id) {
         p.known.push(id);
     }
-    Some(Rendered { w: pw as f32 / scale, h: total, strips })
+    // Where the text sits, for selecting and copying it.
+    write!(p.stdin, "T {id}\n").ok()?;
+    p.stdin.flush().ok()?;
+    let mut line = String::new();
+    p.stdout.read_line(&mut line).ok()?;
+    let t: serde_json::Value = serde_json::from_str(&line).ok()?;
+    let lines = t["lines"].as_array()?.iter().filter_map(|l| {
+        let c = l["c"].as_array()?.iter().filter_map(|c| Some((c[0].as_str()?.to_string(), c[1].as_f64()? as f32, c[2].as_f64()? as f32, c[3].as_i64()?))).collect();
+        Some(Line { y: l["y"].as_f64()? as f32, h: l["h"].as_f64()? as f32, root: l["root"].as_i64()?, c })
+    }).collect();
+    let links = t["links"].as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
+    Some(Rendered { w: pw as f32 / scale, h: total, strips, lines, links })
 }
 
 fn link(p: &mut Proc, id: i64, x: f32, y: f32) -> Option<String> {
@@ -133,4 +154,121 @@ impl Html {
 /// Mail without real formatting reads better as the text it is.
 pub fn worth_rendering(html: &str) -> bool {
     !html.trim().is_empty()
+}
+
+/// A place between two characters: the line, and how many clusters come before it.
+pub type Pos = (usize, usize);
+
+impl Rendered {
+    /// The nearest place to a point (message pixels).
+    pub fn pos_at(&self, x: f32, y: f32) -> Option<Pos> {
+        if self.lines.is_empty() {
+            return None;
+        }
+        let mut best = 0;
+        let mut dist = f32::MAX;
+        for (i, l) in self.lines.iter().enumerate() {
+            let d = if y < l.y { l.y - y } else if y > l.y + l.h { y - l.y - l.h } else { 0.0 };
+            if d < dist {
+                dist = d;
+                best = i;
+            }
+        }
+        let l = &self.lines[best];
+        let mut n = 0;
+        for (i, c) in l.c.iter().enumerate() {
+            if x > c.1 + c.2 / 2.0 {
+                n = i + 1;
+            }
+        }
+        Some((best, n))
+    }
+
+    /// The link at a point, if the pointer is on linked text.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<&str> {
+        let l = self.lines.iter().find(|l| y >= l.y && y <= l.y + l.h)?;
+        let c = l.c.iter().find(|c| x >= c.1 && x <= c.1 + c.2)?;
+        usize::try_from(c.3).ok().and_then(|i| self.links.get(i)).map(String::as_str)
+    }
+
+    /// The word around a place.
+    pub fn word_at(&self, p: Pos) -> (Pos, Pos) {
+        let l = &self.lines[p.0];
+        let i = p.1.min(l.c.len().saturating_sub(1));
+        let word = |s: &str| s.chars().any(|c| c.is_alphanumeric());
+        if l.c.is_empty() || !word(&l.c[i].0) {
+            return (p, (p.0, (p.1 + 1).min(l.c.len())));
+        }
+        let (mut a, mut b) = (i, i + 1);
+        while a > 0 && word(&l.c[a - 1].0) {
+            a -= 1;
+        }
+        while b < l.c.len() && word(&l.c[b].0) {
+            b += 1;
+        }
+        ((p.0, a), (p.0, b))
+    }
+
+    /// The whole paragraph (lines of one block) around a place.
+    pub fn block_at(&self, p: Pos) -> (Pos, Pos) {
+        let root = self.lines[p.0].root;
+        let mut a = p.0;
+        while a > 0 && self.lines[a - 1].root == root {
+            a -= 1;
+        }
+        let mut b = p.0;
+        while b + 1 < self.lines.len() && self.lines[b + 1].root == root {
+            b += 1;
+        }
+        ((a, 0), (b, self.lines[b].c.len()))
+    }
+
+    pub fn all(&self) -> (Pos, Pos) {
+        ((0, 0), (self.lines.len().saturating_sub(1), self.lines.last().map(|l| l.c.len()).unwrap_or(0)))
+    }
+
+    /// The highlight rectangles (x, y, w, h) for a selection.
+    pub fn rects(&self, a: Pos, b: Pos) -> Vec<(f32, f32, f32, f32)> {
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        let mut out = vec![];
+        for li in s.0..=e.0.min(self.lines.len().saturating_sub(1)) {
+            let l = &self.lines[li];
+            let from = if li == s.0 { s.1 } else { 0 };
+            let to = if li == e.0 { e.1 } else { l.c.len() };
+            if from >= to || l.c.is_empty() {
+                continue;
+            }
+            let x0 = l.c[from].1;
+            let last = &l.c[to - 1];
+            out.push((x0, l.y, last.1 + last.2 - x0, l.h));
+        }
+        out
+    }
+
+    /// The selected text: wrapped lines join with a space, separate blocks with a new line.
+    pub fn text(&self, a: Pos, b: Pos) -> String {
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        let mut out = String::new();
+        let mut prev_root = None;
+        for li in s.0..=e.0.min(self.lines.len().saturating_sub(1)) {
+            let l = &self.lines[li];
+            let from = if li == s.0 { s.1 } else { 0 };
+            let to = if li == e.0 { e.1 } else { l.c.len() };
+            if from >= to {
+                continue;
+            }
+            if let Some(r) = prev_root {
+                if r != l.root {
+                    out.push('\n');
+                } else if !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                }
+            }
+            prev_root = Some(l.root);
+            for c in &l.c[from..to] {
+                out.push_str(&c.0);
+            }
+        }
+        out
+    }
 }
