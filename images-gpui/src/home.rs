@@ -280,7 +280,7 @@ impl Viewer {
                             .left(px(x))
                             .top(px(ry - scroll))
                             .size(px(tile))
-                            .rounded(px(6.0))
+                            .rounded(px(10.0))
                             .bg(t.hover)
                             .overflow_hidden()
                             .cursor(CursorStyle::PointingHand)
@@ -290,10 +290,10 @@ impl Viewer {
                             }))
                             .on_click(cx.listener(move |v, _e: &ClickEvent, _w, cx| v.open_from_home(list.clone(), idx, cx)));
                         if let Some(im) = self.home.big.get(p) {
-                            cell = cell.child(img(im.clone()).size_full().object_fit(ObjectFit::Cover));
+                            cell = cell.child(img(im.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(10.0)));
                         }
                         if over {
-                            cell = cell.child(div().absolute().size_full().bg(gpui::rgba(0xffffff18)).border_2().border_color(t.accent).rounded(px(6.0)));
+                            cell = cell.child(div().absolute().size_full().bg(gpui::rgba(0xffffff18)).border_2().border_color(t.accent).rounded(px(10.0)));
                         }
                         content = content.child(cell);
                     }
