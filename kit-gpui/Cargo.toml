@@ -1,0 +1,9 @@
+[package]
+name = "hyprshell-gpui-kit"
+version = "0.1.0"
+edition = "2024"
+description = "What the GPUI apps share: the shell's colours, glyphs and springs"
+
+[dependencies]
+gpui = "0.2.2"
+unicode-segmentation = "1"

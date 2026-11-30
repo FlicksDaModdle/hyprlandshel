@@ -9,3 +9,4 @@ build/
 CMakeFiles/
 term/build/
 rshell/target/
+target-gpui/

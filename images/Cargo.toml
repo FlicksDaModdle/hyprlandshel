@@ -6,10 +6,11 @@ description = "Hyprshell Images, the image viewer, in GPUI"
 
 [dependencies]
 gpui = "0.2.2"
+hyprshell-gpui-kit = { path = "../kit-gpui" }
 serde_json = "1"
 image = "0.25"
 smallvec = "1.6"
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 
 [patch.crates-io]
-xattr = { path = "vendor/xattr" }
+xattr = { path = "../kit-gpui/vendor/xattr" }

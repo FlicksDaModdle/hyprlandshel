@@ -3,7 +3,8 @@
 //! A click opens the viewer on that picture with the rest of the collection
 //! in the filmstrip.
 
-use crate::{backend, decode, icons, Viewer};
+use crate::{backend, decode, Viewer};
+use hyprshell_gpui_kit::icons;
 use gpui::{
     div, img, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, ObjectFit, RenderImage, ScrollDelta,
     ScrollWheelEvent, SharedString, Window,

@@ -2560,10 +2560,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyprshell-gpui-kit"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "hyprshell-images"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "hyprshell-gpui-kit",
  "image",
  "resvg",
  "serde_json",
