@@ -1,0 +1,13 @@
+[package]
+name = "hyprshell-images-gpui"
+version = "0.1.0"
+edition = "2021"
+description = "Hyprshell Images, a trial in GPUI"
+
+[dependencies]
+gpui = "0.2.2"
+serde_json = "1"
+imagesize = "0.13"
+
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
