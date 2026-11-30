@@ -4,6 +4,7 @@
 mod client;
 mod compose;
 mod fmt;
+mod htmlview;
 mod settings;
 mod setup;
 mod ui;
@@ -67,6 +68,14 @@ struct Place {
 }
 
 struct Mail {
+    /// Formatted messages drawn so far, by message and width.
+    html: HashMap<(i64, u32), htmlview::Rendered>,
+    html_pending: std::collections::HashSet<(i64, u32)>,
+    html_helper: htmlview::Html,
+    html_bounds: HashMap<i64, std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>>,
+    html_scale: f32,
+    /// The width formatted mail is drawn at, from the window.
+    html_width: u32,
     /// Open compose menu: 0 none, 1 templates, 2 send later.
     menu: u8,
     snooze_menu: bool,
@@ -132,6 +141,12 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            html: HashMap::new(),
+            html_pending: Default::default(),
+            html_helper: htmlview::Html::start(),
+            html_bounds: HashMap::new(),
+            html_scale: 1.0,
+            html_width: 640,
             menu: 0,
             snooze_menu: false,
             later_input,
@@ -888,7 +903,25 @@ impl Mail {
             match &body {
                 None => card = card.child(div().text_size(px(13.0)).text_color(t.ink3).child("Loading…")),
                 Some(b) => {
+                    let html = b["html"].as_str().unwrap_or("");
+                    let key = (id, self.html_width);
+                    let formatted = htmlview::worth_rendering(html);
+                    if formatted && !self.html.contains_key(&key) && self.html_pending.insert(key) {
+                        let rx = self.html_helper.render(id, self.html_width, self.html_scale, html.to_string());
+                        cx.spawn(async move |this, cx| {
+                            let r = rx.await.ok().flatten();
+                            let _ = this.update(cx, |m: &mut Mail, cx| {
+                                m.html_pending.remove(&key);
+                                if let Some(r) = r {
+                                    m.html.insert(key, r);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
                     let text = self.body_text(b);
+                    let drawn = self.html.get(&key).map(|r| (r.w, r.h, r.strips.clone()));
                     let mut col = div().flex().flex_col().text_size(px(14.0)).line_height(px(21.0)).text_color(t.ink);
                     for line in text.lines() {
                         let quoted = line.trim_start().starts_with('>');
@@ -898,7 +931,31 @@ impl Mail {
                             div().text_color(if quoted { t.ink3 } else { t.ink }).child(line.to_string())
                         });
                     }
-                    card = card.child(col);
+                    card = card.child(if let Some((w, h, strips)) = drawn {
+                        let bounds = self.html_bounds.entry(id).or_default().clone();
+                        let b2 = bounds.clone();
+                        let mut pane = div().id(SharedString::from(format!("html{id}"))).relative().w(px(w)).h(px(h)).flex_none().rounded(px(t.r_sm)).overflow_hidden().bg(rgb(0xffffff)).cursor(CursorStyle::Arrow)
+                            .on_click(cx.listener(move |m, e: &ClickEvent, _w, cx| {
+                                let o = b2.get().origin;
+                                let p = e.position();
+                                let (x, y) = (f32::from(p.x - o.x), f32::from(p.y - o.y));
+                                let rx = m.html_helper.link(id, x, y);
+                                cx.spawn(async move |_this, _cx| {
+                                    if let Some(href) = rx.await.ok().flatten() {
+                                        if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") {
+                                            let _ = std::process::Command::new("xdg-open").arg(href).spawn();
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }));
+                        for (img_data, sh) in strips {
+                            pane = pane.child(gpui::img(img_data).w(px(w)).h(px(sh)).flex_none());
+                        }
+                        pane.child(gpui::canvas(move |b, _w, _cx| bounds.set(b), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+                    } else {
+                        col.into_any_element()
+                    });
                     if b["invite"].is_object() {
                         card = card.child(self.invite_card(id, b, cx));
                     }
@@ -1068,6 +1125,16 @@ impl Render for Mail {
         window.set_window_title("Mail");
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
+        {
+            let w = (((ww - 626.0 - 48.0 - 34.0).max(280.0) / 8.0).floor() * 8.0) as u32;
+            self.html_scale = window.scale_factor();
+            if w != self.html_width {
+                self.html_width = w;
+                if self.html.len() > 24 {
+                    self.html.clear();
+                }
+            }
+        }
 
         let tools = div().flex().items_center().gap(px(2.0))
             .child(self.tool("t_sync", "refresh", false, false, cx, |m, _w, cx| {

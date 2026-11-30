@@ -30,6 +30,12 @@ password, any IMAP account with its servers looked up), Settings (accounts,
 reading and writing, templates, address book, sign-in client IDs), snooze, send
 later, templates in the editor, and calendar invitations.
 
-Not yet: the Mac-style window buttons, formatted mail (HTML shows as readable
-text), and `--compose` / `mailto:` arguments, so the Qt window is still the
-installed one.
+Formatted mail is drawn by `hyprshell-mail-html` (../html): Blitz, which is
+Firefox's CSS engine (Stylo) with Taffy layout, painted off the UI thread into
+pictures this window shows; clicks on links go back to it to find the link.
+Nothing in a message runs, and pictures that live on the web stay unloaded for
+now (inline ones are shown).
+
+Not yet: the Mac-style window buttons, loading web pictures for senders you
+allow, text selection inside formatted mail, and `--compose` / `mailto:`
+arguments, so the Qt window is still the installed one.

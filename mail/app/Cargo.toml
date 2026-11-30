@@ -10,6 +10,8 @@ hyprshell-gpui-kit = { path = "../../kit-gpui" }
 serde_json = "1"
 futures = "0.3"
 html2text = "0.14"
+image = "0.25"
+smallvec = "1"
 
 [patch.crates-io]
 xattr = { path = "../../kit-gpui/vendor/xattr" }
