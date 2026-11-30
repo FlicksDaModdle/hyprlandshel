@@ -24,6 +24,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::{mix, with_alpha, Theme};
 
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// HYPRSHELL_IMAGES_TIMING=1 prints how long each stage of start-up took.
+fn mark(what: &str) {
+    if std::env::var_os("HYPRSHELL_IMAGES_TIMING").is_some() {
+        eprintln!("{:>5} ms  {what}", START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0));
+    }
+}
+
 const BAR: f32 = 46.0;
 const MOTION: Motion = Motion { springy: true, bounce: 100.0, speed: 100.0 };
 
@@ -114,6 +123,7 @@ impl Slot {
 }
 
 struct Viewer {
+    first_frame: bool,
     home: home::Home,
     files: Vec<PathBuf>,
     index: Option<usize>,
@@ -146,6 +156,7 @@ struct Viewer {
 impl Viewer {
     fn new(cx: &mut Context<Self>) -> Viewer {
         Viewer {
+            first_frame: false,
             home: home::Home::default(),
             files: Vec::new(),
             index: None,
@@ -270,6 +281,7 @@ impl Viewer {
         if self.slots[b].token != token {
             return;
         }
+        mark("picture decoded");
         match l {
             Some(l) => {
                 self.slots[b].loaded = Some(Loaded { image: l.image, w: l.w, h: l.h, animated: l.animated, format: l.format });
@@ -656,6 +668,10 @@ fn kb_or_mb(bytes: u64) -> String {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.first_frame {
+            self.first_frame = true;
+            mark("first frame");
+        }
         let moving = self.springs.step();
         self.scale_factor = window.scale_factor();
         let fs = window.is_fullscreen();
@@ -1122,7 +1138,59 @@ impl Render for Viewer {
     }
 }
 
+/// Vulkan's loader opens every driver it finds, and an NVIDIA one that has
+/// nothing to drive still costs a couple of hundred milliseconds (and wakes the
+/// card on a laptop). So when there is a Mesa GPU (AMD or Intel) the drivers
+/// are narrowed to the matching ones, as the shell's own start script does.
+/// Anything the user set themselves is left alone.
+fn quick_vulkan() {
+    if std::env::var_os("VK_DRIVER_FILES").is_some() || std::env::var_os("VK_ICD_FILENAMES").is_some() {
+        return;
+    }
+    let mut want: Vec<&str> = Vec::new();
+    let mut other = false;
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        for e in rd.flatten() {
+            if !e.file_name().to_string_lossy().starts_with("renderD") {
+                continue;
+            }
+            let uevent = std::fs::read_to_string(e.path().join("device/uevent")).unwrap_or_default();
+            match uevent.lines().find_map(|l| l.strip_prefix("DRIVER=")).unwrap_or("") {
+                "amdgpu" | "radeon" => want.push("radeon_icd"),
+                "i915" | "xe" => want.push("intel_icd"),
+                _ => other = true,
+            }
+        }
+    }
+    // Only when a Mesa GPU is there to use; otherwise the loader's own choice stands.
+    if want.is_empty() {
+        let _ = other;
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dirs = ["/usr/share/vulkan/icd.d".to_string(), "/etc/vulkan/icd.d".to_string(), "/usr/local/share/vulkan/icd.d".to_string(), format!("{home}/.local/share/vulkan/icd.d")];
+    let mut found: Vec<String> = Vec::new();
+    for d in &dirs {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.ends_with(".json") && want.iter().any(|w| n.starts_with(w)) {
+                    found.push(e.path().display().to_string());
+                }
+            }
+        }
+    }
+    if !found.is_empty() {
+        found.sort();
+        found.dedup();
+        std::env::set_var("VK_DRIVER_FILES", found.join(":"));
+    }
+}
+
 fn main() {
+    START.get_or_init(Instant::now);
+    quick_vulkan();
+    mark("main");
     let mut files: Vec<PathBuf> = Vec::new();
     for a in std::env::args().skip(1) {
         if a.starts_with('-') {
@@ -1134,6 +1202,7 @@ fn main() {
         }
     }
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
+        mark("application running");
         let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
         cx.open_window(
             WindowOptions {
@@ -1146,6 +1215,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                mark("window created");
                 let v = cx.new(|cx| {
                     let mut v = Viewer::new(cx);
                     // Follow the theme: the palette file is looked at once a second.
