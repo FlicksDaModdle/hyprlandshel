@@ -712,7 +712,7 @@ impl Mail {
     fn tool(&mut self, id: &'static str, glyph: &'static str, danger: bool, on: bool, cx: &mut Context<Self>, act: impl Fn(&mut Mail, &mut Window, &mut Context<Mail>) + 'static) -> impl IntoElement {
         let t = self.theme;
         let over = self.hov(id);
-        let tint = self.springs.get(&format!("tint_{id}"), if over || on { 1.0 } else { 0.0 }, 220.0, 0.0) as f32;
+        let tint = self.springs.get(&format!("tint_{id}"), if over || on { 1.0 } else { 0.0 }, 130.0, 0.0) as f32;
         let bg = if on { with_alpha(t.sel, t.sel.a * tint) } else if danger { with_alpha(t.accent, tint) } else { with_alpha(t.hover, t.hover.a * tint) };
         let ink = if over && danger { t.on_accent } else if on { t.accent } else { t.ink2 };
         div()
@@ -743,8 +743,8 @@ impl Mail {
         let t = self.theme;
         let over = self.hov(&id);
         let id2 = id.clone();
-        let tint = self.springs.get(&format!("rt_{id}"), if over { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
-        let act = self.springs.get(&format!("ra_{id}"), if active { 1.0 } else { 0.0 }, 260.0, 0.25) as f32;
+        let tint = self.springs.get(&format!("rt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
+        let act = self.springs.get(&format!("ra_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
         let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
         div()
             .id(SharedString::from(id))
@@ -880,12 +880,11 @@ impl Mail {
             } else if n == 0 {
                 div().flex_1().flex().items_center().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if self.query.is_empty() { "Nothing here" } else { "No mail matches" }).into_any_element()
             } else {
-                let lv = 0.3 + 0.7 * self.enter(&format!("list_{}_{}_{}", self.place.account, self.place.view, self.place.folder)).clamp(0.0, 1.0);
+                
                 uniform_list("conversations", n, cx.processor(move |this: &mut Mail, range: std::ops::Range<usize>, _window, cx| {
                     range.map(|ix| this.row(ix, sent_view, cx)).collect::<Vec<_>>()
                 }))
                 .track_scroll(self.list_scroll.clone())
-                .opacity(lv)
                 .flex_1()
                 .into_any_element()
             })
@@ -982,15 +981,24 @@ impl Mail {
         let flagged = m["anyFlagged"] == true || m["flagged"] == true;
         let hid = format!("row{id}");
         let hid2 = hid.clone();
+        // The first rows spring in, each a little slower than the one above.
+        let rise = if ix < 10 {
+            let key = format!("e:lrow_{}_{}_{}_{}", self.place.account, self.place.view, self.place.folder, id);
+            (1.0 - self.springs.enter(&key, 150.0 + ix as f64 * 24.0, 0.75) as f32) * 22.0
+        } else {
+            0.0
+        };
         div()
             .id(("row", ix))
+            .relative()
+            .top(px(rise))
             .h(px(ROW))
             .px(px(6.0))
             .py(px(2.0))
             .child(
                 div().id(("rowin", ix)).size_full().relative().rounded(px(t.r_sm)).bg({
-                    let tint = self.springs.get(&format!("lr_{id}"), if over { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
-                    let sel = self.springs.get(&format!("ls_{id}"), if opened { 1.0 } else { 0.0 }, 240.0, 0.0) as f32;
+                    let tint = self.springs.get(&format!("lr_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
+                    let sel = self.springs.get(&format!("ls_{id}"), if opened { 1.0 } else { 0.0 }, 170.0, 0.4) as f32;
                     if sel * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * sel.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) }
                 }).cursor(CursorStyle::PointingHand)
                     .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
@@ -1356,7 +1364,7 @@ impl Mail {
             .child(self.tool("p_forward", "m_forward", false, false, cx, |m, _w, cx| m.forward(cx)));
         let msgs: Vec<Value> = self.thread.clone();
         let enter = self.enter(&format!("read_{id}"));
-        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0)).relative().top(px((1.0 - enter) * 14.0)).opacity(enter.clamp(0.0, 1.0))
+        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0)).relative().top(px((1.0 - enter) * 26.0)).opacity(Mail::quick(enter))
             .child(div().pt(px(16.0)).pb(px(4.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject.clone()));
         for m in &msgs {
             cards = cards.child(self.card(m, cx));
@@ -1546,7 +1554,7 @@ impl Render for Mail {
                     row = row.child(list).child(reader);
                 } else if reading {
                     let v = self.enter(&format!("slide_{}", self.open.unwrap_or(0)));
-                    row = row.child(div().flex_1().min_w_0().h_full().flex().relative().left(px((1.0 - v) * 48.0)).opacity(v.clamp(0.0, 1.0)).child(reader));
+                    row = row.child(div().flex_1().min_w_0().h_full().flex().relative().left(px((1.0 - v) * 110.0)).opacity(Mail::quick(v)).child(reader));
                 } else {
                     row = row.child(list);
                 }

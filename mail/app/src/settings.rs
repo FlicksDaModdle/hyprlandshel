@@ -211,7 +211,7 @@ impl Mail {
         ]));
 
         let enter = self.enter("settings");
-        div().id("settings_pane").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center().relative().top(px((1.0 - enter) * 12.0)).opacity(enter.clamp(0.0, 1.0)).child(page).into_any_element()
+        div().id("settings_pane").flex_1().min_w_0().h_full().overflow_y_scroll().flex().justify_center().relative().top(px((1.0 - enter) * 26.0)).opacity(Mail::quick(enter)).child(page).into_any_element()
     }
 
     // ── the little sheets ────────────────────────────────────────────────
