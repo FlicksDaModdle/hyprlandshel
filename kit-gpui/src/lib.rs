@@ -6,4 +6,5 @@ pub mod icons;
 pub mod input;
 pub mod spring;
 pub mod springs;
+pub mod textarea;
 pub mod theme;

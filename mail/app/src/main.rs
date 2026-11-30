@@ -2,6 +2,7 @@
 //! conversations and the reader, over hyprshell-maild.
 
 mod client;
+mod compose;
 mod fmt;
 
 use client::{Answer, Client};
@@ -20,6 +21,30 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn theme_mix(c: gpui::Rgba) -> gpui::Rgba {
+    theme::mix(c, rgb(0x000000), 0.08)
+}
+
+/// What a toast can offer to do.
+#[derive(Clone)]
+pub enum ToastAction {
+    Undo(i64),
+}
+
+/// Where the keyboard goes next in the compose window.
+#[derive(Clone, Copy)]
+pub enum Focus {
+    To,
+    Cc,
+    Bcc,
+    Subject,
+    Body,
+}
+
 const BAR: f32 = 46.0;
 const RAIL: f32 = 232.0;
 const LIST: f32 = 392.0;
@@ -33,6 +58,12 @@ struct Place {
 }
 
 struct Mail {
+    compose: Option<compose::ComposeState>,
+    settings: Value,
+    drafts: Vec<Value>,
+    outbox: Vec<Value>,
+    focus_request: Option<Focus>,
+    toast_action: Option<ToastAction>,
     client: Option<Client>,
     theme: Theme,
     theme_stamp: Option<std::time::SystemTime>,
@@ -79,6 +110,12 @@ impl Mail {
         .detach();
         let _ = window;
         Mail {
+            compose: None,
+            settings: json!({}),
+            drafts: vec![],
+            outbox: vec![],
+            focus_request: None,
+            toast_action: None,
             client: None,
             theme: t,
             theme_stamp: theme::modified(),
@@ -162,13 +199,19 @@ impl Mail {
     }
 
     fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.say_with(text, None, cx);
+    }
+
+    fn say_with(&mut self, text: &str, action: Option<ToastAction>, cx: &mut Context<Self>) {
         self.token += 1;
         let t = self.token;
+        let keep = if action.is_some() { 8000 } else { 2600 };
+        self.toast_action = action;
         self.toast = Some((text.to_string(), t));
         self.toast_last = text.to_string();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2600)).await;
+            cx.background_executor().timer(Duration::from_millis(keep)).await;
             let _ = this.update(cx, |m, cx| {
                 if m.toast.as_ref().is_some_and(|(_, k)| *k == t) {
                     m.toast = None;
@@ -202,10 +245,32 @@ impl Mail {
                 cx.notify();
             }
         });
+        self.call("settings.get", json!({}), cx, |m, a, cx| {
+            if let Ok(v) = a {
+                m.settings = v;
+                cx.notify();
+            }
+        });
+        self.load_side(cx);
         self.call("status", json!({}), cx, |m, a, cx| {
             if let Ok(v) = a {
                 m.unread = v["unread"].as_i64().unwrap_or(0);
                 m.by_account = v["byAccount"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_i64().unwrap_or(0))).collect()).unwrap_or_default();
+                cx.notify();
+            }
+        });
+    }
+
+    fn load_side(&mut self, cx: &mut Context<Self>) {
+        self.call("drafts.list", json!({}), cx, |m, a, cx| {
+            if let Ok(Value::Array(v)) = a {
+                m.drafts = v;
+                cx.notify();
+            }
+        });
+        self.call("outbox.list", json!({}), cx, |m, a, cx| {
+            if let Ok(Value::Array(v)) = a {
+                m.outbox = v;
                 cx.notify();
             }
         });
@@ -245,6 +310,10 @@ impl Mail {
     }
 
     fn open_conv(&mut self, id: i64, cx: &mut Context<Self>) {
+        // Reading something else: what was being written is kept as a draft.
+        if self.compose.is_some() {
+            self.close_compose(cx);
+        }
         self.open = Some(id);
         self.thread.clear();
         self.expanded.clear();
@@ -333,6 +402,40 @@ impl Mail {
         let search_focused = self.search.read(cx).focus_handle.is_focused(window);
         let ctrl = e.keystroke.modifiers.control;
         let k = e.keystroke.key.as_str();
+        // Writing: the boxes take the keys; Ctrl+Enter sends.
+        if self.compose.is_some() {
+            if k == "tab" {
+                let c = self.compose.as_ref().unwrap();
+                let mut order: Vec<(Focus, FocusHandle)> = vec![(Focus::To, c.to.read(cx).focus_handle.clone())];
+                if c.show_cc {
+                    order.push((Focus::Cc, c.cc.read(cx).focus_handle.clone()));
+                    order.push((Focus::Bcc, c.bcc.read(cx).focus_handle.clone()));
+                }
+                order.push((Focus::Subject, c.subject.read(cx).focus_handle.clone()));
+                order.push((Focus::Body, c.body.read(cx).focus_handle.clone()));
+                let at = order.iter().position(|(_, h)| h.is_focused(window)).unwrap_or(order.len() - 1);
+                let n = order.len();
+                let next = if e.keystroke.modifiers.shift { (at + n - 1) % n } else { (at + 1) % n };
+                self.focus_request = Some(order[next].0);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if ctrl && k == "enter" {
+                self.send_compose(cx);
+                cx.stop_propagation();
+            } else if k == "escape" {
+                if self.compose.as_ref().is_some_and(|c| c.account_menu) {
+                    if let Some(c) = &mut self.compose {
+                        c.account_menu = false;
+                    }
+                    cx.notify();
+                }
+            } else if ctrl && (k == "q" || k == "w") {
+                cx.quit();
+            }
+            return;
+        }
         if search_focused {
             if k == "escape" {
                 self.search.update(cx, |s, cx| s.set_text("", cx));
@@ -358,6 +461,10 @@ impl Mail {
                 self.act("flag", json!({ "flag": "seen", "value": !seen }), None, cx);
             }
             "/" => window.focus(&self.search.read(cx).focus_handle),
+            "c" if !ctrl => self.new_message(cx),
+            "r" if !ctrl => self.reply(false, cx),
+            "a" if !ctrl => self.reply(true, cx),
+            "f" if !ctrl => self.forward(cx),
             "r" if ctrl => {
                 self.call("sync", json!({}), cx, |m, a, cx| {
                     if !m.fail(&a, cx) {
@@ -536,13 +643,18 @@ impl Mail {
             .to_string()
         };
         let sent_view = matches!(self.place.view.as_str(), "sent" | "drafts");
+        let local = self.local_rows(cx);
+        let outbox_view = self.place.view == "outbox";
         div().w(px(LIST)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
             .child(
                 div().h(px(54.0)).flex_none().px(px(20.0)).flex().items_center().gap(px(10.0))
                     .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(title))
                     .child(div().text_size(px(12.0)).text_color(t.ink3).child(if self.total > 0 { format!("{}", self.total) } else { String::new() })),
             )
-            .child(if n == 0 {
+            .children((!local.is_empty()).then(|| div().flex_none().max_h(px(ROW * 5.0)).flex().flex_col().children(local)))
+            .child(if outbox_view {
+                div().flex_1().into_any_element()
+            } else if n == 0 {
                 div().flex_1().flex().items_center().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if self.query.is_empty() { "Nothing here" } else { "No mail matches" }).into_any_element()
             } else {
                 uniform_list("conversations", n, cx.processor(move |this: &mut Mail, range: std::ops::Range<usize>, _window, cx| {
@@ -552,6 +664,75 @@ impl Mail {
                 .flex_1()
                 .into_any_element()
             })
+    }
+
+    /// Drafts kept here, and mail waiting in the outbox: rows of their own.
+    fn local_rows(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = self.theme;
+        let mut out: Vec<gpui::AnyElement> = vec![];
+        if self.place.view == "drafts" && self.place.folder.is_empty() {
+            for (i, d) in self.drafts.clone().into_iter().enumerate() {
+                let p = &d["draft"];
+                let to = p["to"].as_array().and_then(|a| a.first()).map(|x| x["name"].as_str().filter(|s| !s.is_empty()).or(x["email"].as_str()).unwrap_or("").to_string()).unwrap_or_default();
+                let subject = p["subject"].as_str().filter(|s| !s.is_empty()).unwrap_or("(no subject)").to_string();
+                let snippet = p["body"].as_str().unwrap_or("").lines().find(|l| !l.trim().is_empty() && !l.starts_with("--")).unwrap_or("").to_string();
+                let hid = format!("draft{i}");
+                let hid2 = hid.clone();
+                let over = self.hov(&hid);
+                let when = fmt::short_date(d["updated"].as_i64().unwrap_or(0), self.tz);
+                let dd = d.clone();
+                out.push(
+                    div().id(SharedString::from(hid.clone())).h(px(ROW)).px(px(6.0)).py(px(2.0)).child(
+                        div().id(SharedString::from(format!("{hid}in"))).size_full().relative().rounded(px(t.r_sm)).bg(if over { t.hover } else { gpui::rgba(0) }).cursor(CursorStyle::PointingHand)
+                            .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
+                                if *h { m.hovered = Some(hid2.clone()) } else if m.hovered.as_deref() == Some(hid2.as_str()) { m.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |m, _e: &MouseDownEvent, _w, cx| m.open_draft(&dd, cx)))
+                            .child(div().absolute().left(px(12.0)).top(px(12.0)).size(px(34.0)).rounded_full().bg(t.sel).flex().items_center().justify_center().child(icons::icon("file", 18.0, t.ink2, t.accent, false, false)))
+                            .child(
+                                div().absolute().left(px(58.0)).right(px(12.0)).top(px(9.0)).bottom(px(6.0)).flex().flex_col().gap(px(2.0))
+                                    .child(div().flex().items_baseline().gap(px(8.0))
+                                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(if to.is_empty() { "Draft".to_string() } else { format!("To: {to}") }))
+                                        .child(div().flex_none().text_size(px(11.5)).text_color(t.accent).child(format!("Draft · {when}"))))
+                                    .child(div().flex().child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(t.ink).child(subject)))
+                                    .child(div().flex().child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(snippet))),
+                            ),
+                    ).into_any_element(),
+                );
+            }
+        }
+        if self.place.view == "outbox" {
+            for (i, o) in self.outbox.clone().into_iter().enumerate() {
+                let id = o["id"].as_i64().unwrap_or(0);
+                let summary = o["summary"].as_str().unwrap_or("").to_string();
+                let err = o["error"].as_str().unwrap_or("").to_string();
+                let at = o["sendAt"].as_i64().unwrap_or(0);
+                let status = if !err.is_empty() { err.clone() } else if at > crate::now() { format!("Sends {}", fmt::long_date(at, self.tz)) } else { "Sending…".to_string() };
+                let (b1, b2) = (format!("ob_now{i}"), format!("ob_cancel{i}"));
+                let btn = |this: &mut Mail, hid: String, label: &'static str, cx: &mut Context<Mail>, act: Box<dyn Fn(&mut Mail, &mut Context<Mail>)>| {
+                    let hid2 = hid.clone();
+                    div().id(SharedString::from(hid.clone())).h(px(28.0)).px(px(12.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                        .bg(if this.hov(&hid) { t.sel } else { t.hover }).text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
+                        .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
+                            if *h { m.hovered = Some(hid2.clone()) } else if m.hovered.as_deref() == Some(hid2.as_str()) { m.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| act(m, cx)))
+                        .child(label)
+                };
+                let now_btn = btn(self, b1, "Send now", cx, Box::new(move |m, cx| m.call("outbox.sendNow", json!({ "id": id }), cx, |m, a, cx| { if !m.fail(&a, cx) { m.say("Sending…", cx); } })));
+                let cancel_btn = btn(self, b2, "Take back", cx, Box::new(move |m, cx| m.call("outbox.cancel", json!({ "id": id }), cx, |m, a, cx| { if let Ok(q) = a { if !q.is_null() { m.compose_from_request(&q, cx); } } })));
+                out.push(
+                    div().min_h(px(ROW)).px(px(20.0)).py(px(10.0)).flex().flex_col().gap(px(6.0)).border_b_1().border_color(t.rule)
+                        .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(summary))
+                        .child(div().text_size(px(12.0)).text_color(if err.is_empty() { t.ink3 } else { t.accent }).child(status))
+                        .child(div().flex().gap(px(8.0)).child(now_btn).child(cancel_btn))
+                        .into_any_element(),
+                );
+            }
+        }
+        out
     }
 
     fn row(&mut self, ix: usize, sent_view: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -732,6 +913,22 @@ impl Mail {
         for m in &msgs {
             cards = cards.child(self.card(m, cx));
         }
+        let pill = |this: &mut Mail, id: &'static str, glyph: &'static str, label: &'static str, cx: &mut Context<Mail>, act: fn(&mut Mail, &mut Context<Mail>)| {
+            let over = this.hov(id);
+            div().id(id).h(px(36.0)).px(px(16.0)).rounded_full().flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+                .bg(if over { t.sel } else { t.hover }).text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
+                .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
+                    if *h { m.hovered = Some(id.into()) } else if m.hov(id) { m.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| act(m, cx)))
+                .child(icons::icon(glyph, 16.0, t.ink2, t.accent, false, false))
+                .child(label)
+        };
+        let reply = pill(self, "p_reply", "cornerDownLeft", "Reply", cx, |m, cx| m.reply(false, cx));
+        let reply_all = pill(self, "p_replyall", "chat", "Reply all", cx, |m, cx| m.reply(true, cx));
+        let forward = pill(self, "p_forward", "chevronRight", "Forward", cx, |m, cx| m.forward(cx));
+        cards = cards.child(div().flex().gap(px(8.0)).pt(px(6.0)).child(reply).child(reply_all).child(forward));
         div().flex_1().min_w_0().h_full().flex().flex_col()
             .child(
                 div().flex_none().px(px(24.0)).pt(px(16.0)).pb(px(12.0)).flex().items_start().gap(px(12.0))
@@ -785,6 +982,18 @@ impl Render for Mail {
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if window.is_window_active() { t.accent } else { t.ink3 }))
             .child(icons::icon("mail", 20.0, t.ink2, t.accent, false, false))
             .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail"))
+            .child(
+                div().id("t_write").h(px(30.0)).px(px(14.0)).rounded_full().bg(if self.hov("t_write") { crate::theme_mix(t.accent) } else { t.accent }).flex().items_center().gap(px(7.0)).cursor(CursorStyle::PointingHand)
+                    .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent)
+                    .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                        if *h { m.hovered = Some("t_write".into()) } else if m.hov("t_write") { m.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
+                    .child(icons::icon("plus", 15.0, t.on_accent, t.on_accent, true, false))
+                    .child("Write"),
+            )
             .child(div().flex_1())
             .child(
                 div().w(px(340.0)).h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
@@ -798,7 +1007,23 @@ impl Render for Mail {
         let toast_y = self.springs.get("toast_y", if self.toast.is_some() { (wh - 34.0 - 24.0) as f64 } else { (wh + 10.0) as f64 }, 400.0, if self.toast.is_some() { 0.8 } else { 0.0 }) as f32;
         let toast = div().absolute().left_0().w(px(ww)).top(px(toast_y)).flex().justify_center().child(
             div().h(px(34.0)).px(px(14.0)).rounded(px(17.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center()
-                .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(self.toast_last.clone()),
+                .gap(px(14.0)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(self.toast_last.clone())
+                .children(self.toast.is_some().then(|| self.toast_action.clone()).flatten().map(|a| {
+                    div().id("toast_act").text_color(t.accent).cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| {
+                            let ToastAction::Undo(id) = a.clone();
+                            m.toast = None;
+                            m.call("outbox.cancel", json!({ "id": id }), cx, |m, a, cx| {
+                                if let Ok(q) = a {
+                                    if !q.is_null() {
+                                        m.compose_from_request(&q, cx);
+                                    }
+                                }
+                            });
+                            cx.notify();
+                        }))
+                        .child("Undo")
+                })),
         );
         if moving {
             window.request_animation_frame();
@@ -806,7 +1031,17 @@ impl Render for Mail {
         let connected = self.client.is_some();
         let rail = self.rail(cx);
         let list = self.list(cx);
-        let reader = self.reader(cx);
+        let reader = if self.compose.is_some() { self.compose_view(window, cx) } else { self.reader(cx).into_any_element() };
+        if let (Some(f), Some(c)) = (self.focus_request.take(), &self.compose) {
+            let h = match f {
+                Focus::To => c.to.read(cx).focus_handle.clone(),
+                Focus::Cc => c.cc.read(cx).focus_handle.clone(),
+                Focus::Bcc => c.bcc.read(cx).focus_handle.clone(),
+                Focus::Subject => c.subject.read(cx).focus_handle.clone(),
+                Focus::Body => c.body.read(cx).focus_handle.clone(),
+            };
+            window.focus(&h);
+        }
         div()
             .key_context("Mail")
             .track_focus(&self.focus)
@@ -832,6 +1067,7 @@ impl Render for Mail {
 fn main() {
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
+        hyprshell_gpui_kit::textarea::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         cx.open_window(
             WindowOptions {
