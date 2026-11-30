@@ -875,6 +875,7 @@ impl Render for Viewer {
                     .size(px(side))
                     .rounded(px(10.0))
                     .bg(t.hover)
+                    .overflow_hidden()
                     .opacity(if on { 1.0 } else { 0.75 })
                     .cursor(CursorStyle::PointingHand)
                     .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
@@ -889,7 +890,7 @@ impl Render for Viewer {
                     cell = cell.border_2().border_color(t.accent);
                 }
                 if let Some(tm) = self.thumbs.get(p) {
-                    cell = cell.child(div().size_full().p(px(inset)).child(img(tm.clone()).size_full().object_fit(ObjectFit::Cover)));
+                    cell = cell.child(div().size_full().p(px(inset)).child(img(tm.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(if on { 7.0 } else { 10.0 }))));
                 }
                 thumbs = thumbs.child(cell);
             }
