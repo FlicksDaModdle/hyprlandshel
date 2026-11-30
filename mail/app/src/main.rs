@@ -743,13 +743,16 @@ impl Mail {
         let t = self.theme;
         let over = self.hov(&id);
         let id2 = id.clone();
+        let tint = self.springs.get(&format!("rt_{id}"), if over { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
+        let act = self.springs.get(&format!("ra_{id}"), if active { 1.0 } else { 0.0 }, 260.0, 0.25) as f32;
+        let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
         div()
             .id(SharedString::from(id))
             .h(px(34.0))
             .mx(px(8.0))
             .px(px(12.0))
             .rounded(px(t.r_sm))
-            .bg(if active { t.sel } else if over { t.hover } else { gpui::rgba(0) })
+            .bg(bg)
             .relative()
             .flex()
             .items_center()
@@ -760,7 +763,7 @@ impl Mail {
                 cx.notify();
             }))
             .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| m.go(&view, &account, &folder, cx)))
-            .children(active.then(|| div().absolute().left(px(-8.0)).top(px(8.0)).w(px(3.0)).h(px(18.0)).rounded(px(2.0)).bg(t.accent)))
+            .children((act > 0.02).then(|| div().absolute().left(px(-8.0)).top(px(8.0 + 9.0 * (1.0 - act))).w(px(3.0)).h(px(18.0 * act.max(0.0))).rounded(px(2.0)).bg(t.accent)))
             .child(icons::icon(glyph, 17.0, t.ink2, t.accent, true, false))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(if active || count > 0 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(t.ink).child(label))
             .children((count > 0).then(|| div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(if active { t.accent } else { t.ink3 }).child(count.to_string())))
@@ -877,10 +880,12 @@ impl Mail {
             } else if n == 0 {
                 div().flex_1().flex().items_center().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if self.query.is_empty() { "Nothing here" } else { "No mail matches" }).into_any_element()
             } else {
+                let lv = 0.3 + 0.7 * self.enter(&format!("list_{}_{}_{}", self.place.account, self.place.view, self.place.folder)).clamp(0.0, 1.0);
                 uniform_list("conversations", n, cx.processor(move |this: &mut Mail, range: std::ops::Range<usize>, _window, cx| {
                     range.map(|ix| this.row(ix, sent_view, cx)).collect::<Vec<_>>()
                 }))
                 .track_scroll(self.list_scroll.clone())
+                .opacity(lv)
                 .flex_1()
                 .into_any_element()
             })
@@ -983,7 +988,11 @@ impl Mail {
             .px(px(6.0))
             .py(px(2.0))
             .child(
-                div().id(("rowin", ix)).size_full().relative().rounded(px(t.r_sm)).bg(if opened { t.sel } else if over { t.hover } else { gpui::rgba(0) }).cursor(CursorStyle::PointingHand)
+                div().id(("rowin", ix)).size_full().relative().rounded(px(t.r_sm)).bg({
+                    let tint = self.springs.get(&format!("lr_{id}"), if over { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
+                    let sel = self.springs.get(&format!("ls_{id}"), if opened { 1.0 } else { 0.0 }, 240.0, 0.0) as f32;
+                    if sel * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * sel.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) }
+                }).cursor(CursorStyle::PointingHand)
                     .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
                         if *h { m.hovered = Some(hid2.clone()) } else if m.hovered.as_deref() == Some(hid2.as_str()) { m.hovered = None }
                         cx.notify();
@@ -1346,7 +1355,8 @@ impl Mail {
             .child(self.tool("p_replyall", "m_replyAll", false, false, cx, |m, _w, cx| m.reply(true, cx)))
             .child(self.tool("p_forward", "m_forward", false, false, cx, |m, _w, cx| m.forward(cx)));
         let msgs: Vec<Value> = self.thread.clone();
-        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0))
+        let enter = self.enter(&format!("read_{id}"));
+        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0)).relative().top(px((1.0 - enter) * 14.0)).opacity(enter.clamp(0.0, 1.0))
             .child(div().pt(px(16.0)).pb(px(4.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject.clone()));
         for m in &msgs {
             cards = cards.child(self.card(m, cx));
@@ -1512,7 +1522,7 @@ impl Render for Mail {
             };
             window.focus(&h);
         }
-        div()
+        let root = div()
             .key_context("Mail")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|m, e: &KeyDownEvent, w, cx| m.key(e, w, cx)))
@@ -1535,7 +1545,8 @@ impl Render for Mail {
                 if !self.single {
                     row = row.child(list).child(reader);
                 } else if reading {
-                    row = row.child(reader);
+                    let v = self.enter(&format!("slide_{}", self.open.unwrap_or(0)));
+                    row = row.child(div().flex_1().min_w_0().h_full().flex().relative().left(px((1.0 - v) * 48.0)).opacity(v.clamp(0.0, 1.0)).child(reader));
                 } else {
                     row = row.child(list);
                 }
@@ -1548,7 +1559,11 @@ impl Render for Mail {
             .children(self.setup.is_some().then(|| self.setup_view(window, cx)))
             .children(self.tpl.is_some().then(|| self.tpl_view(window, cx)))
             .children(self.person.is_some().then(|| self.person_view(window, cx)))
-            .children(self.oauth_app.is_some().then(|| self.client_view(window, cx)))
+            .children(self.oauth_app.is_some().then(|| self.client_view(window, cx)));
+        if self.springs.any_moving() {
+            window.request_animation_frame();
+        }
+        root
     }
 }
 

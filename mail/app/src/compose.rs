@@ -865,7 +865,8 @@ impl Mail {
             }
             _ => None,
         };
-        div().flex_1().min_w_0().h_full().flex().flex_col().relative()
+        let enter = self.enter("compose");
+        div().flex_1().min_w_0().h_full().flex().flex_col().relative().top(px((1.0 - enter) * 16.0)).opacity(enter.clamp(0.0, 1.0))
             .child(header)
             .child(fields)
             .child(div().flex_1().min_h_0().px(px(24.0)).py(px(14.0)).child(body))

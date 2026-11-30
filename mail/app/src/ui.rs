@@ -11,8 +11,10 @@ impl Mail {
         let id: SharedString = id.to_string().into();
         let over = self.hov(&id);
         let id2 = id.clone();
+        let tint = self.springs.get(&format!("db_{id}"), if over { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
+        let (base, hot) = if primary { (t.accent, crate::theme_mix(t.accent)) } else { (t.hover, t.sel) };
         div().id(id).h(px(34.0)).px(px(18.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
-            .bg(if primary { if over { crate::theme_mix(t.accent) } else { t.accent } } else if over { t.sel } else { t.hover })
+            .bg(crate::theme_mix_between(base, hot, tint))
             .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(if primary { t.on_accent } else { t.ink })
             .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
                 if *h { m.hovered = Some(id2.to_string()) } else if m.hovered.as_deref() == Some(id2.as_ref()) { m.hovered = None }
@@ -96,10 +98,11 @@ impl Mail {
     /// A sheet over the whole window: a dimmed backdrop, the box in the middle.
     pub fn sheet(&mut self, width: f32, content: AnyElement, close: impl Fn(&mut Mail, &mut Context<Mail>) + 'static, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        div().absolute().size_full().flex().items_center().justify_center().bg(gpui::rgba(0x00000066)).occlude()
+        let v = self.enter(&format!("sheet_{width}"));
+        div().absolute().size_full().flex().items_center().justify_center().bg(gpui::rgba((0x66 as f32 * v.min(1.0)) as u32)).occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _e: &MouseDownEvent, _w, cx| close(m, cx)))
             .child(
-                div().w(px(width)).max_h(px(760.0)).rounded(px(t.r_sm + 8.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(22.0)).flex().flex_col().gap(px(14.0)).overflow_hidden()
+                div().w(px(width)).relative().top(px((1.0 - v) * 16.0)).opacity(v.min(1.0)).max_h(px(760.0)).rounded(px(t.r_sm + 8.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(22.0)).flex().flex_col().gap(px(14.0)).overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(content),
             )
@@ -109,7 +112,8 @@ impl Mail {
     /// The times to offer for snoozing or sending later, and a box for any other.
     pub fn later_menu(&mut self, prefix: &str, cx: &mut Context<Self>, pick: impl Fn(&mut Mail, i64, &mut Context<Mail>) + Clone + 'static) -> AnyElement {
         let t = self.theme;
-        let mut menu = div().w(px(272.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        let v = self.enter(&format!("later_{prefix}"));
+        let mut menu = div().w(px(272.0)).relative().top(px((1.0 - v) * 8.0)).opacity(v.min(1.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, (label, at)) in crate::fmt::later_choices(crate::now(), self.tz).into_iter().enumerate() {
             let hid: SharedString = format!("{prefix}{i}").into();
             let hid2 = hid.clone();
@@ -151,7 +155,8 @@ impl Mail {
     /// A small menu of actions.
     pub fn popup(&mut self, prefix: &str, rows: Vec<(String, std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let mut menu = div().w(px(230.0)).max_h(px(420.0)).overflow_hidden().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        let v = self.enter(&format!("pop_{prefix}"));
+        let mut menu = div().w(px(230.0)).relative().top(px((1.0 - v) * 8.0)).opacity(v.min(1.0)).max_h(px(420.0)).overflow_hidden().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, (label, run)) in rows.into_iter().enumerate() {
             let hid: SharedString = format!("{prefix}{i}").into();
             let hid2 = hid.clone();
@@ -167,5 +172,10 @@ impl Mail {
             );
         }
         menu.into_any_element()
+    }
+
+    /// 0 to 1 when something first appears (a menu, a sheet, a message being opened).
+    pub fn enter(&mut self, key: &str) -> f32 {
+        self.springs.enter(&format!("e:{key}"), 300.0, 0.15) as f32
     }
 }

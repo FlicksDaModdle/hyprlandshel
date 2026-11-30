@@ -2,7 +2,7 @@
 //! starts there the first time and travels after.
 
 use crate::spring::{Motion, Spring};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 pub const MOTION: Motion = Motion { springy: true, bounce: 100.0, speed: 100.0 };
@@ -10,11 +10,12 @@ pub const MOTION: Motion = Motion { springy: true, bounce: 100.0, speed: 100.0 }
 pub struct Springs {
     pub map: HashMap<String, (Spring, f64)>,
     last: Instant,
+    touched: HashSet<String>,
 }
 
 impl Springs {
     pub fn new() -> Springs {
-        Springs { map: HashMap::new(), last: Instant::now() }
+        Springs { map: HashMap::new(), last: Instant::now(), touched: HashSet::new() }
     }
     /// Where `key` is now, heading for `to` (a new one starts there).
     pub fn get(&mut self, key: &str, to: f64, response: f64, bounce: f64) -> f64 {
@@ -24,6 +25,20 @@ impl Springs {
             e.0.go(to, response, bounce, &MOTION);
         }
         e.0.value
+    }
+    /// 0 when `key` first shows up, travelling to 1: for things that appear. A key that
+    /// starts with "e:" is forgotten the frame it is not asked for, so it enters again
+    /// the next time it shows up.
+    pub fn enter(&mut self, key: &str, response: f64, bounce: f64) -> f64 {
+        self.touched.insert(key.to_string());
+        if !self.map.contains_key(key) {
+            self.map.insert(key.to_string(), (Spring::new(0.0), 0.0));
+        }
+        self.get(key, 1.0, response, bounce)
+    }
+    /// Whether anything is still travelling.
+    pub fn any_moving(&self) -> bool {
+        self.map.values().any(|(s, _)| s.moving)
     }
     pub fn snap(&mut self, key: &str, v: f64) {
         self.map.insert(key.to_string(), (Spring::new(v), v));
@@ -42,6 +57,8 @@ impl Springs {
             s.step(dt, &MOTION);
             moving |= s.moving;
         }
+        let touched = std::mem::take(&mut self.touched);
+        self.map.retain(|k, _| !k.starts_with("e:") || touched.contains(k));
         moving
     }
 }
