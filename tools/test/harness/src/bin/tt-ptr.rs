@@ -3,7 +3,7 @@
 //! TT_W×TT_H) and what it does there: a click (left by default), a move, a
 //! scroll, a drag, or resting there SECS seconds (the pointer goes when this
 //! program does, as if it had left: what reacts to hovering needs it held).
-use wayland_client::protocol::wl_pointer::{Axis, ButtonState};
+use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState};
 use wayland_client::{globals::{registry_queue_init, GlobalListContents}, protocol::{wl_registry, wl_seat}, Connection, Dispatch, QueueHandle};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1 as m, zwlr_virtual_pointer_v1 as p};
 use std::time::Duration;
@@ -82,7 +82,13 @@ fn main() {
             ptr.frame();
         }
         "up" | "down" => {
-            ptr.axis(t, Axis::VerticalScroll, if what == "up" { -10.0 } else { 10.0 });
+            // One wheel notch: as a mouse wheel sends it (source, value and
+            // the notch itself), which toolkits that tell a wheel from a
+            // touchpad by its source need.
+            ptr.axis_source(wl_pointer::AxisSource::Wheel);
+            let sign = if what == "up" { -1.0 } else { 1.0 };
+            ptr.axis(t, Axis::VerticalScroll, 15.0 * sign);
+            ptr.axis_discrete(t, Axis::VerticalScroll, 15.0 * sign, sign as i32);
             ptr.frame();
         }
         "move" => {}

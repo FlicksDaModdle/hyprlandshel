@@ -1,354 +1,1157 @@
-//! Hyprshell Images, a trial in GPUI: open a picture and the rest of its
-//! folder, step through them, zoom, pan, full screen, trash. Colours come
-//! from the palette the shell writes for the browser (firefox-colors.css), so
-//! it follows the theme without any theme code of its own.
+//! Hyprshell Images, in GPUI: the picture and the rest of its folder, a
+//! filmstrip, zoom and pan, turning, info, copy, trash, full screen — the
+//! viewer of ../images, drawn the same way.
+//!
+//!   hyprshell-images [FILE…]    open these (or a folder: its first picture)
+
+mod backend;
+mod decode;
+mod glyphs;
+mod icons;
+mod spring;
+mod theme;
 
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, rgba, size, App, Application, Bounds, Context,
-    FocusHandle, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, Render, Rgba, ScrollWheelEvent, SharedString, Window,
-    WindowBounds, WindowOptions,
+    div, img, prelude::*, px, rgb, rgba, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, ExternalPaths,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
+    Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions,
 };
+use spring::{Motion, Spring};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use theme::{mix, with_alpha, Theme};
 
-actions!(images, [Quit]);
+const BAR: f32 = 46.0;
+const MOTION: Motion = Motion { springy: true, bounce: 100.0, speed: 100.0 };
 
-const BAR: f32 = 40.0;
-const STRIP: f32 = 76.0;
-
-#[derive(Clone, Copy)]
-struct Palette {
-    ground: Rgba,
-    chrome: Rgba,
-    ink: Rgba,
-    ink2: Rgba,
-    accent: Rgba,
-    on_accent: Rgba,
-    hover: Rgba,
+// ── springs, kept by name ────────────────────────────────────────────────
+struct Springs {
+    map: HashMap<String, (Spring, f64)>,
+    last: Instant,
 }
 
-fn parse_colour(v: &str) -> Option<Rgba> {
-    let v = v.trim();
-    if let Some(h) = v.strip_prefix('#') {
-        return u32::from_str_radix(h, 16).ok().map(|n| rgb(n));
+impl Springs {
+    fn new() -> Springs {
+        Springs { map: HashMap::new(), last: Instant::now() }
     }
-    let inner = v.strip_prefix("rgba(")?.strip_suffix(')')?;
-    let p: Vec<f32> = inner.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    if p.len() != 4 {
-        return None;
-    }
-    let (r, g, b, a) = (p[0] as u32, p[1] as u32, p[2] as u32, (p[3] * 255.0).round() as u32);
-    Some(rgba((r << 24) | (g << 16) | (b << 8) | a))
-}
-
-fn palette() -> Palette {
-    let base = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-    let css = std::fs::read_to_string(format!("{base}/hyprshell/firefox-colors.css")).unwrap_or_default();
-    let get = |name: &str, d: u32| -> Rgba {
-        css.lines()
-            .find_map(|l| l.trim().strip_prefix(&format!("--hs-{name}:")).and_then(|v| parse_colour(v.trim_end_matches(';'))))
-            .unwrap_or(rgb(d))
-    };
-    Palette {
-        ground: get("frame", 0x201e1d),
-        chrome: get("chrome", 0x1e1c1b),
-        ink: get("ink", 0xf8f4f4),
-        ink2: get("ink2", 0xbab6b6),
-        accent: get("accent", 0xff563c),
-        on_accent: get("on-accent", 0x201e1d),
-        hover: get("hover", 0x38363633),
-    }
-}
-
-/// 2 before 10: digits compared as numbers, the rest without regard to case.
-fn natural_key(name: &str) -> Vec<(bool, u64, String)> {
-    let mut out = Vec::new();
-    let mut chars = name.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        let digit = c.is_ascii_digit();
-        let mut s = String::new();
-        while let Some(&c) = chars.peek() {
-            if c.is_ascii_digit() != digit {
-                break;
-            }
-            s.push(c);
-            chars.next();
+    /// Where `key` is now, heading for `to` (a new one starts there).
+    fn get(&mut self, key: &str, to: f64, response: f64, bounce: f64) -> f64 {
+        let e = self.map.entry(key.to_string()).or_insert_with(|| (Spring::new(to), to));
+        if (e.1 - to).abs() > 1e-9 {
+            e.1 = to;
+            e.0.go(to, response, bounce, &MOTION);
         }
-        out.push(if digit { (true, s.parse().unwrap_or(0), String::new()) } else { (false, 0, s.to_lowercase()) });
+        e.0.value
     }
-    out
+    fn snap(&mut self, key: &str, v: f64) {
+        self.map.insert(key.to_string(), (Spring::new(v), v));
+    }
+    /// Exactly `to`, no travel (what a spring that is switched off does).
+    fn track(&mut self, key: &str, to: f64) -> f64 {
+        self.snap(key, to);
+        to
+    }
+    fn step(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        let mut moving = false;
+        for (s, _) in self.map.values_mut() {
+            s.step(dt, &MOTION);
+            moving |= s.moving;
+        }
+        moving
+    }
 }
 
-fn is_image(p: &Path) -> bool {
-    matches!(
-        p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "svg")
-    )
+// ── one picture's place on the stage ─────────────────────────────────────
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Hidden,
+    Shown,
+    Leaving,
 }
 
-fn folder_images(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_image(p)).collect())
-        .unwrap_or_default();
-    v.sort_by_key(|p| natural_key(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    v
+struct Loaded {
+    image: Arc<RenderImage>,
+    w: u32,
+    h: u32,
+    animated: bool,
+    format: String,
+}
+
+struct Slot {
+    path: Option<PathBuf>,
+    loaded: Option<Loaded>,
+    failed: bool,
+    token: u64,
+    dir: i32,
+    phase: Phase,
+    fitted: bool,
+    zoom: f32,
+    pan: (f32, f32),
+    rot: i32,
+    glide: bool,
+}
+
+impl Slot {
+    fn new() -> Slot {
+        Slot { path: None, loaded: None, failed: false, token: 0, dir: 0, phase: Phase::Hidden, fitted: true, zoom: 1.0, pan: (0.0, 0.0), rot: 0, glide: false }
+    }
+    fn reset(&mut self) {
+        self.glide = false;
+        self.fitted = true;
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
+        self.rot = 0;
+    }
+    fn nat(&self) -> (f32, f32) {
+        self.loaded.as_ref().map(|l| (l.w as f32, l.h as f32)).unwrap_or((0.0, 0.0))
+    }
 }
 
 struct Viewer {
     files: Vec<PathBuf>,
-    at: usize,
-    /// Pixels on screen per picture pixel, or None to fit the window.
-    scale: Option<f32>,
-    /// Where the picture's centre is, from the middle of the area.
-    pan: Point<Pixels>,
-    drag: Option<Point<Pixels>>,
+    index: Option<usize>,
+    slots: [Slot; 2],
+    front: usize,
+    token: u64,
+    info_open: bool,
+    toast: Option<(String, u64)>,
+    /// The last thing said, kept while the toast slides away.
+    toast_last: String,
+    last_move: Instant,
+    stage_hover: bool,
+    strip_hover: bool,
+    hovered: Option<String>,
+    pressed: Option<String>,
+    drag: Option<(f32, f32)>,
+    swipe: f32,
+    title_press: Option<(f32, f32)>,
+    theme: Theme,
+    theme_stamp: Option<std::time::SystemTime>,
+    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
+    thumbs_asked: HashSet<PathBuf>,
+    springs: Springs,
     focus: FocusHandle,
-    pal: Palette,
-    toast: Option<SharedString>,
+    /// The stage's size as last drawn, for what the keys do between frames.
+    stage: (f32, f32),
+    scale_factor: f32,
 }
 
 impl Viewer {
-    fn new(start: &Path, cx: &mut Context<Self>) -> Self {
-        let (dir, file) = if start.is_dir() { (start.to_path_buf(), None) } else { (start.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")), Some(start.to_path_buf())) };
-        let files = folder_images(&dir);
-        let at = file.and_then(|f| files.iter().position(|p| p.file_name() == f.file_name())).unwrap_or(0);
-        Viewer { files, at, scale: None, pan: Point::default(), drag: None, focus: cx.focus_handle(), pal: palette(), toast: None }
+    fn new(cx: &mut Context<Self>) -> Viewer {
+        Viewer {
+            files: Vec::new(),
+            index: None,
+            slots: [Slot::new(), Slot::new()],
+            front: 0,
+            token: 0,
+            info_open: false,
+            toast: None,
+            toast_last: String::new(),
+            last_move: Instant::now() - Duration::from_secs(60),
+            stage_hover: false,
+            strip_hover: false,
+            hovered: None,
+            pressed: None,
+            drag: None,
+            swipe: 0.0,
+            title_press: None,
+            theme: Theme::load(),
+            theme_stamp: theme::modified(),
+            thumbs: HashMap::new(),
+            thumbs_asked: HashSet::new(),
+            springs: Springs::new(),
+            focus: cx.focus_handle(),
+            stage: (1000.0, 600.0),
+            scale_factor: 1.0,
+        }
     }
 
+    fn cur(&self) -> &Slot {
+        &self.slots[self.front]
+    }
+    fn cur_mut(&mut self) -> &mut Slot {
+        let f = self.front;
+        &mut self.slots[f]
+    }
     fn current(&self) -> Option<&PathBuf> {
-        self.files.get(self.at)
+        self.index.and_then(|i| self.files.get(i))
     }
 
-    fn natural(&self) -> (f32, f32) {
-        self.current().and_then(|p| imagesize::size(p).ok()).map(|s| (s.width as f32, s.height as f32)).unwrap_or((1.0, 1.0))
+    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.token += 1;
+        let t = self.token;
+        self.toast = Some((text.to_string(), t));
+        self.toast_last = text.to_string();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2200)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.toast.as_ref().is_some_and(|(_, k)| *k == t) {
+                    v.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
-    fn go(&mut self, to: usize, cx: &mut Context<Self>) {
-        if self.files.is_empty() {
+    // ── the folder ───────────────────────────────────────────────────────
+    fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let list = backend::siblings(path);
+        if list.is_empty() {
+            self.say("No pictures there", cx);
             return;
         }
-        self.at = to.min(self.files.len() - 1);
-        self.scale = None;
-        self.pan = Point::default();
-        cx.notify();
+        let at = list.iter().position(|p| p == path).unwrap_or(0);
+        self.files = list;
+        self.show(at, 0, cx);
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.files.len() as isize;
-        if n > 0 {
-            self.go((self.at as isize + by).clamp(0, n - 1) as usize, cx);
+    fn open_many(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.len() > 1 {
+            self.files = paths.into_iter().filter(|p| backend::is_image(p)).collect();
+            self.show(0, 0, cx);
+        } else if let Some(p) = paths.first() {
+            self.open_path(&p.clone(), cx);
         }
     }
 
-    fn area(&self, window: &Window) -> (f32, f32) {
-        let v = window.viewport_size();
-        let fs = window.is_fullscreen();
-        (f32::from(v.width), (f32::from(v.height) - if fs { 0.0 } else { BAR + STRIP }).max(1.0))
+    fn back_idx(&self) -> usize {
+        1 - self.front
     }
 
-    fn fit_scale(&self, window: &Window) -> f32 {
-        let (aw, ah) = self.area(window);
-        let (w, h) = self.natural();
-        (aw / w).min(ah / h).min(1.0).max(0.01)
-    }
-
-    fn eff_scale(&self, window: &Window) -> f32 {
-        self.scale.unwrap_or_else(|| self.fit_scale(window))
-    }
-
-    fn zoom(&mut self, factor: f32, about: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
-        let old = self.eff_scale(window);
-        let new = (old * factor).clamp(0.02, 40.0);
-        // Keep the point under the pointer where it is.
-        if let Some(p) = about {
-            let (aw, ah) = self.area(window);
-            let top = if window.is_fullscreen() { 0.0 } else { BAR };
-            let (cx0, cy0) = (aw / 2.0 + f32::from(self.pan.x), ah / 2.0 + f32::from(self.pan.y));
-            let (px_, py_) = (f32::from(p.x), f32::from(p.y) - top);
-            let k = new / old;
-            self.pan = Point::new(px(px_ - (px_ - cx0) * k - aw / 2.0), px(py_ - (py_ - cy0) * k - ah / 2.0));
+    /// The next picture goes into the slot not on show; once it has loaded it
+    /// slides in over the old one.
+    fn show(&mut self, i: usize, dir: i32, cx: &mut Context<Self>) {
+        if self.files.is_empty() {
+            self.index = None;
+            return;
         }
-        self.scale = Some(new);
+        let i = i.min(self.files.len() - 1);
+        self.index = Some(i);
+        let b = self.back_idx();
+        self.token += 1;
+        let token = self.token;
+        {
+            let s = &mut self.slots[b];
+            s.loaded = None;
+            s.failed = false;
+            s.reset();
+            s.phase = Phase::Hidden;
+            s.token = token;
+            s.dir = dir;
+            s.path = Some(self.files[i].clone());
+        }
+        self.springs.snap(&format!("fade{b}"), 0.0);
+        self.springs.snap(&format!("slide{b}"), 0.0);
+        let path = self.files[i].clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx.background_executor().spawn(async move { decode::load(&path) }).await;
+            let _ = this.update(cx, |v, cx| v.loaded(b, token, loaded, cx));
+        })
+        .detach();
+        self.ask_thumbs(cx);
         cx.notify();
     }
 
-    fn trash(&mut self, cx: &mut Context<Self>) {
+    fn loaded(&mut self, b: usize, token: u64, l: Option<decode::Loaded>, cx: &mut Context<Self>) {
+        if self.slots[b].token != token {
+            return;
+        }
+        match l {
+            Some(l) => {
+                self.slots[b].loaded = Some(Loaded { image: l.image, w: l.w, h: l.h, animated: l.animated, format: l.format });
+            }
+            None => self.slots[b].failed = true,
+        }
+        if b == self.back_idx() {
+            self.swap_in(cx);
+        }
+        cx.notify();
+    }
+
+    fn swap_in(&mut self, _cx: &mut Context<Self>) {
+        let old = self.front;
+        let new = 1 - old;
+        self.front = new;
+        let dir = self.slots[new].dir as f64;
+        self.springs.snap(&format!("slide{new}"), dir * 36.0);
+        self.springs.snap(&format!("fade{new}"), 0.0);
+        self.slots[new].phase = Phase::Shown;
+        self.slots[old].phase = if self.slots[old].path.is_some() { Phase::Leaving } else { Phase::Hidden };
+        self.slots[old].dir = self.slots[new].dir;
+    }
+
+    fn step(&mut self, by: i32, cx: &mut Context<Self>) {
+        let n = self.files.len() as i32;
+        if n < 2 {
+            return;
+        }
+        let at = self.index.unwrap_or(0) as i32;
+        self.show(((at + by + n) % n) as usize, by, cx);
+    }
+
+    fn ask_thumbs(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.index else { return };
+        let lo = at.saturating_sub(12);
+        let hi = (at + 13).min(self.files.len());
+        let want: Vec<PathBuf> = self.files[lo..hi].iter().filter(|p| !self.thumbs.contains_key(*p) && !self.thumbs_asked.contains(*p)).cloned().collect();
+        for p in want {
+            self.thumbs_asked.insert(p.clone());
+            let q = p.clone();
+            cx.spawn(async move |this, cx| {
+                let t = cx.background_executor().spawn(async move { decode::thumb(&q, 104) }).await;
+                let _ = this.update(cx, |v, cx| {
+                    if let Some(t) = t {
+                        v.thumbs.insert(p, t);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    // ── zoom ─────────────────────────────────────────────────────────────
+    fn actual(&self) -> f32 {
+        1.0 / self.scale_factor.max(1.0)
+    }
+
+    fn fit_for(&self, s: &Slot) -> f32 {
+        let (w, h) = s.nat();
+        if w <= 0.0 || h <= 0.0 {
+            return 1.0;
+        }
+        self.actual().min(self.stage.0 / w).min(self.stage.1 / h)
+    }
+
+    fn mag(&self, s: &Slot) -> f32 {
+        if s.fitted { self.fit_for(s) } else { s.zoom }
+    }
+
+    fn zoom_target(&self, s: &Slot) -> f32 {
+        if s.fitted { self.fit_for(s) } else { s.zoom }
+    }
+
+    fn set_pan(&mut self, x: f32, y: f32) {
+        let (sw, sh) = self.stage;
+        let (nw, nh) = self.cur().nat();
+        let z = self.zoom_target(self.cur());
+        let (w, h) = (nw * z, nh * z);
+        let (mx, my) = (((w - sw) / 2.0).max(0.0), ((h - sh) / 2.0).max(0.0));
+        let s = self.cur_mut();
+        s.pan = (x.clamp(-mx, mx), y.clamp(-my, my));
+    }
+
+    /// `z` about the point (sx, sy) of the stage, or its middle.
+    fn zoom_to(&mut self, z: f32, at: Option<(f32, f32)>, glide: bool) {
+        if self.cur().loaded.is_none() {
+            return;
+        }
+        let fit = self.fit_for(self.cur());
+        let z = z.clamp(fit, (self.actual() * 16.0).max(fit));
+        let (cx_, cy_) = (self.stage.0 / 2.0, self.stage.1 / 2.0);
+        let (px_, py_) = at.unwrap_or((cx_, cy_));
+        let old = self.mag(self.cur());
+        let k = z / old.max(1e-6);
+        let (pan_x, pan_y) = self.cur().pan;
+        let nx = px_ - cx_ - (px_ - cx_ - pan_x) * k;
+        let ny = py_ - cy_ - (py_ - cy_ - pan_y) * k;
+        {
+            let s = self.cur_mut();
+            s.glide = glide;
+            s.fitted = (z - fit).abs() < 1e-4;
+            s.zoom = z;
+        }
+        self.set_pan(nx, ny);
+    }
+
+    fn zoom_by(&mut self, f: f32, at: Option<(f32, f32)>, glide: bool) {
+        let m = self.mag(self.cur());
+        self.zoom_to(m * f, at, glide);
+    }
+
+    fn fit(&mut self) {
+        let s = self.cur_mut();
+        s.glide = true;
+        s.fitted = true;
+        s.pan = (0.0, 0.0);
+    }
+
+    fn actual_size(&mut self, at: Option<(f32, f32)>) {
+        let a = self.actual();
+        self.zoom_to(a, at, true);
+    }
+
+    fn turn(&mut self, deg: i32, cx: &mut Context<Self>) {
+        let f = self.front;
+        let Some(l) = self.slots[f].loaded.as_ref() else { return };
+        let q = (deg / 90).rem_euclid(4);
+        let src = decode::Loaded { image: l.image.clone(), w: l.w, h: l.h, animated: l.animated, format: l.format.clone() };
+        if let Some(n) = decode::turned(&src, q) {
+            self.slots[f].loaded = Some(Loaded { image: n.image, w: n.w, h: n.h, animated: n.animated, format: n.format });
+            self.slots[f].rot += deg;
+            self.slots[f].glide = true;
+            if self.slots[f].fitted {
+                self.slots[f].pan = (0.0, 0.0);
+            } else {
+                let (x, y) = self.slots[f].pan;
+                self.set_pan(-y * (deg.signum() as f32), x * (deg.signum() as f32));
+            }
+        } else if self.slots[f].loaded.as_ref().is_some_and(|l| l.animated) {
+            self.say("Moving pictures can't be turned", cx);
+        }
+        cx.notify();
+    }
+
+    fn trash_current(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.current().cloned() else { return };
-        let ok = std::process::Command::new("gio").arg("trash").arg(&p).status().is_ok_and(|s| s.success());
-        if ok {
-            self.files.remove(self.at);
-            let at = self.at.min(self.files.len().saturating_sub(1));
-            self.go(at, cx);
-            self.toast = Some("Moved to the bin".into());
-        } else {
-            self.toast = Some("Couldn't move it to the bin".into());
+        let name = backend::info(&p).name;
+        if !backend::trash(&p) {
+            self.say("Couldn't move it to the bin", cx);
+            return;
         }
+        let at = self.index.unwrap_or(0);
+        self.files.remove(at);
+        if self.files.is_empty() {
+            self.index = None;
+            self.slots = [Slot::new(), Slot::new()];
+        } else {
+            self.show(at.min(self.files.len() - 1), 1, cx);
+        }
+        self.say(&format!("Moved “{name}” to the bin"), cx);
+    }
+
+    fn pick(&mut self, cx: &mut Context<Self>) {
+        let start = self.current().and_then(|p| p.parent().map(Path::to_path_buf));
+        cx.spawn(async move |this, cx| {
+            let got = cx.background_executor().spawn(async move { backend::pick(start.as_deref()) }).await;
+            if let Some(p) = got {
+                let _ = this.update(cx, |v, cx| v.open_path(&p, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
         cx.notify();
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.toast = None;
-        let ctrl = e.keystroke.modifiers.control;
+        let m = &e.keystroke.modifiers;
+        let (ctrl, shift) = (m.control, m.shift);
         match e.keystroke.key.as_str() {
-            "right" | "pagedown" | "space" => self.step(1, cx),
-            "left" | "pageup" => self.step(-1, cx),
-            "home" => self.go(0, cx),
-            "end" => self.go(usize::MAX, cx),
-            "+" | "=" if !ctrl => self.zoom(1.25, None, window, cx),
-            "-" if !ctrl => self.zoom(0.8, None, window, cx),
-            "0" => {
-                self.scale = None;
-                self.pan = Point::default();
-                cx.notify();
-            }
-            "1" => {
-                self.scale = Some(1.0);
-                self.pan = Point::default();
-                cx.notify();
-            }
-            "f11" | "f" => {
-                window.toggle_fullscreen();
-                cx.notify();
-            }
-            "delete" => self.trash(cx),
+            "right" | "pagedown" | "space" | "down" if !ctrl => self.step(1, cx),
+            "left" | "pageup" | "backspace" | "up" if !ctrl => self.step(-1, cx),
+            "home" => self.show(0, -1, cx),
+            "end" => self.show(usize::MAX, 1, cx),
+            "+" | "=" | "plus" if !ctrl => self.zoom_by(1.25, None, true),
+            "-" | "minus" if !ctrl => self.zoom_by(0.8, None, true),
+            "0" => self.fit(),
+            "1" => self.actual_size(None),
+            "r" if !ctrl => self.turn(if shift { -90 } else { 90 }, cx),
+            "f" | "f11" if !ctrl => self.toggle_fullscreen(window, cx),
+            "i" if !ctrl => self.info_open = !self.info_open,
+            "delete" => self.trash_current(cx),
             "escape" => {
                 if window.is_fullscreen() {
-                    window.toggle_fullscreen();
+                    self.toggle_fullscreen(window, cx);
+                } else if !self.cur().fitted {
+                    self.fit();
                 } else {
                     cx.quit();
                 }
             }
-            "q" if ctrl => cx.quit(),
-            _ => {}
+            "c" if ctrl => {
+                if let Some(p) = self.current().cloned() {
+                    if backend::copy_image(&p) {
+                        self.say("Picture copied", cx);
+                    }
+                }
+            }
+            "o" if ctrl => self.pick(cx),
+            "w" | "q" if ctrl => cx.quit(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    // ── mouse ────────────────────────────────────────────────────────────
+    fn stage_top(&mut self, window: &Window) -> f32 {
+        let fs = window.is_fullscreen();
+        let y = self.springs.get("bar_y", if fs { -(BAR as f64) } else { 0.0 }, 360.0, if fs { 0.0 } else { 0.8 }) as f32;
+        y + BAR
+    }
+
+    fn rel(&self, p: Point<Pixels>, top: f32) -> (f32, f32) {
+        (f32::from(p.x), f32::from(p.y) - top)
+    }
+
+    fn wheel(&mut self, e: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cur().loaded.is_none() {
+            return;
+        }
+        let top = self.stage_top(window);
+        let at = self.rel(e.position, top);
+        let ctrl = e.modifiers.control;
+        match e.delta {
+            ScrollDelta::Pixels(p) if !ctrl => {
+                // Two fingers move about a zoomed picture; on a whole one, a
+                // sideways swipe turns the page.
+                let (dx, dy) = (f32::from(p.x), f32::from(p.y));
+                if !self.cur().fitted {
+                    self.cur_mut().glide = false;
+                    let (px_, py_) = self.cur().pan;
+                    self.set_pan(px_ + dx, py_ + dy);
+                } else {
+                    self.swipe += dx;
+                    if self.swipe.abs() > 140.0 {
+                        let d = if self.swipe > 0.0 { -1 } else { 1 };
+                        self.step(d, cx);
+                        self.swipe = 0.0;
+                    }
+                }
+            }
+            d => {
+                let dy = match d {
+                    ScrollDelta::Lines(l) => l.y * 40.0,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) * 2.0,
+                };
+                let f = 1.0018_f32.powf(dy);
+                let trackpad = matches!(d, ScrollDelta::Pixels(_));
+                self.zoom_by(f, Some(at), !trackpad);
+            }
+        }
+        cx.notify();
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let top = self.stage_top(window);
+        let at = self.rel(e.position, top);
+        if e.click_count == 2 {
+            if self.cur().loaded.is_none() {
+                self.pick(cx);
+                return;
+            }
+            if self.cur().fitted {
+                let fit = self.fit_for(self.cur());
+                let a = self.actual();
+                self.zoom_to(if fit < a * 0.999 { a } else { fit * 2.0 }, Some(at), true);
+            } else {
+                self.fit();
+            }
+            cx.notify();
+        } else {
+            self.drag = Some(at);
         }
     }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let top = self.stage_top(window);
+        let at = self.rel(e.position, top);
+        self.last_move = Instant::now();
+        self.stage_hover = true;
+        if let (Some(from), Some(MouseButton::Left)) = (self.drag, e.pressed_button) {
+            self.cur_mut().glide = false;
+            let (px_, py_) = self.cur().pan;
+            self.set_pan(px_ + at.0 - from.0, py_ + at.1 - from.1);
+            self.drag = Some(at);
+        }
+        // The side arrows and filmstrip go away again when the pointer rests.
+        let t = self.last_move;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2300)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.last_move == t {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn chrome_shown(&self) -> bool {
+        self.stage_hover && self.last_move.elapsed() < Duration::from_millis(2200)
+    }
+
+    // ── bits of the interface ────────────────────────────────────────────
+    fn hov(&self, id: &str) -> bool {
+        self.hovered.as_deref() == Some(id)
+    }
+    fn prs(&self, id: &str) -> bool {
+        self.pressed.as_deref() == Some(id)
+    }
+
+    /// A glyph button for the title bar.
+    #[allow(clippy::too_many_arguments)]
+    fn tool(&mut self, id: &'static str, glyph: &'static str, enabled: bool, danger: bool, checked: bool, mirrored: bool, cx: &mut Context<Self>, act: impl Fn(&mut Viewer, &mut Window, &mut Context<Viewer>) + 'static) -> impl IntoElement {
+        let t = self.theme;
+        let over = self.hov(id) && enabled;
+        let tint = self.springs.get(&format!("tint_{id}"), if checked || over { 1.0 } else { 0.0 }, 220.0, 0.0) as f32;
+        let scale = self.springs.get(&format!("press_{id}"), if self.prs(id) && enabled { 0.9 } else { 1.0 }, 260.0, 1.0) as f32;
+        let bg = if checked { with_alpha(t.sel, t.sel.a * tint) } else if danger { with_alpha(t.accent, tint) } else { with_alpha(t.hover, t.hover.a * tint) };
+        let ink = if over && danger { t.on_accent } else if checked { t.accent } else { t.ink2 };
+        let size = 17.0 * scale;
+        div()
+            .id(id)
+            .size(px(32.0))
+            .flex_none()
+            .rounded(px(t.r_sm))
+            .bg(bg)
+            .opacity(if enabled { 1.0 } else { 0.4 })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(if enabled { CursorStyle::PointingHand } else { CursorStyle::Arrow })
+            .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
+                if *h { v.hovered = Some(id.into()) } else if v.hov(id) { v.hovered = None }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _e, _w, cx| {
+                v.pressed = Some(id.into());
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |v, _e, _w, cx| {
+                v.pressed = None;
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |v, _e: &ClickEvent, w, cx| {
+                if enabled {
+                    act(v, w, cx);
+                    cx.notify();
+                }
+            }))
+            .child(icons::icon(glyph, size, ink, ink, true, mirrored))
+    }
+}
+
+fn kb_or_mb(bytes: u64) -> String {
+    let kb = bytes as f64 / 1024.0;
+    if kb < 1024.0 { format!("{} KB", kb.round() as i64) } else { format!("{:.1} MB", kb / 1024.0) }
 }
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = self.pal;
+        let moving = self.springs.step();
+        self.scale_factor = window.scale_factor();
         let fs = window.is_fullscreen();
-        let (aw, ah) = self.area(window);
-        let (nw, nh) = self.natural();
-        let s = self.eff_scale(window);
-        let (w, h) = (nw * s, nh * s);
-        let left = aw / 2.0 + f32::from(self.pan.x) - w / 2.0;
-        let top = ah / 2.0 + f32::from(self.pan.y) - h / 2.0;
-        let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "No pictures here".into());
-        let count = if self.files.is_empty() { String::new() } else { format!("{} of {}", self.at + 1, self.files.len()) };
-        let pct = format!("{}%", (s * 100.0).round() as i32);
+        let t = self.theme;
+        let vp = window.viewport_size();
+        let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
+        let has = self.current().is_some();
+        let n = self.files.len();
 
-        let canvas = div()
-            .id("canvas")
-            .relative()
-            .flex_1()
+        // Geometry: the bar slides away in full screen, the info panel in and out.
+        let bar_y = self.springs.get("bar_y", if fs { -(BAR as f64) } else { 0.0 }, 360.0, if fs { 0.0 } else { 0.8 }) as f32;
+        let stage_top = bar_y + BAR;
+        let info_w = self.springs.get("info_w", if self.info_open && has { 280.0 } else { 0.0 }, 380.0, 0.5) as f32;
+        let (sw, sh) = ((ww - info_w).max(1.0), (wh - stage_top).max(1.0));
+        self.stage = (sw, sh);
+
+        let title = match self.current() {
+            Some(p) => format!("{} — Images", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            None => "Images".into(),
+        };
+        window.set_window_title(&title);
+        let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Images".into());
+
+        // ── the two slots ────────────────────────────────────────────────
+        let mut slot_els = Vec::new();
+        for k in 0..2usize {
+            let (phase, fitted, zoom, pan, glide, dir) = {
+                let s = &self.slots[k];
+                (s.phase, s.fitted, s.zoom, s.pan, s.glide, s.dir)
+            };
+            let Some(l) = self.slots[k].loaded.as_ref() else { continue };
+            let image = l.image.clone();
+            let (nw, nh) = (l.w as f32, l.h as f32);
+            let fit = if nw > 0.0 && nh > 0.0 { self.actual().min(sw / nw).min(sh / nh) } else { 1.0 };
+            let mag = if fitted { fit } else { zoom };
+            let (tw, th) = ((nw * mag) as f64, (nh * mag) as f64);
+            let leaving = phase == Phase::Leaving;
+            let slide_to = if leaving { -(dir as f64) * 24.0 } else { 0.0 };
+            let fade_to = if phase == Phase::Shown { 1.0 } else { 0.0 };
+            let slide = self.springs.get(&format!("slide{k}"), slide_to, 380.0, if leaving { 0.0 } else { 0.9 }) as f32;
+            let fade = self.springs.get(&format!("fade{k}"), fade_to, if leaving { 200.0 } else { 170.0 }, 0.0) as f32;
+            let (fw, fh, fx, fy) = if glide {
+                let w = self.springs.get(&format!("w{k}"), tw, 340.0, 0.5);
+                let h = self.springs.get(&format!("h{k}"), th, 340.0, 0.5);
+                let x = self.springs.get(&format!("x{k}"), (sw as f64 - tw) / 2.0 + pan.0 as f64, 340.0, 0.5);
+                let y = self.springs.get(&format!("y{k}"), (sh as f64 - th) / 2.0 + pan.1 as f64, 340.0, 0.5);
+                (w as f32, h as f32, x as f32, y as f32)
+            } else {
+                let w = self.springs.track(&format!("w{k}"), tw);
+                let h = self.springs.track(&format!("h{k}"), th);
+                let x = self.springs.track(&format!("x{k}"), (sw as f64 - tw) / 2.0 + pan.0 as f64);
+                let y = self.springs.track(&format!("y{k}"), (sh as f64 - th) / 2.0 + pan.1 as f64);
+                (w as f32, h as f32, x as f32, y as f32)
+            };
+            if leaving && fade <= 0.004 && !self.springs.map.get(&format!("fade{k}")).is_some_and(|s| s.0.moving) {
+                // Gone: let the next picture load into this slot afresh.
+                self.slots[k].path = None;
+                self.slots[k].loaded = None;
+                self.slots[k].phase = Phase::Hidden;
+                self.slots[k].reset();
+                continue;
+            }
+            slot_els.push(
+                div().absolute().size_full().opacity(fade.clamp(0.0, 1.0)).child(
+                    img(image).id(SharedString::from(format!("pic{k}"))).absolute().left(px(fx + slide)).top(px(fy)).w(px(fw)).h(px(fh)).object_fit(ObjectFit::Fill),
+                ),
+            );
+        }
+        let failed = self.cur().failed;
+        let zoom_text = if !has { "—".to_string() } else if self.cur().fitted { "Fit".to_string() } else { format!("{}", (self.mag(self.cur()) / self.actual() * 100.0).round() as i32) + "%" };
+
+        // ── the stage ────────────────────────────────────────────────────
+        let chrome = self.chrome_shown();
+        let strip_wanted = n > 1 && (!fs || self.strip_hover || chrome);
+        let mut stage = div()
+            .id("stage")
+            .absolute()
+            .left_0()
+            .top(px(stage_top))
+            .w(px(sw))
+            .h(px(sh))
             .overflow_hidden()
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
-                let dy = f32::from(e.delta.pixel_delta(px(20.0)).y);
-                this.zoom((dy / 240.0).exp(), Some(e.position), window, cx);
+            .cursor(if !has || self.cur().fitted { CursorStyle::Arrow } else if self.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+            .on_scroll_wheel(cx.listener(|v, e: &ScrollWheelEvent, w, cx| v.wheel(e, w, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, w, cx| v.mouse_down(e, w, cx)))
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, cx| v.mouse_move(e, w, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, _e: &MouseUpEvent, _w, _cx| v.drag = None))
+            .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                v.stage_hover = *h;
+                if !*h {
+                    v.drag = None;
+                }
+                cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                if e.click_count == 2 {
-                    if this.scale.is_some() {
-                        this.scale = None;
-                        this.pan = Point::default();
-                    } else {
-                        this.zoom(2.0 / this.fit_scale(window).max(0.01) * this.fit_scale(window), Some(e.position), window, cx);
-                        this.scale = Some((this.fit_scale(window) * 2.0).max(1.0));
+            .on_drop(cx.listener(|v, p: &ExternalPaths, _w, cx| {
+                if let Some(first) = p.paths().first() {
+                    v.open_path(&first.clone(), cx);
+                }
+            }));
+        for el in slot_els {
+            stage = stage.child(el);
+        }
+        if failed && has {
+            stage = stage.child(div().absolute().size_full().flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink3).child("This picture can't be opened"));
+        }
+
+        // ← and → at the sides, while the pointer is about.
+        if n > 1 {
+            for (side, dir) in [(0usize, -1i32), (1, 1)] {
+                let id = if dir < 0 { "side_l" } else { "side_r" };
+                let over = self.hov(id);
+                let op = self.springs.get(&format!("op_{id}"), if over || chrome { 1.0 } else { 0.0 }, 220.0, 0.0) as f32;
+                let sc = self.springs.get(&format!("sc_{id}"), if self.prs(id) { 0.9 } else { 1.0 }, 260.0, 1.0) as f32;
+                let d = 44.0 * sc;
+                let x = if side == 0 { 16.0 + (44.0 - d) / 2.0 } else { sw - 44.0 - 16.0 + (44.0 - d) / 2.0 };
+                stage = stage.child(
+                    div()
+                        .id(id)
+                        .absolute()
+                        .left(px(x))
+                        .top(px(sh / 2.0 - d / 2.0))
+                        .size(px(d))
+                        .rounded_full()
+                        .bg(rgba(if over { 0x0000008c } else { 0x00000059 }))
+                        .border_1()
+                        .border_color(rgba(0xffffff1f))
+                        .opacity(op)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
+                            if *h { v.hovered = Some(id.into()) } else if v.hov(id) { v.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |v, _e, _w, cx| {
+                            v.pressed = Some(id.into());
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(move |v, _e, _w, cx| {
+                            v.pressed = None;
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |v, _e: &ClickEvent, _w, cx| v.step(dir, cx)))
+                        .child(icons::icon(if dir < 0 { "chevronLeft" } else { "chevronRight" }, 20.0 * sc, rgb(0xffffff), rgb(0xffffff), true, false)),
+                );
+            }
+        }
+
+        // Nothing open.
+        if !has {
+            let over = self.hov("open_btn");
+            let open_bg = if over { mix(t.accent, rgb(0x000000), 0.08) } else { t.accent };
+            stage = stage.child(
+                div().absolute().size_full().flex().flex_col().items_center().justify_center().gap(px(14.0))
+                    .child(div().size(px(76.0)).rounded_full().bg(t.hover).flex().items_center().justify_center().child(icons::icon("image", 34.0, t.ink2, t.accent, false, false)))
+                    .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("No picture open"))
+                    .child(div().text_size(px(13.0)).text_color(t.ink3).child("Open one, or drop it here"))
+                    .child(
+                        div().id("open_btn").h(px(36.0)).px(px(16.0)).rounded_full().bg(open_bg).flex().items_center().cursor(CursorStyle::PointingHand)
+                            .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child("Open…")
+                            .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                                if *h { v.hovered = Some("open_btn".into()) } else if v.hov("open_btn") { v.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|_v, _e, _w, cx| cx.stop_propagation()))
+                            .on_click(cx.listener(|v, _e: &ClickEvent, _w, cx| v.pick(cx))),
+                    ),
+            );
+        }
+
+        // ── the filmstrip ────────────────────────────────────────────────
+        let strip_h = 68.0;
+        let content_w = if n > 0 { n as f32 * 52.0 + (n as f32 - 1.0) * 6.0 } else { 0.0 };
+        let strip_w = (sw - 40.0).min(content_w + 16.0).max(0.0);
+        let strip_y = self.springs.get("strip_y", if strip_wanted { (sh - strip_h - 14.0) as f64 } else { (sh + 8.0) as f64 }, 400.0, if strip_wanted { 0.8 } else { 0.0 }) as f32;
+        if n > 1 {
+            let view_w = strip_w - 16.0;
+            let at = self.index.unwrap_or(0) as f32;
+            let want_off = (at * 58.0 + 26.0 - view_w / 2.0).clamp(0.0, (content_w - view_w).max(0.0));
+            let off = self.springs.get("thumbs_off", want_off as f64, 260.0, 0.0) as f32;
+            let mut thumbs = div().relative().w_full().h(px(52.0)).overflow_hidden();
+            for (i, p) in self.files.iter().enumerate() {
+                let x = i as f32 * 58.0 - off;
+                if x > view_w + 8.0 || x < -60.0 {
+                    continue;
+                }
+                let on = Some(i) == self.index;
+                let id = format!("th{i}");
+                let over = self.hov(&id);
+                let sc = self.springs.get(&format!("thsc{i}"), if on { 1.0 } else if over { 0.97 } else { 0.9 }, 300.0, 1.0) as f32;
+                let side = 52.0 * sc;
+                let inset = if on { 3.0 } else { 0.0 };
+                let id2 = id.clone();
+                let mut cell = div()
+                    .id(SharedString::from(id.clone()))
+                    .absolute()
+                    .left(px(x + (52.0 - side) / 2.0))
+                    .top(px(8.0 - 8.0 + (52.0 - side) / 2.0))
+                    .size(px(side))
+                    .rounded(px(10.0))
+                    .bg(t.hover)
+                    .opacity(if on { 1.0 } else { 0.75 })
+                    .cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
+                        if *h { v.hovered = Some(id2.clone()) } else if v.hovered.as_deref() == Some(id2.as_str()) { v.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |v, _e: &ClickEvent, _w, cx| {
+                        let cur = v.index.unwrap_or(0);
+                        v.show(i, if i > cur { 1 } else { -1 }, cx);
+                    }));
+                if on {
+                    cell = cell.border_2().border_color(t.accent);
+                }
+                if let Some(tm) = self.thumbs.get(p) {
+                    cell = cell.child(div().size_full().p(px(inset)).child(img(tm.clone()).size_full().object_fit(ObjectFit::Cover)));
+                }
+                thumbs = thumbs.child(cell);
+            }
+            let bg = if fs { rgba(0x141414cc) } else { t.dialog };
+            stage = stage.child(
+                div()
+                    .id("strip")
+                    .absolute()
+                    .left(px((sw - strip_w) / 2.0))
+                    .top(px(strip_y))
+                    .w(px(strip_w))
+                    .h(px(strip_h))
+                    .rounded(px(18.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(t.edge)
+                    .p(px(7.0))
+                    .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                        v.strip_hover = *h;
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_v, _e, _w, cx| cx.stop_propagation()))
+                    .on_scroll_wheel(cx.listener(|_v, _e: &ScrollWheelEvent, _w, cx| cx.stop_propagation()))
+                    .child(thumbs),
+            );
+        }
+
+        // ── the title bar ────────────────────────────────────────────────
+        let active = window.is_window_active();
+        let mac = t.mac_buttons;
+        let mut tools = div().flex().items_center().gap(px(2.0));
+        let enabled = has;
+        tools = tools
+            .child(self.tool("t_zout", "minus", enabled, false, false, false, cx, |v, _w, _c| v.zoom_by(0.8, None, true)));
+        let zt_over = self.hov("t_zoom");
+        let zt_tint = self.springs.get("tint_t_zoom", if zt_over { 1.0 } else { 0.0 }, 220.0, 0.0) as f32;
+        tools = tools.child(
+            div().id("t_zoom").h(px(32.0)).px(px(9.0)).rounded(px(t.r_sm)).bg(with_alpha(t.hover, t.hover.a * zt_tint)).flex().items_center().cursor(CursorStyle::PointingHand)
+                .text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child(zoom_text)
+                .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                    if *h { v.hovered = Some("t_zoom".into()) } else if v.hov("t_zoom") { v.hovered = None }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|_v, _e, _w, cx| cx.stop_propagation()))
+                .on_click(cx.listener(|v, _e: &ClickEvent, _w, cx| {
+                    if v.cur().loaded.is_some() {
+                        if v.cur().fitted { v.actual_size(None) } else { v.fit() }
                     }
                     cx.notify();
-                } else {
-                    this.drag = Some(e.position);
+                })),
+        );
+        let gap = |w: f32| div().w(px(w)).h(px(1.0)).flex_none();
+        tools = tools
+            .child(self.tool("t_zin", "plus", enabled, false, false, false, cx, |v, _w, _c| v.zoom_by(1.25, None, true)))
+            .child(gap(8.0))
+            .child(self.tool("t_ccw", "rotateCw", enabled, false, false, true, cx, |v, _w, c| v.turn(-90, c)))
+            .child(self.tool("t_cw", "rotateCw", enabled, false, false, false, cx, |v, _w, c| v.turn(90, c)))
+            .child(gap(8.0))
+            .child(self.tool("t_copy", "file", enabled, false, false, false, cx, |v, _w, c| {
+                if let Some(p) = v.current().cloned() {
+                    if backend::copy_image(&p) { v.say("Picture copied", c) }
                 }
             }))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
-                if let (Some(from), Some(MouseButton::Left)) = (this.drag, e.pressed_button) {
-                    this.pan = Point::new(this.pan.x + (e.position.x - from.x), this.pan.y + (e.position.y - from.y));
-                    this.drag = Some(e.position);
-                    cx.notify();
+            .child(self.tool("t_folder", "folder", enabled, false, false, false, cx, |v, _w, _c| {
+                if let Some(p) = v.current() { backend::show_in_folder(p) }
+            }))
+            .child(self.tool("t_wall", "monitor", enabled, false, false, false, cx, |v, _w, c| {
+                if let Some(p) = v.current().cloned() {
+                    v.say(if backend::set_wallpaper(&p) { "Set as the wallpaper" } else { "The shell isn't running" }, c);
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _e: &MouseUpEvent, _w, _cx| this.drag = None))
-            .children(self.current().map(|p| {
-                img(p.clone()).absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill)
-            }));
+            .child(self.tool("t_info", "info", enabled, false, self.info_open, false, cx, |v, _w, _c| v.info_open = !v.info_open))
+            .child(self.tool("t_trash", "trash", enabled, true, false, false, cx, |v, _w, c| v.trash_current(c)))
+            .child(gap(8.0))
+            .child(self.tool("t_full", "eye", true, false, false, false, cx, |v, w, c| v.toggle_fullscreen(w, c)))
+            .child(gap(6.0));
+        if !mac {
+            tools = tools
+                .child(self.tool("t_min", "minus", true, false, false, false, cx, |_v, w, _c| w.minimize_window()))
+                .child(self.tool("t_max", "square", true, false, false, false, cx, |_v, w, _c| w.zoom_window()))
+                .child(self.tool("t_close", "x", true, true, false, false, cx, |_v, _w, c| c.quit()));
+        }
 
-        let chip = |label: String| div().px_3().py_1().rounded_md().bg(pal.hover).text_color(pal.ink2).text_sm().child(label);
+        // What the title may have: the window, less the tools and the rest of the left side.
+        let tools_w = 524.0 - if mac { 96.0 } else { 0.0 };
+        let name_max = (ww - 14.0 - 10.0 - 12.0 - tools_w - 80.0 - if mac { 63.0 } else { 0.0 }).max(40.0);
+        let mut left = div().flex().items_center().gap(px(11.0)).flex_1().min_w_0().overflow_hidden();
+        if mac {
+            let over = self.hov("mac");
+            let dots = [("x", t.accent, t.on_accent), ("minus", t.ink2, t.ground), ("square", t.ink3, t.ground)];
+            let mut row = div().id("mac").relative().w(px(58.0)).h(px(30.0)).flex_none().mr(px(5.0))
+                .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                    if *h { v.hovered = Some("mac".into()) } else if v.hov("mac") { v.hovered = None }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|_v, _e, _w, cx| cx.stop_propagation()))
+                .on_click(cx.listener(|_v, e: &ClickEvent, w, cx| {
+                    let x = f32::from(e.position().x);
+                    let _ = x;
+                    cx.notify();
+                    let _ = w;
+                }));
+            for (i, (g, c, ink)) in dots.into_iter().enumerate() {
+                let id = format!("mac{i}");
+                row = row.child(
+                    div().id(SharedString::from(id)).absolute().left(px(i as f32 * 22.0)).top(px(8.0)).size(px(14.0)).rounded_full().bg(c).border_1().border_color(t.edge)
+                        .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |_v, _e: &ClickEvent, w, cx| match i {
+                            0 => cx.quit(),
+                            1 => w.minimize_window(),
+                            _ => w.zoom_window(),
+                        }))
+                        .children(over.then(|| icons::icon(g, 8.0, ink, ink, true, false))),
+                );
+            }
+            left = left.child(row);
+        }
+        left = left
+            .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
+            .child(icons::icon("image", 20.0, t.ink2, t.accent, false, false))
+            .child(div().max_w(px(name_max)).flex_shrink().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone()));
+        if n > 1 {
+            left = left.child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(format!("{} of {}", self.index.unwrap_or(0) + 1, n)));
+        }
 
         let bar = div()
+            .id("bar")
+            .absolute()
+            .left_0()
+            .top(px(bar_y))
+            .w_full()
             .h(px(BAR))
-            .flex_none()
             .flex()
             .items_center()
-            .gap_3()
-            .px_4()
-            .bg(pal.chrome)
-            .text_color(pal.ink)
-            .child(div().w(px(3.0)).h(px(16.0)).rounded_sm().bg(pal.accent))
-            .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-            .child(div().text_sm().text_color(pal.ink2).child(count))
-            .child(div().flex_1())
-            .child(chip(pct));
+            .px(px(14.0))
+            .pr(px(10.0))
+            .gap(px(12.0))
+            .border_b_1()
+            .border_color(t.rule)
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _w, _cx| {
+                if e.click_count == 2 {
+                    v.title_press = None;
+                } else {
+                    v.title_press = Some((f32::from(e.position.x), f32::from(e.position.y)));
+                }
+            }))
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, _cx| {
+                if let (Some((px_, py_)), Some(MouseButton::Left)) = (v.title_press, e.pressed_button) {
+                    if (f32::from(e.position.x) - px_).abs() >= 4.0 || (f32::from(e.position.y) - py_).abs() >= 4.0 {
+                        v.title_press = None;
+                        w.start_window_move();
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, _e: &MouseUpEvent, _w, _cx| v.title_press = None))
+            .on_click(cx.listener(|_v, e: &ClickEvent, w, _cx| {
+                if e.click_count() == 2 {
+                    w.zoom_window();
+                }
+            }))
+            .child(left)
+            .child(tools);
 
-        let strip = div()
-            .h(px(STRIP))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .bg(pal.chrome)
-            .overflow_hidden()
-            .children(self.files.iter().enumerate().skip(self.at.saturating_sub(8)).take(17).map(|(i, p)| {
-                let on = i == self.at;
-                div()
-                    .id(("thumb", i))
-                    .size(px(56.0))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_2()
-                    .border_color(if on { pal.accent } else { rgba(0) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _e, _w, cx| this.go(i, cx)))
-                    .child(img(p.clone()).size_full().object_fit(ObjectFit::Cover))
-            }));
+        // ── info ─────────────────────────────────────────────────────────
+        let mut info_el = div().absolute().right_0().top(px(stage_top)).h(px(sh)).w(px(info_w)).overflow_hidden().border_l_1().border_color(t.rule);
+        if let (Some(p), Some(l)) = (self.current().cloned(), self.cur().loaded.as_ref()) {
+            let i = backend::info(&p);
+            let mp = l.w as f64 * l.h as f64 / 1e6;
+            let rows: Vec<(&str, String, bool)> = vec![
+                ("Name", i.name.clone(), false),
+                ("Dimensions", format!("{} × {}{}", l.w, l.h, if mp >= 0.1 { format!("  ·  {mp:.1} MP") } else { String::new() }), false),
+                ("Size", kb_or_mb(i.bytes), false),
+                ("Type", format!("{}{}", l.format, if l.animated { ", animated" } else { "" }), false),
+                ("Modified", i.modified.clone(), false),
+                ("Folder", i.folder.clone(), true),
+            ];
+            let mut col = div().absolute().left(px(20.0)).top(px(16.0)).w(px(240.0)).flex().flex_col().gap(px(14.0))
+                .child(div().text_size(px(15.0)).line_height(px(18.0)).font_weight(FontWeight::BOLD).text_color(t.ink).child("Info"));
+            for (k, v, copy) in rows {
+                let hover = copy && self.hov("info_folder");
+                // Wrapped anywhere, as the original does: a break allowed between any two characters.
+                let spaced: String = v.chars().flat_map(|c| [c, '\u{200b}']).collect();
+                let mut val = div().id(SharedString::from(format!("info_{k}"))).w(px(240.0)).text_size(px(14.0)).line_height(px(16.0)).text_color(if hover { t.accent } else { t.ink }).child(spaced);
+                if copy {
+                    let path = p.display().to_string();
+                    val = val
+                        .cursor(CursorStyle::PointingHand)
+                        .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                            if *h { v.hovered = Some("info_folder".into()) } else if v.hov("info_folder") { v.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |v, _e: &ClickEvent, _w, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                            v.say("Path copied", cx);
+                        }));
+                }
+                col = col.child(
+                    div().flex().flex_col().gap(px(3.0))
+                        .child(div().text_size(px(11.0)).line_height(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink3).child(k.to_uppercase()))
+                        .child(val),
+                );
+            }
+            info_el = info_el.child(col);
+        }
 
-        let mut root = div()
+        // ── a word about what just happened ──────────────────────────────
+        let shown = self.toast.is_some();
+        let toast_y = self.springs.get("toast_y", if shown { (wh - 34.0 - if strip_wanted { 96.0 } else { 24.0 }) as f64 } else { (wh + 10.0) as f64 }, 400.0, if shown { 0.8 } else { 0.0 }) as f32;
+        let toast_text = self.toast_last.clone();
+        let toast = div().absolute().left_0().w(px(sw)).top(px(toast_y)).flex().justify_center().child(
+            div().h(px(34.0)).px(px(14.0)).rounded(px(17.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center()
+                .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(toast_text),
+        );
+
+        // The window's own colour: the sheet, or near black in full screen.
+        let tint = self.springs.get("root_tint", if fs { 1.0 } else { 0.0 }, 300.0, 0.0) as f32;
+        let bg = mix(t.sheet, rgb(0x0d0c0c), tint);
+
+        // A moving picture needs a frame after each frame.
+        let playing = self.slots.iter().any(|s| s.phase == Phase::Shown && s.loaded.as_ref().is_some_and(|l| l.animated));
+        if playing || moving || self.springs.map.values().any(|(s, _)| s.moving) {
+            window.request_animation_frame();
+        }
+
+        div()
             .key_context("Images")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| v.key(e, w, cx)))
+            .relative()
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(pal.ground)
-            .font_family("Inter");
-        if !fs {
-            root = root.child(bar);
-        }
-        root = root.child(canvas);
-        if !fs {
-            root = root.child(strip);
-        }
-        if let Some(t) = self.toast.clone() {
-            root = root.child(div().absolute().bottom(px(STRIP + 16.0)).left_0().right_0().flex().justify_center().child(
-                div().px_4().py_2().rounded_lg().bg(pal.accent).text_color(pal.on_accent).text_sm().child(t),
-            ));
-        }
-        root
+            .overflow_hidden()
+            .bg(bg)
+            .text_color(t.ink)
+            .font_family("Inter")
+            .child(stage)
+            .child(info_el)
+            .child(bar)
+            .child(toast)
     }
 }
 
 fn main() {
-    let arg = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    Application::new().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for a in std::env::args().skip(1) {
+        if a.starts_with('-') {
+            continue;
+        }
+        let a = a.strip_prefix("file://").map(str::to_string).unwrap_or(a);
+        if let Ok(p) = std::fs::canonicalize(&a) {
+            files.push(p);
+        }
+    }
+    Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), app_id: Some("hyprshell-images".into()), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                window_min_size: Some(size(px(480.0), px(360.0))),
+                window_decorations: Some(WindowDecorations::Client),
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                app_id: Some("hyprshell-images".into()),
+                ..Default::default()
+            },
             |window, cx| {
-                let v = cx.new(|cx| Viewer::new(&arg, cx));
+                let v = cx.new(|cx| {
+                    let mut v = Viewer::new(cx);
+                    // Follow the theme: the palette file is looked at once a second.
+                    cx.spawn(async move |this, cx| loop {
+                        cx.background_executor().timer(Duration::from_millis(1000)).await;
+                        let ok = this.update(cx, |v, cx| {
+                            let m = theme::modified();
+                            if m != v.theme_stamp {
+                                v.theme_stamp = m;
+                                v.theme = Theme::load();
+                                cx.notify();
+                            }
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
+                    })
+                    .detach();
+                    v
+                });
+                v.update(cx, |v, cx| {
+                    v.open_many(files.clone(), cx);
+                });
                 window.focus(&v.read(cx).focus);
+                // The title bar's mark follows whether the window has the keyboard.
+                v.update(cx, |_v, cx| {
+                    cx.observe_window_activation(window, |_v, _w, cx| cx.notify()).detach();
+                });
                 v
             },
         )

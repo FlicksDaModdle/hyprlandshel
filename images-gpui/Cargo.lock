@@ -2564,8 +2564,10 @@ name = "hyprshell-images-gpui"
 version = "0.1.0"
 dependencies = [
  "gpui",
- "imagesize",
+ "image",
+ "resvg",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

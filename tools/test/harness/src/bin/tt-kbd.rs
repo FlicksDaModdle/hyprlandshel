@@ -123,6 +123,12 @@ fn main() {
             "tab" => 15,
             "right" => 106,
             "left" => 105,
+            "home" => 102,
+            "end" => 107,
+            "delete" => 111,
+            "pgup" => 104,
+            "pgdn" => 109,
+            "f11" => 87,
             other => {
                 eprintln!("tt-kbd: no key called {other}");
                 continue;
