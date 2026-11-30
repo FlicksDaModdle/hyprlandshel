@@ -2560,7 +2560,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyprshell-images-gpui"
+name = "hyprshell-images"
 version = "0.1.0"
 dependencies = [
  "gpui",

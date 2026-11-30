@@ -67,7 +67,7 @@ PARTS=(
     "shell|shell|Shell|bar, dock, launcher, panels, Settings, wallpapers (Rust)|2–5 minutes (builds it)"
     "terminal|term|Terminal|the terminal, in the shell's design|2–4 minutes (Rust + Qt)"
     "files|files|Files|the file manager|1–2 minutes"
-    "images|images|Images|the image viewer, default for pictures|under a minute"
+    "images|images|Images|the image viewer, default for pictures|a few minutes"
     "mail|mail|Mail|mail app and background service|3–5 minutes (Rust + Qt)"
     "tasks|tasks|Task manager|processes, performance, startup apps|1–2 minutes"
     "browser|browser|Browser|Firefox underneath, its own look and profile|a minute (uses your Firefox)"
@@ -302,6 +302,7 @@ declare -A PKGMAP=(
     [qt6-base]="qt6-base|qt6-base-dev|qt6-qtbase-devel|qt6-base-devel"
     [qt6-declarative]="qt6-declarative|qt6-declarative-dev|qt6-qtdeclarative-devel|qt6-declarative-devel"
     [vulkan-headers]="vulkan-headers|libvulkan-dev|vulkan-headers|vulkan-headers"
+    [vulkan-icd-loader]="vulkan-icd-loader|libvulkan1|vulkan-loader|libvulkan1"
     [qt6-imageformats]="qt6-imageformats|qt6-image-formats-plugins|qt6-qtimageformats|qt6-imageformats"
     [qt6-svg]="qt6-svg|qt6-svg-dev|qt6-qtsvg-devel|qt6-svg-devel"
     [kimageformats]="kimageformats|kimageformat6-plugins|kf6-kimageformats|kimageformats"
@@ -335,7 +336,7 @@ pkgs_for() {
         shell)    echo "hyprland inter-font ttf-jetbrains-mono networkmanager bluez-utils rust pkgconf pam-dev xkbcommon-dev fontconfig-dev wayland-dev brightnessctl grim slurp wl-clipboard wf-recorder tesseract tesseract-data-eng libnotify playerctl pacman-contrib kvantum" ;;
         terminal) echo "base-devel cmake rust qt6-base qt6-declarative" ;;
         files)    echo "base-devel cmake qt6-base qt6-declarative vulkan-headers" ;;
-        images)   echo "base-devel cmake qt6-base qt6-declarative qt6-imageformats qt6-svg kimageformats" ;;
+        images)   echo "rust base-devel vulkan-icd-loader wl-clipboard xdg-utils" ;;
         mail)     echo "base-devel cmake rust qt6-base qt6-declarative qt6-webengine gnome-keyring libnotify xdg-utils" ;;
         tasks)    echo "base-devel cmake qt6-base qt6-declarative" ;;
         browser)  echo "firefox" ;;

@@ -42,8 +42,7 @@ PY
     keys "" esc; sleep 0.5
     stop_ours hyprshell-files
 
-    tt_spawn "$B/images/build/hyprshell-images" "$H/Pictures" > "$TT_LOGS/images.log" 2>&1 < /dev/null
-    sleep 4; appshot images; stop_ours hyprshell-images
+    # Images draws on the GPU (Vulkan), which this desktop has none of: its screenshot is taken separately.
 
     cd "$D"
     tt_spawn "$B/term/build/hyprshell-term" > "$TT_LOGS/term.log" 2>&1 < /dev/null

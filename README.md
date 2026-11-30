@@ -36,7 +36,7 @@ dock layout, and a Windows 11 or macOS look if you prefer.
 </tr>
 <tr>
 <td><img src="docs/screenshots/files.png" alt="Files, with the New menu open"><br><sub>Files, with the New menu</sub></td>
-<td><img src="docs/screenshots/images.png" alt="Images"><br><sub>Images</sub></td>
+<td><img src="docs/screenshots/images.png" alt="Images, the home page"><br><sub>Images: your pictures by day</sub></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/terminal.png" alt="Terminal"><br><sub>Terminal</sub></td>
@@ -60,7 +60,7 @@ behind the bar, dock and panels that Hyprland draws on a real machine.</sub>
                Chats, ROG Control Center
     files/     Files, the file manager (Qt 6), and the file dialog every app uses
     term/      the terminal
-    images/    the image viewer
+    images/    Images: the image viewer, in Rust with GPUI
     tasks/     the task manager: processes, performance, services, startup
     mail/      Mail: Gmail, Outlook and IMAP, with its own background service
     browser/   Hyprshell Browser: Firefox's engine in the design's interface

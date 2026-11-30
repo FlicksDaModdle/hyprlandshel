@@ -1,8 +1,8 @@
 [package]
-name = "hyprshell-images-gpui"
+name = "hyprshell-images"
 version = "0.1.0"
 edition = "2021"
-description = "Hyprshell Images, a trial in GPUI"
+description = "Hyprshell Images, the image viewer, in GPUI"
 
 [dependencies]
 gpui = "0.2.2"
