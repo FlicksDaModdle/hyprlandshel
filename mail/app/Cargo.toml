@@ -13,3 +13,4 @@ html2text = "0.14"
 
 [patch.crates-io]
 xattr = { path = "../../kit-gpui/vendor/xattr" }
+gpui = { path = "../../kit-gpui/vendor/gpui" }

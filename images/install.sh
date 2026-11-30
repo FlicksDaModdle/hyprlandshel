@@ -43,7 +43,7 @@ echo "Building…"
 
 echo "Installing…"
 mkdir -p "$PREFIX/bin" "$PREFIX/share/applications"
-install -m 755 "$SRC/target/release/hyprshell-images" "$PREFIX/bin/hyprshell-images.new" && mv -f "$PREFIX/bin/hyprshell-images.new" "$PREFIX/bin/hyprshell-images"
+install -m 755 "$SRC/../target-gpui/release/hyprshell-images" "$PREFIX/bin/hyprshell-images.new" && mv -f "$PREFIX/bin/hyprshell-images.new" "$PREFIX/bin/hyprshell-images"
 sed "s#@BINDIR@#$PREFIX/bin#" "$SRC/hyprshell-images.desktop.in" > "$PREFIX/share/applications/hyprshell-images.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" 2>/dev/null
 echo "  $PREFIX/bin/hyprshell-images"

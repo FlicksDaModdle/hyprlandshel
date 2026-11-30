@@ -14,3 +14,4 @@ resvg = { version = "0.45", default-features = false, features = ["text", "syste
 
 [patch.crates-io]
 xattr = { path = "../kit-gpui/vendor/xattr" }
+gpui = { path = "../kit-gpui/vendor/gpui" }
