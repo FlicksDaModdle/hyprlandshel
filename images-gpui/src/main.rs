@@ -7,6 +7,7 @@
 mod backend;
 mod decode;
 mod glyphs;
+mod home;
 mod icons;
 mod spring;
 mod theme;
@@ -113,6 +114,7 @@ impl Slot {
 }
 
 struct Viewer {
+    home: home::Home,
     files: Vec<PathBuf>,
     index: Option<usize>,
     slots: [Slot; 2],
@@ -144,6 +146,7 @@ struct Viewer {
 impl Viewer {
     fn new(cx: &mut Context<Self>) -> Viewer {
         Viewer {
+            home: home::Home::default(),
             files: Vec::new(),
             index: None,
             slots: [Slot::new(), Slot::new()],
@@ -209,12 +212,16 @@ impl Viewer {
         }
         let at = list.iter().position(|p| p == path).unwrap_or(0);
         self.files = list;
+        self.home.show = false;
+        self.home.from_home = false;
         self.show(at, 0, cx);
     }
 
     fn open_many(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if paths.len() > 1 {
             self.files = paths.into_iter().filter(|p| backend::is_image(p)).collect();
+            self.home.show = false;
+            self.home.from_home = false;
             self.show(0, 0, cx);
         } else if let Some(p) = paths.first() {
             self.open_path(&p.clone(), cx);
@@ -446,6 +453,10 @@ impl Viewer {
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
         let (ctrl, shift) = (m.control, m.shift);
+        // On the home page the picture keys do nothing; the rest still do.
+        if self.home.show && !matches!(e.keystroke.key.as_str(), "f" | "f11" | "escape" | "o" | "w" | "q") {
+            return;
+        }
         match e.keystroke.key.as_str() {
             "right" | "pagedown" | "space" | "down" if !ctrl => self.step(1, cx),
             "left" | "pageup" | "backspace" | "up" if !ctrl => self.step(-1, cx),
@@ -462,8 +473,12 @@ impl Viewer {
             "escape" => {
                 if window.is_fullscreen() {
                     self.toggle_fullscreen(window, cx);
+                } else if self.home.show {
+                    cx.quit();
                 } else if !self.cur().fitted {
                     self.fit();
+                } else if self.home.from_home {
+                    self.go_home(cx);
                 } else {
                     cx.quit();
                 }
@@ -653,16 +668,16 @@ impl Render for Viewer {
         // Geometry: the bar slides away in full screen, the info panel in and out.
         let bar_y = self.springs.get("bar_y", if fs { -(BAR as f64) } else { 0.0 }, 360.0, if fs { 0.0 } else { 0.8 }) as f32;
         let stage_top = bar_y + BAR;
-        let info_w = self.springs.get("info_w", if self.info_open && has { 280.0 } else { 0.0 }, 380.0, 0.5) as f32;
+        let info_w = self.springs.get("info_w", if self.info_open && has && !self.home.show { 280.0 } else { 0.0 }, 380.0, 0.5) as f32;
         let (sw, sh) = ((ww - info_w).max(1.0), (wh - stage_top).max(1.0));
         self.stage = (sw, sh);
 
-        let title = match self.current() {
+        let title = match self.current().filter(|_| !self.home.show) {
             Some(p) => format!("{} — Images", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
             None => "Images".into(),
         };
         window.set_window_title(&title);
-        let name = self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Images".into());
+        let name = if self.home.show { "Photos".to_string() } else { self.current().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Images".into()) };
 
         // ── the two slots ────────────────────────────────────────────────
         let mut slot_els = Vec::new();
@@ -710,7 +725,7 @@ impl Render for Viewer {
             );
         }
         let failed = self.cur().failed;
-        let zoom_text = if !has { "—".to_string() } else if self.cur().fitted { "Fit".to_string() } else { format!("{}", (self.mag(self.cur()) / self.actual() * 100.0).round() as i32) + "%" };
+        let zoom_text = if !has || self.home.show { "—".to_string() } else if self.cur().fitted { "Fit".to_string() } else { format!("{}", (self.mag(self.cur()) / self.actual() * 100.0).round() as i32) + "%" };
 
         // ── the stage ────────────────────────────────────────────────────
         let chrome = self.chrome_shown();
@@ -890,7 +905,7 @@ impl Render for Viewer {
         let active = window.is_window_active();
         let mac = t.mac_buttons;
         let mut tools = div().flex().items_center().gap(px(2.0));
-        let enabled = has;
+        let enabled = has && !self.home.show;
         tools = tools
             .child(self.tool("t_zout", "minus", enabled, false, false, false, cx, |v, _w, _c| v.zoom_by(0.8, None, true)));
         let zt_over = self.hov("t_zoom");
@@ -976,11 +991,14 @@ impl Render for Viewer {
             }
             left = left.child(row);
         }
+        if self.home.from_home && !self.home.show {
+            left = left.child(self.tool("t_back", "chevronLeft", true, false, false, false, cx, |v, _w, c| v.go_home(c)));
+        }
         left = left
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
             .child(icons::icon("image", 20.0, t.ink2, t.accent, false, false))
             .child(div().max_w(px(name_max)).flex_shrink().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone()));
-        if n > 1 {
+        if n > 1 && !self.home.show {
             left = left.child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(format!("{} of {}", self.index.unwrap_or(0) + 1, n)));
         }
 
@@ -1073,6 +1091,10 @@ impl Render for Viewer {
                 .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(toast_text),
         );
 
+        let home_show = self.home.show;
+        let home_el = home_show.then(|| self.home_stage(window, cx, ww, (wh - stage_top).max(1.0), stage_top));
+        let home_el = home_el.map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element());
+
         // The window's own colour: the sheet, or near black in full screen.
         let tint = self.springs.get("root_tint", if fs { 1.0 } else { 0.0 }, 300.0, 0.0) as f32;
         let bg = mix(t.sheet, rgb(0x0d0c0c), tint);
@@ -1093,7 +1115,7 @@ impl Render for Viewer {
             .bg(bg)
             .text_color(t.ink)
             .font_family("Inter")
-            .child(stage)
+            .child(if home_show { home_el } else { stage.into_any_element() })
             .child(info_el)
             .child(bar)
             .child(toast)
@@ -1145,7 +1167,11 @@ fn main() {
                     v
                 });
                 v.update(cx, |v, cx| {
-                    v.open_many(files.clone(), cx);
+                    if files.is_empty() {
+                        v.go_home(cx);
+                    } else {
+                        v.open_many(files.clone(), cx);
+                    }
                 });
                 window.focus(&v.read(cx).focus);
                 // The title bar's mark follows whether the window has the keyboard.
