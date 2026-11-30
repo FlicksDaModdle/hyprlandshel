@@ -21,6 +21,8 @@ pub struct Line {
 }
 
 pub struct Rendered {
+    /// Drawn without the web pictures while they download; the full one follows.
+    pub partial: bool,
     /// Pictures from the web that were left out.
     pub blocked: usize,
     pub lines: Vec<Line>,
@@ -96,7 +98,7 @@ fn render(p: &mut Proc, id: i64, width: u32, scale: f32, html: &str, allow: bool
         Some(Line { y: l["y"].as_f64()? as f32, h: l["h"].as_f64()? as f32, root: l["root"].as_i64()?, c })
     }).collect();
     let links = t["links"].as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
-    Some(Rendered { blocked: head["blocked"].as_u64().unwrap_or(0) as usize, w: pw as f32 / scale, h: total, strips, lines, links })
+    Some(Rendered { partial: false, blocked: head["blocked"].as_u64().unwrap_or(0) as usize, w: pw as f32 / scale, h: total, strips, lines, links })
 }
 
 fn link(p: &mut Proc, id: i64, x: f32, y: f32) -> Option<String> {

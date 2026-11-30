@@ -68,6 +68,11 @@ struct Place {
 }
 
 struct Mail {
+    /// The window's logical width, and what fits: the rail may hide behind a button, and
+    /// when the list and a reader do not both fit only one of them shows.
+    win_w: f32,
+    rail_open: bool,
+    single: bool,
     /// Messages whose web pictures were asked for.
     html_allow: std::collections::HashSet<i64>,
     /// Selected text in a formatted message: which one, where it began, where it is now.
@@ -148,6 +153,9 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            win_w: 1400.0,
+            rail_open: false,
+            single: false,
             html_allow: Default::default(),
             html_sel: None,
             html_drag: false,
@@ -367,6 +375,7 @@ impl Mail {
     }
 
     fn go(&mut self, view: &str, account: &str, folder: &str, cx: &mut Context<Self>) {
+        self.rail_open = false;
         self.place = Place { view: view.into(), account: account.into(), folder: folder.into() };
         self.query.clear();
         self.search.update(cx, |s, cx| s.set_text("", cx));
@@ -618,6 +627,8 @@ impl Mail {
             .items_center()
             .justify_center()
             .cursor(CursorStyle::PointingHand)
+            // In the title bar a press would start moving the window and swallow the click.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
             .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
                 if *h { m.hovered = Some(id.into()) } else if m.hov(id) { m.hovered = None }
                 cx.notify();
@@ -745,7 +756,7 @@ impl Mail {
         let sent_view = matches!(self.place.view.as_str(), "sent" | "drafts");
         let local = self.local_rows(cx);
         let outbox_view = self.place.view == "outbox";
-        div().w(px(LIST)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
+        div().when(self.single, |d| d.flex_1().min_w_0()).when(!self.single, |d| d.w(px(LIST)).flex_none()).h_full().border_r_1().border_color(t.rule).flex().flex_col()
             .child(
                 div().h(px(54.0)).flex_none().px(px(20.0)).flex().items_center().gap(px(10.0))
                     .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(title))
@@ -943,16 +954,33 @@ impl Mail {
                     let formatted = htmlview::worth_rendering(html);
                     if formatted && !self.html.contains_key(&key) && self.html_pending.insert(key) {
                         let allow = self.html_allow.contains(&id) || b["remoteAllowed"] == true;
-                        let rx = self.html_helper.render(id, self.html_width, self.html_scale, html.to_string(), allow);
+                        // At once without the web pictures; with them, as they arrive.
+                        let rx = self.html_helper.render(id, self.html_width, self.html_scale, html.to_string(), false);
+                        let rx2 = allow.then(|| self.html_helper.render(id, self.html_width, self.html_scale, html.to_string(), true));
                         cx.spawn(async move |this, cx| {
                             let r = rx.await.ok().flatten();
                             let _ = this.update(cx, |m: &mut Mail, cx| {
-                                m.html_pending.remove(&key);
-                                if let Some(r) = r {
+                                if let Some(mut r) = r {
+                                    r.partial = rx2.is_some();
                                     m.html.insert(key, r);
+                                }
+                                if !allow {
+                                    m.html_pending.remove(&key);
                                 }
                                 cx.notify();
                             });
+                            if let Some(rx2) = rx2 {
+                                let r = rx2.await.ok().flatten();
+                                let _ = this.update(cx, |m: &mut Mail, cx| {
+                                    m.html_pending.remove(&key);
+                                    if let Some(r) = r {
+                                        m.html.insert(key, r);
+                                    } else if let Some(p) = m.html.get_mut(&key) {
+                                        p.partial = false;
+                                    }
+                                    cx.notify();
+                                });
+                            }
                         })
                         .detach();
                     }
@@ -967,7 +995,7 @@ impl Mail {
                             div().text_color(if quoted { t.ink3 } else { t.ink }).child(line.to_string())
                         });
                     }
-                    if drawn && self.html.get(&key).is_some_and(|r| r.blocked > 0) && !self.html_allow.contains(&id) {
+                    if drawn && self.html.get(&key).is_some_and(|r| r.blocked > 0 && !r.partial) && !self.html_allow.contains(&id) {
                         let from = msg["fromAddr"].as_str().unwrap_or("").to_string();
                         let load = self.dbtn(&format!("img_load{id}"), "Load pictures", false, cx, move |m, cx| {
                             m.html_allow.insert(id);
@@ -1237,8 +1265,9 @@ impl Mail {
         };
         div().flex_1().min_w_0().h_full().flex().flex_col().relative()
             .child(
-                div().flex_none().px(px(24.0)).pt(px(16.0)).pb(px(12.0)).flex().items_start().gap(px(12.0))
-                    .child(div().flex_1().min_w_0().text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject))
+                div().flex_none().px(px(if self.single { 12.0 } else { 24.0 })).pt(px(16.0)).pb(px(12.0)).flex().flex_wrap().items_start().gap(px(12.0))
+                    .children(self.single.then(|| self.tool("a_back", "chevronLeft", false, false, cx, |m, _w, cx| { m.open = None; m.thread.clear(); m.snooze_menu = false; cx.notify(); })))
+                    .child(div().flex_1().min_w(px(140.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject))
                     .child(toolbar),
             )
             .child(div().id("reader").flex_1().overflow_y_scroll().track_scroll(&self.reader_scroll).child(cards))
@@ -1254,8 +1283,12 @@ impl Render for Mail {
         window.set_window_title("Mail");
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
+        self.win_w = ww;
+        let show_rail = ww >= 1000.0 || self.rail_open;
+        self.single = ww - if show_rail { RAIL } else { 0.0 } - LIST < 440.0;
         {
-            let w = (((ww - 626.0 - 48.0 - 34.0).max(280.0) / 8.0).floor() * 8.0) as u32;
+            let reader_w = if self.single { ww } else { ww - if ww >= 1000.0 || self.rail_open { RAIL } else { 0.0 } - LIST };
+            let w = (((reader_w - 48.0 - 34.0).max(240.0) / 8.0).floor() * 8.0) as u32;
             self.html_scale = window.scale_factor();
             if w != self.html_width {
                 self.html_width = w;
@@ -1297,8 +1330,9 @@ impl Render for Mail {
                 }
             }))
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if window.is_window_active() { t.accent } else { t.ink3 }))
+            .children((ww < 1000.0).then(|| self.tool("t_rail", "list", false, self.rail_open, cx, |m, _w, cx| { m.rail_open = !m.rail_open; cx.notify(); })))
             .child(icons::icon("mail", 20.0, t.ink2, t.accent, false, false))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail"))
+            .children((ww >= 720.0).then(|| div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail")))
             .child(
                 div().id("t_write").h(px(30.0)).px(px(14.0)).rounded_full().bg(if self.hov("t_write") { crate::theme_mix(t.accent) } else { t.accent }).flex().items_center().gap(px(7.0)).cursor(CursorStyle::PointingHand)
                     .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent)
@@ -1313,7 +1347,7 @@ impl Render for Mail {
             )
             .child(div().flex_1())
             .child(
-                div().w(px(340.0)).h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
+                div().w(px((ww * 0.32).clamp(150.0, 340.0))).flex_shrink().min_w_0().h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(icons::icon("search", 16.0, t.ink3, t.ink3, true, false))
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
@@ -1378,9 +1412,19 @@ impl Render for Mail {
             .child(bar)
             .child(if connected && self.place.view == "settings" {
                 let pane = self.settings_view(cx);
-                div().flex_1().min_h_0().flex().child(rail).child(pane).into_any_element()
+                div().flex_1().min_h_0().flex().children(show_rail.then_some(rail)).child(pane).into_any_element()
             } else if connected {
-                div().flex_1().min_h_0().flex().child(rail).child(list).child(reader).into_any_element()
+                // Narrow: a reader or the list, not both; the rail on request.
+                let reading = self.open.is_some() || self.compose.is_some();
+                let mut row = div().flex_1().min_h_0().flex().children(show_rail.then_some(rail));
+                if !self.single {
+                    row = row.child(list).child(reader);
+                } else if reading && !(show_rail && ww - RAIL < 440.0) {
+                    row = row.child(reader);
+                } else {
+                    row = row.child(list);
+                }
+                row.into_any_element()
             } else {
                 div().flex_1().flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink3).child("Starting the mail service…").into_any_element()
             })

@@ -247,8 +247,8 @@ fn fetch(url: &str) -> Option<String> {
     use base64::Engine;
     use std::io::Read;
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout_connect(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(8))
         .redirects(3)
         .user_agent("Mozilla/5.0")
         .build();
