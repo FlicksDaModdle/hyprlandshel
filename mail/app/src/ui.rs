@@ -147,4 +147,25 @@ impl Mail {
         );
         menu.into_any_element()
     }
+
+    /// A small menu of actions.
+    pub fn popup(&mut self, prefix: &str, rows: Vec<(String, std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)>, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let mut menu = div().w(px(230.0)).max_h(px(420.0)).overflow_hidden().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        for (i, (label, run)) in rows.into_iter().enumerate() {
+            let hid: SharedString = format!("{prefix}{i}").into();
+            let hid2 = hid.clone();
+            menu = menu.child(
+                div().id(hid.clone()).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
+                    .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
+                        if *h { m.hovered = Some(hid2.to_string()) } else if m.hovered.as_deref() == Some(hid2.as_ref()) { m.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| run(m, cx)))
+                    .child(label),
+            );
+        }
+        menu.into_any_element()
+    }
 }

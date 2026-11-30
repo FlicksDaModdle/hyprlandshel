@@ -68,6 +68,8 @@ struct Place {
 }
 
 struct Mail {
+    /// An open menu in the reader: "" none, "move", "more".
+    reader_menu: &'static str,
     /// The window's logical width, and what fits: the rail may hide behind a button, and
     /// when the list and a reader do not both fit only one of them shows.
     win_w: f32,
@@ -153,6 +155,7 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            reader_menu: "",
             win_w: 1400.0,
             rail_open: false,
             single: false,
@@ -429,7 +432,7 @@ impl Mail {
         }
         let text = ok_text.map(str::to_string);
         // Moving it away: the next conversation comes up in its place.
-        let moves = matches!(cmd, "archive" | "trash" | "spam" | "deleteForever" | "snooze");
+        let moves = matches!(cmd, "archive" | "trash" | "spam" | "deleteForever" | "snooze" | "move");
         let at = self.items.iter().position(|i| i["id"].as_i64() == Some(id));
         self.call(cmd, args, cx, move |m, a, cx| {
             if m.fail(&a, cx) {
@@ -651,6 +654,7 @@ impl Mail {
             .px(px(12.0))
             .rounded(px(t.r_sm))
             .bg(if active { t.sel } else if over { t.hover } else { gpui::rgba(0) })
+            .relative()
             .flex()
             .items_center()
             .gap(px(11.0))
@@ -660,7 +664,8 @@ impl Mail {
                 cx.notify();
             }))
             .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| m.go(&view, &account, &folder, cx)))
-            .child(icons::icon(glyph, 17.0, if active { t.accent } else { t.ink2 }, t.accent, !active, false))
+            .children(active.then(|| div().absolute().left(px(-8.0)).top(px(8.0)).w(px(3.0)).h(px(18.0)).rounded(px(2.0)).bg(t.accent)))
+            .child(icons::icon(glyph, 17.0, t.ink2, t.accent, true, false))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(if active || count > 0 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(t.ink).child(label))
             .children((count > 0).then(|| div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(if active { t.accent } else { t.ink3 }).child(count.to_string())))
     }
@@ -669,16 +674,17 @@ impl Mail {
         let t = self.theme;
         let mut col = div().flex().flex_col().gap(px(1.0)).py(px(10.0));
         let p = self.place.clone();
-        let views: [(&str, &'static str, &str); 9] = [
-            ("inbox", "mail", "Inbox"),
-            ("flagged", "star", "Starred"),
-            ("snoozed", "alarm", "Snoozed"),
-            ("drafts", "file", "Drafts"),
-            ("sent", "upload", "Sent"),
-            ("outbox", "refresh", "Outbox"),
-            ("archive", "package", "Archive"),
-            ("junk", "shield", "Junk"),
-            ("trash", "trash", "Bin"),
+        let views: [(&str, &'static str, &str); 10] = [
+            ("inbox", "m_inbox", "Inbox"),
+            ("flagged", "m_flag", "Flagged"),
+            ("snoozed", "m_clock", "Snoozed"),
+            ("drafts", "m_pencil", "Drafts"),
+            ("sent", "m_send", "Sent"),
+            ("outbox", "m_calendar", "Scheduled"),
+            ("archive", "m_archive", "Archive"),
+            ("attachments", "m_paperclip", "Attachments"),
+            ("junk", "m_alert", "Junk"),
+            ("trash", "m_trash", "Bin"),
         ];
         for (v, g, l) in views {
             let count = if v == "inbox" { self.unread } else { 0 };
@@ -692,10 +698,13 @@ impl Mail {
             let name = if a["name"].as_str().unwrap_or("").is_empty() { a["email"].as_str().unwrap_or("").to_string() } else { a["name"].as_str().unwrap_or("").to_string() };
             let err = a["error"].as_str().unwrap_or("");
             let status = a["status"].as_str().unwrap_or("");
-            col = col.child(
-                div().mt(px(14.0)).mb(px(2.0)).px(px(20.0)).flex().items_center().gap(px(8.0))
-                    .child(div().size(px(7.0)).rounded_full().bg(if !err.is_empty() { t.accent } else if status == "syncing" { t.ink2 } else { t.ink3 }))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink3).child(name.to_uppercase())),
+            let dot = a["color"].as_str().filter(|c| !c.is_empty()).map(|_| fmt::hue(&a["email"].as_str().unwrap_or("").to_lowercase())).unwrap_or_else(|| fmt::hue(&a["email"].as_str().unwrap_or("").to_lowercase()));
+            let acount = self.accounts.iter().find(|x| x["id"].as_str() == Some(aid.as_str())).and_then(|x| x["unread"].as_i64()).unwrap_or(0);
+            let _ = (status, acount);
+            col = col.child(div().h(px(10.0))).child(
+                div().h(px(34.0)).mx(px(8.0)).px(px(12.0)).flex().items_center().gap(px(11.0))
+                    .child(div().w(px(17.0)).flex_none().flex().justify_center().child(div().size(px(9.0)).rounded_full().bg(if !err.is_empty() { gpui::Hsla::from(t.accent) } else { dot })))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone())),
             );
             let folders: Vec<Value> = self.folders.iter().filter(|f| f["account"].as_str() == Some(aid.as_str()) && f["selectable"] != false).cloned().collect();
             for f in folders {
@@ -703,19 +712,30 @@ impl Mail {
                 let fname = f["name"].as_str().unwrap_or(&path).to_string();
                 let role = f["role"].as_str().unwrap_or("");
                 let glyph: &'static str = match role {
-                    "inbox" => "mail",
-                    "sent" => "upload",
-                    "drafts" => "file",
-                    "trash" => "trash",
-                    "junk" => "shield",
-                    "archive" => "package",
-                    _ => "folder",
+                    "inbox" => "m_inbox",
+                    "sent" => "m_send",
+                    "drafts" => "m_pencil",
+                    "trash" => "m_trash",
+                    "junk" => "m_alert",
+                    "archive" | "all" => "m_archive",
+                    "flagged" => "m_flag",
+                    _ => "m_folder",
                 };
                 let active = p.account == aid && p.folder == path && self.query.is_empty();
                 let unread = f["unread"].as_i64().unwrap_or(0);
                 col = col.child(self.rail_row(format!("rf_{aid}_{path}"), glyph, fname, if role == "trash" || role == "sent" || role == "drafts" { 0 } else { unread }, active, "folder".into(), aid.clone(), path, cx));
             }
         }
+        col = col.child(div().h(px(8.0))).child(
+            div().id("rv_addacct").h(px(34.0)).mx(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if self.hov("rv_addacct") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
+                .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                    if *h { m.hovered = Some("rv_addacct".into()) } else if m.hov("rv_addacct") { m.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_setup(None, cx)))
+                .child(icons::icon("plus", 17.0, t.ink2, t.accent, true, false))
+                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Add an account")),
+        );
         let settings_row = {
             let settings_active = p.view == "settings";
             div().id("rv_settings").h(px(36.0)).mx(px(8.0)).my(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
@@ -724,17 +744,17 @@ impl Mail {
                     cx.notify();
                 }))
                 .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_settings(cx)))
-                .child(icons::icon("settings", 17.0, if settings_active { t.accent } else { t.ink2 }, t.accent, !settings_active, false))
+                .child(icons::icon("settings", 17.0, t.ink2, t.accent, true, false))
                 .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings"))
         };
-        let compose = div().id("rv_compose").h(px(40.0)).mx(px(10.0)).mt(px(12.0)).mb(px(4.0)).rounded_full().flex_none().flex().items_center().justify_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
-            .bg(if self.hov("rv_compose") { t.sel } else { t.hover }).text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
+        let compose = div().id("rv_compose").h(px(40.0)).mx(px(10.0)).mt(px(12.0)).mb(px(4.0)).rounded(px(t.r_sm)).flex_none().flex().items_center().justify_center().gap(px(9.0)).cursor(CursorStyle::PointingHand)
+            .bg(if self.hov("rv_compose") { crate::theme_mix(t.accent) } else { t.accent }).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent)
             .on_hover(cx.listener(|m, h: &bool, _w, cx| {
                 if *h { m.hovered = Some("rv_compose".into()) } else if m.hov("rv_compose") { m.hovered = None }
                 cx.notify();
             }))
             .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
-            .child(icons::icon("pen", 16.0, t.ink2, t.accent, false, false))
+            .child(icons::icon("m_pencil", 17.0, t.on_accent, t.on_accent, true, false))
             .child("Compose");
         div().id("rail").w(px(RAIL)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
             .child(compose)
@@ -954,7 +974,9 @@ impl Mail {
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(if name.is_empty() { String::new() } else { format!("<{email}>") })))
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(if open { format!("to {}", to.join(", ")) } else { msg["snippet"].as_str().unwrap_or("").to_string() })),
             )
-            .child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(when));
+            .child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(when))
+            .children(open.then(|| self.tool("c_reply", "m_reply", false, false, cx, |m, _w, cx| m.reply(false, cx))))
+            .children(open.then(|| self.tool("c_more", "m_more", false, self.reader_menu == "more", cx, |m, _w, cx| { m.reader_menu = if m.reader_menu == "more" { "" } else { "more" }; m.snooze_menu = false; cx.notify(); })));
         let _ = hid2;
         card = card.child(head);
         if open {
@@ -1234,17 +1256,18 @@ impl Mail {
         let toolbar = div().flex_1().flex().items_center().gap(px(2.0))
             .children(self.single.then(|| self.tool("a_back", "chevronLeft", false, false, cx, |m, _w, cx| { m.open = None; m.thread.clear(); m.snooze_menu = false; cx.notify(); })))
             .children(self.single.then(|| div().w(px(8.0))))
-            .child(self.tool("a_archive", "package", false, false, cx, |m, _w, cx| m.act("archive", json!({}), Some("Archived"), cx)))
-            .child(self.tool("a_trash", "trash", true, false, cx, |m, _w, cx| m.act("trash", json!({}), Some("Moved to the bin"), cx)))
-            .child(self.tool("a_spam", "shield", false, false, cx, |m, _w, cx| m.act("spam", json!({}), Some("Marked as junk"), cx)))
+            .child(self.tool("a_archive", "m_archive", false, false, cx, |m, _w, cx| m.act("archive", json!({}), Some("Archived"), cx)))
+            .child(self.tool("a_trash", "m_trash", true, false, cx, |m, _w, cx| m.act("trash", json!({}), Some("Moved to the bin"), cx)))
+            .child(self.tool("a_spam", "m_alert", false, false, cx, |m, _w, cx| m.act("spam", json!({}), Some("Marked as junk"), cx)))
             .child(div().w(px(14.0)))
             .child(self.tool("a_unread", "mail", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx)))
-            .child(self.tool("a_star", "star", false, starred, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "flagged", "value": !starred }), None, cx)))
-            .child(self.tool("a_snooze", "alarm", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; cx.notify(); }));
+            .child(self.tool("a_star", "m_flag", false, starred, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "flagged", "value": !starred }), None, cx)))
+            .child(self.tool("a_snooze", "m_clock", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; m.reader_menu = ""; cx.notify(); }))
+            .child(self.tool("a_move", "m_folder", false, self.reader_menu == "move", cx, |m, _w, cx| { m.reader_menu = if m.reader_menu == "move" { "" } else { "move" }; m.snooze_menu = false; cx.notify(); }));
         let replies = div().flex().items_center().gap(px(2.0))
-            .child(self.tool("p_reply", "cornerDownLeft", false, false, cx, |m, _w, cx| m.reply(false, cx)))
-            .child(self.tool("p_replyall", "chat", false, false, cx, |m, _w, cx| m.reply(true, cx)))
-            .child(self.tool("p_forward", "chevronRight", false, false, cx, |m, _w, cx| m.forward(cx)));
+            .child(self.tool("p_reply", "m_reply", false, false, cx, |m, _w, cx| m.reply(false, cx)))
+            .child(self.tool("p_replyall", "m_replyAll", false, false, cx, |m, _w, cx| m.reply(true, cx)))
+            .child(self.tool("p_forward", "m_forward", false, false, cx, |m, _w, cx| m.forward(cx)));
         let msgs: Vec<Value> = self.thread.clone();
         let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0))
             .child(div().pt(px(16.0)).pb(px(4.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject.clone()));
@@ -1266,10 +1289,40 @@ impl Mail {
         } else {
             None
         };
+        let menu_el = match self.reader_menu {
+            "move" => {
+                let acct = item["account"].as_str().unwrap_or("").to_string();
+                let rows: Vec<(String, std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)> = self.folders.iter()
+                    .filter(|f| f["account"].as_str() == Some(acct.as_str()) && f["selectable"] != false)
+                    .map(|f| {
+                        let path = f["path"].as_str().unwrap_or("").to_string();
+                        let name = f["name"].as_str().unwrap_or(&path).to_string();
+                        let label = name.clone();
+                        (label, std::rc::Rc::new(move |m: &mut Mail, cx: &mut Context<Mail>| {
+                            m.reader_menu = "";
+                            m.act("move", json!({ "to": path }), Some(&format!("Moved to {name}")), cx);
+                        }) as std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)
+                    })
+                    .collect();
+                let menu = self.popup("mv_", rows, cx);
+                Some(div().absolute().top(px(54.0)).left(px(150.0)).child(menu).into_any_element())
+            }
+            "more" => {
+                let rows: Vec<(String, std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)> = vec![
+                    ("Reply all".into(), std::rc::Rc::new(|m: &mut Mail, cx: &mut Context<Mail>| { m.reader_menu = ""; m.reply(true, cx) })),
+                    ("Forward".into(), std::rc::Rc::new(|m: &mut Mail, cx: &mut Context<Mail>| { m.reader_menu = ""; m.forward(cx) })),
+                    ("Mark as unread".into(), std::rc::Rc::new(|m: &mut Mail, cx: &mut Context<Mail>| { m.reader_menu = ""; m.act("flag", json!({ "flag": "seen", "value": false }), None, cx) })),
+                ];
+                let menu = self.popup("mo_", rows, cx);
+                Some(div().absolute().top(px(128.0)).right(px(34.0)).child(menu).into_any_element())
+            }
+            _ => None,
+        };
         div().flex_1().min_w_0().h_full().flex().flex_col().relative()
             .child(div().h(px(56.0)).flex_none().px(px(12.0)).flex().items_center().gap(px(8.0)).border_b_1().border_color(t.rule).child(toolbar).child(replies))
             .child(div().id("reader").flex_1().overflow_y_scroll().track_scroll(&self.reader_scroll).child(cards))
             .children(snooze_el)
+            .children(menu_el)
             .into_any_element()
     }
 }

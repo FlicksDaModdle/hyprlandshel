@@ -86,12 +86,13 @@ pub fn initials(name: &str, email: &str) -> String {
 }
 
 /// A steady colour for a person: the same address, the same hue.
+/// An avatar or account colour from an address, as the Qt window picked it.
 pub fn hue(key: &str) -> gpui::Hsla {
-    let mut h: u32 = 2166136261;
-    for b in key.bytes() {
-        h = (h ^ b as u32).wrapping_mul(16777619);
+    let mut h: u32 = 0;
+    for u in key.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as u32);
     }
-    gpui::hsla((h % 360) as f32 / 360.0, 0.45, 0.42, 1.0)
+    gpui::hsla((h % 360) as f32 / 360.0, 0.45, 0.55, 1.0)
 }
 
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
