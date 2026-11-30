@@ -68,6 +68,9 @@ struct Place {
 }
 
 struct Mail {
+    /// The one account shown, and whether the account menu is open.
+    current: String,
+    acct_menu: bool,
     /// An open menu in the reader: "" none, "move", "more".
     reader_menu: &'static str,
     /// The window's logical width, and what fits: the rail may hide behind a button, and
@@ -155,6 +158,8 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            current: String::new(),
+            acct_menu: false,
             reader_menu: "",
             win_w: 1400.0,
             rail_open: false,
@@ -308,6 +313,7 @@ impl Mail {
         self.call("accounts.list", json!({}), cx, |m, a, cx| {
             if let Ok(Value::Array(v)) = a {
                 m.accounts = v;
+                m.pick_account(cx);
                 cx.notify();
             }
         });
@@ -320,6 +326,7 @@ impl Mail {
         self.call("settings.get", json!({}), cx, |m, a, cx| {
             if let Ok(v) = a {
                 m.settings = v;
+                m.pick_account(cx);
                 cx.notify();
             }
         });
@@ -331,6 +338,88 @@ impl Mail {
                 cx.notify();
             }
         });
+    }
+
+    /// The account being viewed: the remembered one if it still exists, else the first.
+    fn current_account(&self) -> String {
+        let has = |id: &str| self.accounts.iter().any(|a| a["id"].as_str() == Some(id));
+        if has(&self.current) {
+            return self.current.clone();
+        }
+        if let Some(id) = self.settings["viewAccount"].as_str().filter(|id| has(id)) {
+            return id.to_string();
+        }
+        self.accounts.first().and_then(|a| a["id"].as_str()).unwrap_or("").to_string()
+    }
+
+    /// Once accounts and settings are known: show the current one's inbox.
+    fn pick_account(&mut self, cx: &mut Context<Self>) {
+        if self.accounts.is_empty() {
+            return;
+        }
+        let want = self.current_account();
+        if self.place.view != "settings" && self.place.account != want && self.query.is_empty() {
+            let v = self.place.view.clone();
+            let f = if self.place.account.is_empty() { self.place.folder.clone() } else { String::new() };
+            self.current = want.clone();
+            self.place = Place { view: v, account: want, folder: f };
+            self.load_list(cx);
+        }
+        self.current = self.current_account();
+        cx.notify();
+    }
+
+    fn switch_account(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.acct_menu = false;
+        self.compose = None;
+        self.go("inbox", id, "", cx);
+    }
+
+    /// The account at the top of the rail, and a way to change it. Mail arriving in the
+    /// others still notifies; here it shows as a count.
+    fn switcher(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let cur = self.current_account();
+        let acct = self.accounts.iter().find(|a| a["id"].as_str() == Some(cur.as_str())).cloned().unwrap_or(json!({}));
+        let name = acct["name"].as_str().filter(|n| !n.is_empty()).or(acct["email"].as_str()).unwrap_or("No account").to_string();
+        let email = acct["email"].as_str().unwrap_or("").to_string();
+        let others: i64 = self.by_account.iter().filter(|(k, _)| **k != cur).map(|(_, v)| *v).sum();
+        let over = self.hov("rv_acct");
+        div().id("rv_acct").h(px(54.0)).mx(px(8.0)).mt(px(8.0)).px(px(10.0)).rounded(px(t.r_sm)).flex_none().flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
+            .bg(if over || self.acct_menu { t.hover } else { gpui::rgba(0) })
+            .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                if *h { m.hovered = Some("rv_acct".into()) } else if m.hov("rv_acct") { m.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| { m.acct_menu = !m.acct_menu; cx.notify(); }))
+            .child(
+                div().size(px(32.0)).flex_none().rounded_full().bg(fmt::hue(&email.to_lowercase())).flex().items_center().justify_center()
+                    .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+            )
+            .child(
+                div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.ink3).child(email)),
+            )
+            .children((others > 0).then(|| div().min_w(px(20.0)).h(px(18.0)).px(px(6.0)).rounded_full().bg(t.accent).flex().items_center().justify_center().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child(if others > 99 { "99+".to_string() } else { others.to_string() })))
+            .child(icons::icon("chevronDown", 14.0, t.ink3, t.ink3, true, false))
+            .into_any_element()
+    }
+
+    /// The menu the switcher opens: each account with what is unread in it.
+    fn acct_menu_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let cur = self.current_account();
+        let mut rows: Vec<(String, std::rc::Rc<dyn Fn(&mut Mail, &mut Context<Mail>)>)> = vec![];
+        for a in self.accounts.clone() {
+            let id = a["id"].as_str().unwrap_or("").to_string();
+            let name = a["name"].as_str().filter(|n| !n.is_empty()).or(a["email"].as_str()).unwrap_or("").to_string();
+            let n = self.by_account.get(&id).copied().unwrap_or(0);
+            let label = format!("{}{}{}", if id == cur { "✓ " } else { "" }, name, if n > 0 { format!("   {n}") } else { String::new() });
+            rows.push((label, std::rc::Rc::new(move |m: &mut Mail, cx: &mut Context<Mail>| m.switch_account(&id, cx))));
+        }
+        rows.push(("+ Add an account…".into(), std::rc::Rc::new(|m: &mut Mail, cx: &mut Context<Mail>| { m.acct_menu = false; m.open_setup(None, cx) })));
+        let menu = self.popup("am_", rows, cx);
+        div().absolute().top(px(BAR + 62.0)).left(px(10.0)).child(menu).into_any_element()
     }
 
     fn load_side(&mut self, cx: &mut Context<Self>) {
@@ -378,7 +467,14 @@ impl Mail {
     }
 
     fn go(&mut self, view: &str, account: &str, folder: &str, cx: &mut Context<Self>) {
-        self.place = Place { view: view.into(), account: account.into(), folder: folder.into() };
+        // One account at a time: a view with no account means the current one.
+        let account = if account.is_empty() && view != "settings" { self.current_account() } else { account.to_string() };
+        if !account.is_empty() && self.current != account {
+            self.current = account.clone();
+            self.set_setting("viewAccount", json!(account), cx);
+        }
+        self.acct_menu = false;
+        self.place = Place { view: view.into(), account, folder: folder.into() };
         self.query.clear();
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.open = None;
@@ -686,56 +782,35 @@ impl Mail {
             ("junk", "m_alert", "Junk"),
             ("trash", "m_trash", "Bin"),
         ];
+        let cur = self.current_account();
         for (v, g, l) in views {
-            let count = if v == "inbox" { self.unread } else { 0 };
-            let active = p.view == v && p.folder.is_empty() && p.account.is_empty() && self.query.is_empty();
-            col = col.child(self.rail_row(format!("rv_{v}"), g, l.into(), count, active, v.into(), String::new(), String::new(), cx));
-        }
-        // Each account, with its own folders.
-        let accounts = self.accounts.clone();
-        for a in accounts {
-            let aid = a["id"].as_str().unwrap_or("").to_string();
-            let name = if a["name"].as_str().unwrap_or("").is_empty() { a["email"].as_str().unwrap_or("").to_string() } else { a["name"].as_str().unwrap_or("").to_string() };
-            let err = a["error"].as_str().unwrap_or("");
-            let status = a["status"].as_str().unwrap_or("");
-            let dot = a["color"].as_str().filter(|c| !c.is_empty()).map(|_| fmt::hue(&a["email"].as_str().unwrap_or("").to_lowercase())).unwrap_or_else(|| fmt::hue(&a["email"].as_str().unwrap_or("").to_lowercase()));
-            let acount = self.accounts.iter().find(|x| x["id"].as_str() == Some(aid.as_str())).and_then(|x| x["unread"].as_i64()).unwrap_or(0);
-            let _ = (status, acount);
-            col = col.child(div().h(px(10.0))).child(
-                div().h(px(34.0)).mx(px(8.0)).px(px(12.0)).flex().items_center().gap(px(11.0))
-                    .child(div().w(px(17.0)).flex_none().flex().justify_center().child(div().size(px(9.0)).rounded_full().bg(if !err.is_empty() { gpui::Hsla::from(t.accent) } else { dot })))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone())),
-            );
-            let folders: Vec<Value> = self.folders.iter().filter(|f| f["account"].as_str() == Some(aid.as_str()) && f["selectable"] != false).cloned().collect();
-            for f in folders {
-                let path = f["path"].as_str().unwrap_or("").to_string();
-                let fname = f["name"].as_str().unwrap_or(&path).to_string();
-                let role = f["role"].as_str().unwrap_or("");
-                let glyph: &'static str = match role {
-                    "inbox" => "m_inbox",
-                    "sent" => "m_send",
-                    "drafts" => "m_pencil",
-                    "trash" => "m_trash",
-                    "junk" => "m_alert",
-                    "archive" | "all" => "m_archive",
-                    "flagged" => "m_flag",
-                    _ => "m_folder",
-                };
-                let active = p.account == aid && p.folder == path && self.query.is_empty();
-                let unread = f["unread"].as_i64().unwrap_or(0);
-                col = col.child(self.rail_row(format!("rf_{aid}_{path}"), glyph, fname, if role == "trash" || role == "sent" || role == "drafts" { 0 } else { unread }, active, "folder".into(), aid.clone(), path, cx));
+            let count = match v {
+                "inbox" => self.by_account.get(&cur).copied().unwrap_or(0),
+                "drafts" => self.drafts.iter().filter(|d| d["account"].as_str() == Some(cur.as_str())).count() as i64,
+                "outbox" => self.outbox.iter().filter(|d| d["account"].as_str() == Some(cur.as_str())).count() as i64,
+                _ => 0,
+            };
+            if v == "outbox" && count == 0 {
+                continue;
             }
+            let active = p.view == v && p.folder.is_empty() && p.account == cur && self.query.is_empty();
+            col = col.child(self.rail_row(format!("rv_{v}"), g, l.into(), count, active, v.into(), cur.clone(), String::new(), cx));
         }
-        col = col.child(div().h(px(8.0))).child(
-            div().id("rv_addacct").h(px(34.0)).mx(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if self.hov("rv_addacct") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
-                .on_hover(cx.listener(|m, h: &bool, _w, cx| {
-                    if *h { m.hovered = Some("rv_addacct".into()) } else if m.hov("rv_addacct") { m.hovered = None }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_setup(None, cx)))
-                .child(icons::icon("plus", 17.0, t.ink2, t.accent, true, false))
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Add an account")),
-        );
+        // This account's own folders (the usual ones are above).
+        let own: Vec<Value> = self.folders.iter().filter(|f| f["account"].as_str() == Some(cur.as_str()) && f["selectable"] != false && f["role"].as_str().unwrap_or("").is_empty()).cloned().collect();
+        if !own.is_empty() {
+            col = col.child(div().h(px(1.0)).mx(px(20.0)).my(px(8.0)).bg(t.rule));
+        }
+        for f in own {
+            let path = f["path"].as_str().unwrap_or("").to_string();
+            let delim = f["delim"].as_str().filter(|d| !d.is_empty()).unwrap_or("/").to_string();
+            let depth = path.split(delim.as_str()).count().saturating_sub(1);
+            let fname = f["name"].as_str().unwrap_or(&path).to_string();
+            let active = p.account == cur && p.folder == path && self.query.is_empty();
+            let unread = f["unread"].as_i64().unwrap_or(0);
+            let row = self.rail_row(format!("rf_{cur}_{path}"), "m_folder", fname, unread, active, "folder".into(), cur.clone(), path, cx);
+            col = col.child(div().pl(px(12.0 * depth as f32)).child(row));
+        }
         let settings_row = {
             let settings_active = p.view == "settings";
             div().id("rv_settings").h(px(36.0)).mx(px(8.0)).my(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
@@ -756,7 +831,9 @@ impl Mail {
             .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
             .child(icons::icon("m_pencil", 17.0, t.on_accent, t.on_accent, true, false))
             .child("Compose");
+        let switcher = self.switcher(cx);
         div().id("rail").w(px(RAIL)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
+            .child(switcher)
             .child(compose)
             .child(div().id("rail_scroll").flex_1().min_h_0().overflow_y_scroll().child(col))
             .child(div().flex_none().border_t_1().border_color(t.rule).child(settings_row))
@@ -960,7 +1037,7 @@ impl Mail {
         let body = self.bodies.get(&id).cloned();
         let hid = format!("card{id}");
         let hid2 = hid.clone();
-        let mut card = div().id(SharedString::from(hid)).w_full().rounded(px(t.r_sm + 4.0)).bg(t.hover).p(px(16.0)).flex().flex_col().gap(px(12.0));
+        let mut card = div().id(SharedString::from(hid)).w_full().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(16.0)).flex().flex_col().gap(px(12.0));
         let head = div().flex().items_center().gap(px(12.0)).cursor(CursorStyle::PointingHand)
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _e: &MouseDownEvent, _w, cx| {
                 if m.expanded.contains(&id) { m.expanded.remove(&id); } else { m.expanded.insert(id); }
@@ -1467,6 +1544,7 @@ impl Render for Mail {
                 div().flex_1().flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink3).child("Starting the mail service…").into_any_element()
             })
             .child(toast)
+            .children(self.acct_menu.then(|| self.acct_menu_view(cx)))
             .children(self.setup.is_some().then(|| self.setup_view(window, cx)))
             .children(self.tpl.is_some().then(|| self.tpl_view(window, cx)))
             .children(self.person.is_some().then(|| self.person_view(window, cx)))
