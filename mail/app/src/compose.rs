@@ -595,6 +595,41 @@ impl Mail {
         });
     }
 
+    /// Queue the message for a later time; it can be cancelled from Outbox.
+    pub fn send_later(&mut self, at: i64, cx: &mut Context<Self>) {
+        let Some(mut req) = self.compose_request(cx) else { return };
+        if let Some(p) = self.problems(&req) {
+            self.say(&p, cx);
+            return;
+        }
+        req["sendAt"] = json!(at);
+        let when = format!("{}, {}", crate::fmt::short_date(at, self.tz), crate::fmt::clock(at, self.tz));
+        self.call("send", req, cx, move |m, a, cx| {
+            match a {
+                Err(e) => m.say(&e, cx),
+                Ok(r) => {
+                    m.compose = None;
+                    let act = r["queued"].as_i64().map(ToastAction::Cancel);
+                    m.say_with(&format!("Will send {when}"), act, cx);
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Fill the subject (if empty) and put the template's text at the cursor.
+    pub fn insert_template(&mut self, tp: &Value, cx: &mut Context<Self>) {
+        let Some(c) = &self.compose else { return };
+        let subj = tp["subject"].as_str().unwrap_or("").to_string();
+        if !subj.is_empty() && c.subject.read(cx).text().trim().is_empty() {
+            c.subject.update(cx, |i, cx| i.set_text(&subj, cx));
+        }
+        let body = tp["body"].as_str().unwrap_or("").to_string();
+        c.body.update(cx, |b, cx| b.insert(&body, cx));
+        self.focus_request = Some(crate::Focus::Body);
+        cx.notify();
+    }
+
     pub fn attach_files(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let out = cx.background_executor().spawn(async { std::process::Command::new("hyprshell-files").arg("--pick").arg("--multiple").output().ok() }).await;
@@ -651,6 +686,8 @@ impl Mail {
             .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(title))
             .child(div().text_size(px(11.5)).text_color(t.ink3).child(if draft_saved { "Draft saved" } else { "" }))
             .child(div().flex_1())
+            .child(self.tool("c_tpl", "stickyNote", false, self.menu == 1, cx, |m, _w, cx| { m.menu = if m.menu == 1 { 0 } else { 1 }; cx.notify(); }))
+            .child(self.tool("c_later", "timer", false, self.menu == 2, cx, |m, _w, cx| { m.menu = if m.menu == 2 { 0 } else { 2 }; cx.notify(); }))
             .child(self.tool("c_attach", "file", false, false, cx, |m, _w, cx| m.attach_files(cx)))
             .child(self.tool("c_discard", "trash", false, false, cx, |m, _w, cx| m.discard_compose(cx)))
             .child(self.tool("c_close", "x", false, false, cx, |m, _w, cx| m.close_compose(cx)))
@@ -798,11 +835,42 @@ impl Mail {
             );
         }
         let _ = window;
-        div().flex_1().min_w_0().h_full().flex().flex_col()
+        let menu_el = match self.menu {
+            2 => {
+                let m = self.later_menu("cl_", cx, |m, at, cx| { m.menu = 0; m.send_later(at, cx); });
+                Some(div().absolute().top(px(54.0)).right(px(90.0)).child(m).into_any_element())
+            }
+            1 => {
+                let mut m = div().w(px(300.0)).max_h(px(380.0)).overflow_hidden().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+                let list = self.templates.clone();
+                if list.is_empty() {
+                    m = m.child(div().p(px(12.0)).text_size(px(12.5)).text_color(t.ink3).child("No templates yet: make them in Settings"));
+                }
+                for (i, tp) in list.into_iter().enumerate() {
+                    let hid: SharedString = format!("ct_{i}").into();
+                    let hid2 = hid.clone();
+                    let tname = tp["name"].as_str().unwrap_or("").to_string();
+                    m = m.child(
+                        div().id(hid.clone()).h(px(36.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
+                            .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
+                            .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
+                                if *h { m.hovered = Some(hid2.to_string()) } else if m.hovered.as_deref() == Some(hid2.as_ref()) { m.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| { m.menu = 0; m.insert_template(&tp, cx); }))
+                            .child(tname),
+                    );
+                }
+                Some(div().absolute().top(px(54.0)).right(px(130.0)).child(m).into_any_element())
+            }
+            _ => None,
+        };
+        div().flex_1().min_w_0().h_full().flex().flex_col().relative()
             .child(header)
             .child(fields)
             .child(div().flex_1().min_h_0().px(px(24.0)).py(px(14.0)).child(body))
             .children(any_chip.then_some(chips))
+            .children(menu_el)
             .into_any_element()
     }
 }

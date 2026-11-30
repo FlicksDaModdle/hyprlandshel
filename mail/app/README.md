@@ -25,6 +25,11 @@ Drafts, send with a few seconds to undo, and the Outbox.
 | Ctrl+Enter | send · Tab / Shift+Tab between boxes |
 | Ctrl+R | check for mail |
 
-Not yet: send later, snooze, templates, calendar invitations, settings and adding
-an account (the Qt window still does these), the Mac-style window buttons, and
-formatted mail (HTML shows as readable text).
+Also here: adding and editing accounts (Google and Microsoft sign-in, Gmail app
+password, any IMAP account with its servers looked up), Settings (accounts,
+reading and writing, templates, address book, sign-in client IDs), snooze, send
+later, templates in the editor, and calendar invitations.
+
+Not yet: the Mac-style window buttons, formatted mail (HTML shows as readable
+text), and `--compose` / `mailto:` arguments, so the Qt window is still the
+installed one.

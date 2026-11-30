@@ -4,6 +4,9 @@
 mod client;
 mod compose;
 mod fmt;
+mod settings;
+mod setup;
+mod ui;
 
 use client::{Answer, Client};
 use gpui::{
@@ -25,6 +28,10 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+pub fn theme_mix_between(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
+    theme::mix(a, b, t)
+}
+
 pub fn theme_mix(c: gpui::Rgba) -> gpui::Rgba {
     theme::mix(c, rgb(0x000000), 0.08)
 }
@@ -33,6 +40,7 @@ pub fn theme_mix(c: gpui::Rgba) -> gpui::Rgba {
 #[derive(Clone)]
 pub enum ToastAction {
     Undo(i64),
+    Cancel(i64),
 }
 
 /// Where the keyboard goes next in the compose window.
@@ -43,6 +51,7 @@ pub enum Focus {
     Bcc,
     Subject,
     Body,
+    SetupEmail,
 }
 
 const BAR: f32 = 46.0;
@@ -58,6 +67,18 @@ struct Place {
 }
 
 struct Mail {
+    /// Open compose menu: 0 none, 1 templates, 2 send later.
+    menu: u8,
+    snooze_menu: bool,
+    later_input: Entity<TextInput>,
+    invite_answers: HashMap<i64, String>,
+    tpl: Option<settings::TplState>,
+    person: Option<settings::PersonState>,
+    oauth_app: Option<settings::ClientState>,
+    contacts: Vec<Value>,
+    templates: Vec<Value>,
+    setup: Option<setup::SetupState>,
+    oauth_clients: Value,
     compose: Option<compose::ComposeState>,
     settings: Value,
     drafts: Vec<Value>,
@@ -109,7 +130,19 @@ impl Mail {
         })
         .detach();
         let _ = window;
+        let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            menu: 0,
+            snooze_menu: false,
+            later_input,
+            invite_answers: HashMap::new(),
+            tpl: None,
+            person: None,
+            oauth_app: None,
+            contacts: vec![],
+            templates: vec![],
+            setup: None,
+            oauth_clients: json!({}),
             compose: None,
             settings: json!({}),
             drafts: vec![],
@@ -159,12 +192,13 @@ impl Mail {
                 cx.notify();
             });
             use futures::StreamExt;
-            while let Some((name, _)) = events.next().await {
+            while let Some((name, data)) = events.next().await {
                 let _ = this.update(cx, |m: &mut Mail, cx| match name.as_str() {
                     "changed" | "unread" => {
                         m.load_meta(cx);
                         m.load_list(cx);
                     }
+                    "oauth" => m.on_oauth(&data, cx),
                     _ => {}
                 });
             }
@@ -268,6 +302,12 @@ impl Mail {
                 cx.notify();
             }
         });
+        self.call("templates.list", json!({}), cx, |m, a, cx| {
+            if let Ok(Value::Array(v)) = a {
+                m.templates = v;
+                cx.notify();
+            }
+        });
         self.call("outbox.list", json!({}), cx, |m, a, cx| {
             if let Ok(Value::Array(v)) = a {
                 m.outbox = v;
@@ -354,7 +394,7 @@ impl Mail {
         }
         let text = ok_text.map(str::to_string);
         // Moving it away: the next conversation comes up in its place.
-        let moves = matches!(cmd, "archive" | "trash" | "spam" | "deleteForever");
+        let moves = matches!(cmd, "archive" | "trash" | "spam" | "deleteForever" | "snooze");
         let at = self.items.iter().position(|i| i["id"].as_i64() == Some(id));
         self.call(cmd, args, cx, move |m, a, cx| {
             if m.fail(&a, cx) {
@@ -585,6 +625,16 @@ impl Mail {
             let active = p.view == v && p.folder.is_empty() && p.account.is_empty() && self.query.is_empty();
             col = col.child(self.rail_row(format!("rv_{v}"), g, l.into(), count, active, v.into(), String::new(), String::new(), cx));
         }
+        let settings_active = p.view == "settings";
+        let settings_row = div().id("rv_settings").h(px(34.0)).mx(px(8.0)).mt(px(10.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
+            .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                if *h { m.hovered = Some("rv_settings".into()) } else if m.hov("rv_settings") { m.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_settings(cx)))
+            .child(icons::icon("settings", 17.0, if settings_active { t.accent } else { t.ink2 }, t.accent, !settings_active, false))
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings"));
+        col = col.child(settings_row);
         // Each account, with its own folders.
         let accounts = self.accounts.clone();
         for a in accounts {
@@ -750,7 +800,10 @@ impl Mail {
             (m["fromName"].as_str().filter(|s| !s.is_empty()).or(m["fromAddr"].as_str()).unwrap_or("(unknown)").to_string(), m["fromAddr"].as_str().unwrap_or("").to_string())
         };
         let count = m["count"].as_i64().unwrap_or(1);
-        let when = fmt::short_date(m["sortDate"].as_i64().filter(|d| *d > 0).unwrap_or(m["date"].as_i64().unwrap_or(0)), self.tz);
+        let when = match m["snoozedUntil"].as_i64() {
+            Some(u) => format!("⏰ {}", fmt::short_date(u, self.tz)),
+            None => fmt::short_date(m["sortDate"].as_i64().filter(|d| *d > 0).unwrap_or(m["date"].as_i64().unwrap_or(0)), self.tz),
+        };
         let flagged = m["anyFlagged"] == true || m["flagged"] == true;
         let hid = format!("row{id}");
         let hid2 = hid.clone();
@@ -846,6 +899,9 @@ impl Mail {
                         });
                     }
                     card = card.child(col);
+                    if b["invite"].is_object() {
+                        card = card.child(self.invite_card(id, b, cx));
+                    }
                     if let Some(atts) = b["attachments"].as_array() {
                         if !atts.is_empty() {
                             let mut row = div().flex().flex_wrap().gap(px(8.0));
@@ -888,6 +944,54 @@ impl Mail {
         card
     }
 
+    fn invite_card(&mut self, id: i64, b: &Value, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let ev = &b["invite"];
+        let cancelled = ev["method"] == "CANCEL" || ev["status"] == "CANCELLED";
+        let me = self.accounts.iter().find(|a| a["id"] == b["summary"]["account"]).and_then(|a| a["email"].as_str()).unwrap_or("").to_lowercase();
+        let mine = self.invite_answers.get(&id).cloned().or_else(|| b["inviteResponse"].as_str().map(str::to_string)).or_else(|| {
+            ev["attendees"].as_array().and_then(|a| a.iter().find(|x| x["email"].as_str().unwrap_or("").to_lowercase() == me)).and_then(|x| x["status"].as_str()).filter(|s| *s != "NEEDS-ACTION").map(str::to_string)
+        }).unwrap_or_default();
+        let start = ev["start"].as_i64().unwrap_or(0);
+        let when = fmt::event_when(start, ev["end"].as_i64().unwrap_or(start), ev["allDay"] == true, self.tz);
+        let (mon, day) = {
+            let d = (start + self.tz).div_euclid(86400);
+            let (_, m, dd) = fmt::civil(d);
+            (["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][m as usize - 1], dd)
+        };
+        let status = match mine.as_str() { "ACCEPTED" | "accept" => "You're going.", "TENTATIVE" | "tentative" => "You might go.", "DECLINED" | "decline" => "You declined.", _ => "Going?" };
+        let mut btns = div().flex().items_center().gap(px(8.0)).child(div().text_size(px(12.5)).text_color(t.ink2).mr(px(6.0)).child(status));
+        if !cancelled {
+            for (key, label, resp, active) in [("iv_yes", "Yes", "accept", matches!(mine.as_str(), "ACCEPTED" | "accept")), ("iv_maybe", "Maybe", "tentative", matches!(mine.as_str(), "TENTATIVE" | "tentative")), ("iv_no", "No", "decline", matches!(mine.as_str(), "DECLINED" | "decline"))] {
+                btns = btns.child(self.dbtn(&format!("{key}{id}"), label, active, cx, move |m, cx| {
+                    m.call("invite.respond", json!({ "id": id, "response": resp }), cx, move |m, a, cx| {
+                        if m.fail(&a, cx) {
+                            return;
+                        }
+                        m.invite_answers.insert(id, resp.to_string());
+                        m.say(if resp == "decline" { "Declined: the organiser has been told" } else { "Answer sent: it's in your calendar" }, cx);
+                    });
+                }));
+            }
+        }
+        let organiser = ev["organizer"]["name"].as_str().filter(|s| !s.is_empty()).or(ev["organizer"]["email"].as_str()).map(|o| format!("From {o} · {} invited", ev["attendees"].as_array().map(|a| a.len()).unwrap_or(0)));
+        div().p(px(14.0)).rounded(px(t.r_sm)).bg(t.sel).border_1().border_color(t.rule).flex().gap(px(14.0))
+            .child(
+                div().w(px(52.0)).h(px(58.0)).flex_none().rounded(px(t.r_sm)).bg(t.accent).flex().flex_col().items_center().justify_center()
+                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child(mon))
+                    .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).text_color(t.on_accent).child(day.to_string())),
+            )
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(4.0))
+                    .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(format!("{}{}", if cancelled { "Cancelled: " } else { "" }, ev["summary"].as_str().filter(|s| !s.is_empty()).unwrap_or("Invitation"))))
+                    .child(div().text_size(px(12.0)).text_color(t.ink2).child(when))
+                    .children(ev["location"].as_str().filter(|s| !s.is_empty()).map(|l| div().text_size(px(12.0)).text_color(t.ink2).child(l.to_string())))
+                    .children(organiser.map(|o| div().text_size(px(11.5)).text_color(t.ink3).child(o)))
+                    .child(div().mt(px(6.0)).child(btns)),
+            )
+            .into_any_element()
+    }
+
     fn reader(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let Some(id) = self.open else {
@@ -905,6 +1009,7 @@ impl Mail {
             .child(self.tool("a_archive", "package", false, false, cx, |m, _w, cx| m.act("archive", json!({}), Some("Archived"), cx)))
             .child(self.tool("a_trash", "trash", true, false, cx, |m, _w, cx| m.act("trash", json!({}), Some("Moved to the bin"), cx)))
             .child(self.tool("a_spam", "shield", false, false, cx, |m, _w, cx| m.act("spam", json!({}), Some("Marked as junk"), cx)))
+            .child(self.tool("a_snooze", "alarm", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; cx.notify(); }))
             .child(div().w(px(8.0)))
             .child(self.tool("a_star", "star", false, starred, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "flagged", "value": !starred }), None, cx)))
             .child(self.tool("a_unread", "eye", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx)));
@@ -929,13 +1034,29 @@ impl Mail {
         let reply_all = pill(self, "p_replyall", "chat", "Reply all", cx, |m, cx| m.reply(true, cx));
         let forward = pill(self, "p_forward", "chevronRight", "Forward", cx, |m, cx| m.forward(cx));
         cards = cards.child(div().flex().gap(px(8.0)).pt(px(6.0)).child(reply).child(reply_all).child(forward));
-        div().flex_1().min_w_0().h_full().flex().flex_col()
+        let snoozed = item["snoozedUntil"].as_i64().is_some();
+        let snooze_el = if self.snooze_menu {
+            let menu = self.later_menu("sn_", cx, |m, at, cx| {
+                m.snooze_menu = false;
+                let when = format!("{}, {}", fmt::short_date(at, m.tz), fmt::clock(at, m.tz));
+                m.act("snooze", json!({ "until": at }), Some(&format!("Snoozed until {when}")), cx);
+            });
+            let mut wrap = div().absolute().top(px(60.0)).right(px(24.0)).flex().flex_col().gap(px(6.0)).child(menu);
+            if snoozed {
+                wrap = wrap.child(self.dbtn("sn_un", "Bring it back now", false, cx, |m, cx| { m.snooze_menu = false; m.act("unsnooze", json!({ "thread": false }), Some("Back in your inbox"), cx); }));
+            }
+            Some(wrap.into_any_element())
+        } else {
+            None
+        };
+        div().flex_1().min_w_0().h_full().flex().flex_col().relative()
             .child(
                 div().flex_none().px(px(24.0)).pt(px(16.0)).pb(px(12.0)).flex().items_start().gap(px(12.0))
                     .child(div().flex_1().min_w_0().text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject))
                     .child(toolbar),
             )
             .child(div().id("reader").flex_1().overflow_y_scroll().track_scroll(&self.reader_scroll).child(cards))
+            .children(snooze_el)
             .into_any_element()
     }
 }
@@ -1011,7 +1132,7 @@ impl Render for Mail {
                 .children(self.toast.is_some().then(|| self.toast_action.clone()).flatten().map(|a| {
                     div().id("toast_act").text_color(t.accent).cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| {
-                            let ToastAction::Undo(id) = a.clone();
+                            let (ToastAction::Undo(id) | ToastAction::Cancel(id)) = a.clone();
                             m.toast = None;
                             m.call("outbox.cancel", json!({ "id": id }), cx, |m, a, cx| {
                                 if let Ok(q) = a {
@@ -1022,7 +1143,7 @@ impl Render for Mail {
                             });
                             cx.notify();
                         }))
-                        .child("Undo")
+                        .child(if matches!(self.toast_action, Some(ToastAction::Cancel(_))) { "Cancel" } else { "Undo" })
                 })),
         );
         if moving {
@@ -1032,13 +1153,17 @@ impl Render for Mail {
         let rail = self.rail(cx);
         let list = self.list(cx);
         let reader = if self.compose.is_some() { self.compose_view(window, cx) } else { self.reader(cx).into_any_element() };
+        if let (Some(Focus::SetupEmail), Some(st)) = (self.focus_request, &self.setup) {
+            self.focus_request = None;
+            window.focus(&st.email.read(cx).focus_handle.clone());
+        }
         if let (Some(f), Some(c)) = (self.focus_request.take(), &self.compose) {
             let h = match f {
                 Focus::To => c.to.read(cx).focus_handle.clone(),
                 Focus::Cc => c.cc.read(cx).focus_handle.clone(),
                 Focus::Bcc => c.bcc.read(cx).focus_handle.clone(),
                 Focus::Subject => c.subject.read(cx).focus_handle.clone(),
-                Focus::Body => c.body.read(cx).focus_handle.clone(),
+                Focus::Body | Focus::SetupEmail => c.body.read(cx).focus_handle.clone(),
             };
             window.focus(&h);
         }
@@ -1055,12 +1180,19 @@ impl Render for Mail {
             .flex()
             .flex_col()
             .child(bar)
-            .child(if connected {
+            .child(if connected && self.place.view == "settings" {
+                let pane = self.settings_view(cx);
+                div().flex_1().min_h_0().flex().child(rail).child(pane).into_any_element()
+            } else if connected {
                 div().flex_1().min_h_0().flex().child(rail).child(list).child(reader).into_any_element()
             } else {
                 div().flex_1().flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink3).child("Starting the mail service…").into_any_element()
             })
             .child(toast)
+            .children(self.setup.is_some().then(|| self.setup_view(window, cx)))
+            .children(self.tpl.is_some().then(|| self.tpl_view(window, cx)))
+            .children(self.person.is_some().then(|| self.person_view(window, cx)))
+            .children(self.oauth_app.is_some().then(|| self.client_view(window, cx)))
     }
 }
 

@@ -128,6 +128,17 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Put `text` where the cursor is (over the selection, if there is one).
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let r = self.selected.clone();
+        self.content = (self.content[0..r.start].to_owned() + text + &self.content[r.end..]).into();
+        self.selected = r.start + text.len()..r.start + text.len();
+        self.reversed = false;
+        self.follow = true;
+        cx.emit(AreaEvent::Change);
+        cx.notify();
+    }
+
     fn cursor(&self) -> usize {
         if self.reversed { self.selected.start } else { self.selected.end }
     }
