@@ -861,6 +861,32 @@ QString TermView::clipboardText() const {
 
 void TermView::wheelEvent(QWheelEvent *event) {
     if (!m_term) return;
+    // A program that asked for the mouse (a full-screen one such as Claude
+    // Code, vim or less) scrolls itself: the wheel goes to it as button 4
+    // and 5, three lines a notch. One in the alternate screen that did not
+    // ask gets arrow keys instead, as other terminals do. Shift keeps the
+    // wheel for the terminal's own scrollback.
+    const bool toProgram = m_term->mouseEnabled() || m_term->altScreen();
+    if (toProgram && !(event->modifiers() & Qt::ShiftModifier)) {
+        const QPoint px = event->pixelDelta();
+        const qreal d = event->phase() != Qt::NoScrollPhase || (!px.isNull() && event->angleDelta().y() == 0)
+            ? px.y() / m_cellH
+            : event->angleDelta().y() / 120.0 * 3.0;
+        // Fractions of a line (a touchpad) are saved up until they make one.
+        m_wheelAcc += d;
+        const int steps = static_cast<int>(m_wheelAcc);
+        m_wheelAcc -= steps;
+        int row, col;
+        viewCellFor(event->position(), &row, &col);
+        for (int i = 0; i < std::abs(steps); ++i) {
+            if (m_term->mouseEnabled())
+                m_term->sendMouse(row, col, steps > 0 ? 4 : 5, true, static_cast<int>(event->modifiers()));
+            else
+                m_term->sendKey(steps > 0 ? Qt::Key_Up : Qt::Key_Down, 0, QString());
+        }
+        event->accept();
+        return;
+    }
     const QPoint px = event->pixelDelta();
     // A touchpad is told apart by its scroll phases, which only a touchpad
     // sends — not by pixel deltas: on Wayland Qt gives those for an

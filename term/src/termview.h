@@ -109,6 +109,8 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    // Wheel movement not yet a whole line, kept for the program being scrolled.
+    qreal m_wheelAcc = 0;
 
 private:
     void remeasure();
