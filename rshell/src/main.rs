@@ -15,10 +15,12 @@
 
 #[macro_use]
 mod app;
+mod outward;
+mod cursor;
+mod saver;
 mod anim;
 mod gpuwall;
 mod blur;
-mod saver;
 mod art;
 mod daemon;
 mod dock;

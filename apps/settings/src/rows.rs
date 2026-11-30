@@ -709,41 +709,124 @@ fn boot_rows(p: &Prefs) -> Vec<Spec> {
     r
 }
 
-/// BootTheme.update: a still of the wallpaper (a frame of the video, or
-/// the picture), handed to the helper with the accent.
+/// BootTheme.update: a still of the wallpaper at the main display's size
+/// (a frame of a video, past any fade-in), lightly blurred and darkened so
+/// the menu's text reads over it, and colours taken from it; handed to the
+/// helper, which asks for the password, with the display's own mode.
 fn boot_update(c: &mut Ctx) {
-    let src = if !c.p.s("liveWallpaper").is_empty() { c.p.s("liveWallpaper") } else { c.p.s("wallpaper") };
+    let live = c.p.s("liveWallpaper");
+    let (src, seek) = if !live.is_empty() { (live, "2") } else { (c.p.s("wallpaper"), "") };
     if src.is_empty() {
-        c.ui.toast = Some("Pick an image or a live wallpaper first".into());
+        c.ui.toast = Some("The boot menu needs a picture or a live wallpaper".into());
         return;
     }
-    let dir = hyprshell_kit::config_dir().join("hyprshell");
-    let _ = std::fs::create_dir_all(&dir);
-    let still = dir.join("boot-still.png");
-    let made = std::process::Command::new("ffmpeg")
-        .args(["-nostdin", "-loglevel", "error", "-y", "-ss", "2", "-i", &src, "-frames:v", "1"])
-        .arg(&still)
-        .status()
-        .is_ok_and(|s| s.success())
-        || std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-i", &src, "-frames:v", "1"]).arg(&still).status().is_ok_and(|s| s.success());
+    // The main display, or the first: its pixels, at most 2560 wide.
+    let mons = crate::hypr::json("monitors");
+    let all = mons.as_array().cloned().unwrap_or_default();
+    let main = c.p.s("mainDisplay");
+    let m = all.iter().find(|m| m["name"].as_str() == Some(main.as_str())).or(all.first());
+    let (mut w, mut h) = m.map(|m| (m["width"].as_f64().unwrap_or(1920.0), m["height"].as_f64().unwrap_or(1080.0))).unwrap_or((1920.0, 1080.0));
+    let resolution = if w > 0.0 && h > 0.0 { format!("{}x{}", w.round(), h.round()) } else { String::new() };
+    if m.is_some_and(|m| m["transform"].as_i64().unwrap_or(0) % 2 == 1) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let k = (2560.0 / w).min(1.0);
+    let (w, h) = ((w * k / 2.0).round() as i64 * 2, (h * k / 2.0).round() as i64 * 2);
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    let still = cache.join("hyprshell/boot/wallpaper.png");
+    let _ = std::fs::create_dir_all(still.parent().unwrap_or(std::path::Path::new("/")));
+    let sigma = (w / 640).max(2);
+    let tmp = still.with_extension("tmp.png");
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-loglevel", "error", "-y"]);
+    if !seek.is_empty() {
+        cmd.args(["-ss", seek]);
+    }
+    cmd.args(["-i", &src, "-frames:v", "1", "-vf"])
+        .arg(format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma={sigma},eq=brightness=-0.05"))
+        .args(["-pix_fmt", "rgb24"])
+        .arg(&tmp);
+    let made = match cmd.status() {
+        Ok(s) if s.success() => std::fs::rename(&tmp, &still).is_ok(),
+        Ok(_) => false,
+        Err(_) => {
+            c.ui.toast = Some("ffmpeg is needed: sudo pacman -S ffmpeg".into());
+            return;
+        }
+    };
     if !made {
-        c.ui.toast = Some("Couldn't make a still of it (ffmpeg)".into());
+        c.ui.toast = Some("Couldn't make a still of the wallpaper".into());
         return;
     }
-    let ok = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "exec pkexec \"$1\" --accent \"$2\" --background \"$3\" --foreground \"$4\" < \"$5\"",
-            "boot-theme",
-            BOOT_HELPER,
-            &prefs::hex(c.p.accent()),
-            "#161514",
-            "#f8f4f4",
-        ])
+    // The colours, from the still shrunk to 16 × 10.
+    let px: Vec<[f64; 3]> = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-i"])
         .arg(&still)
-        .status()
-        .is_ok_and(|s| s.success());
+        .args(["-vf", "scale=16:10", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .map(|o| o.stdout.chunks_exact(3).map(|p| [p[0] as f64 / 255.0, p[1] as f64 / 255.0, p[2] as f64 / 255.0]).collect())
+        .unwrap_or_default();
+    let (accent, background, foreground) = boot_palette(&px, &prefs::hex(c.p.accent()));
+    let mut run = std::process::Command::new("pkexec");
+    run.args([BOOT_HELPER, "--accent", accent.trim_start_matches('#'), "--background", background.trim_start_matches('#'), "--foreground", foreground.trim_start_matches('#')]);
+    if !resolution.is_empty() {
+        run.args(["--resolution", &resolution]);
+    }
+    let ok = std::fs::File::open(&still).ok().is_some_and(|f| run.stdin(f).status().is_ok_and(|s| s.success()));
     c.ui.toast = Some(if ok { "In the boot menu from the next start".into() } else { "Not changed".into() });
+}
+
+/// HSL, 0..1 throughout.
+fn hsl(c: [f64; 3]) -> (f64, f64, f64) {
+    let [r, g, b] = c;
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    if mx == mn {
+        return (0.0, 0.0, l);
+    }
+    let d = mx - mn;
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == r { (g - b) / d + if g < b { 6.0 } else { 0.0 } } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (h / 6.0, s, l)
+}
+fn from_hsl(h: f64, s: f64, l: f64) -> String {
+    let f = |n: f64| {
+        let k = (n + h * 12.0) % 12.0;
+        let a = s * l.min(1.0 - l);
+        l - a * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0)
+    };
+    let v = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", v(f(0.0)), v(f(8.0)), v(f(4.0)))
+}
+
+/// BootTheme.palette: the background the picture's own average, its hue
+/// kept and darkened to something text reads over; the accent its most
+/// vivid colour lifted to a highlight, or the shell's for a picture with
+/// no colour to speak of; the text near white towards the background's hue.
+fn boot_palette(px: &[[f64; 3]], accent: &str) -> (String, String, String) {
+    if px.is_empty() {
+        return (accent.into(), "#1f1d1c".into(), "#f8f4f4".into());
+    }
+    let n = px.len() as f64;
+    let avg = [0, 1, 2].map(|i| px.iter().map(|p| p[i]).sum::<f64>() / n);
+    let (bh, bs, _) = hsl(avg);
+    let background = from_hsl(bh, bs.min(0.35), 0.09);
+    let foreground = from_hsl(bh, bs.min(0.2), 0.94);
+    let mut best: Option<(f64, f64, f64)> = None;
+    let mut best_score = 0.0;
+    for p in px {
+        let (h, s, l) = hsl(*p);
+        let score = s * (1.0 - (l - 0.55).abs() * 1.6);
+        if score > best_score {
+            best_score = score;
+            best = Some((h, s, l));
+        }
+    }
+    let accent = match best {
+        Some((h, s, l)) if best_score > 0.18 => from_hsl(h, s.max(0.6), l.clamp(0.55, 0.65)),
+        _ => accent.into(),
+    };
+    (accent, background, foreground)
 }
 
 fn topo_rows(p: &Prefs) -> Vec<Spec> {
@@ -3305,3 +3388,17 @@ mod fold_tests {
     }
 }
 
+
+#[cfg(test)]
+mod boot_tests {
+    use super::boot_palette;
+
+    // The expected values are BootTheme.qml's palette(), run on the same pixels.
+    #[test]
+    fn boot_colours_as_the_quickshell_shell_takes_them() {
+        let px = [[0.1, 0.2, 0.6], [0.9, 0.4, 0.1], [0.5, 0.5, 0.5], [0.2, 0.8, 0.3], [0.05, 0.05, 0.07]];
+        assert_eq!(boot_palette(&px, "#ec3013"), ("#e87530".into(), "#171914".into(), "#f0f1ee".into()));
+        // Grey: the shell's own accent.
+        assert_eq!(boot_palette(&[[0.5, 0.5, 0.5], [0.4, 0.4, 0.42]], "#ec3013"), ("#ec3013".into(), "#171717".into(), "#f0f0f0".into()));
+    }
+}

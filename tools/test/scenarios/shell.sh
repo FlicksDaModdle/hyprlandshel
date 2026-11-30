@@ -599,3 +599,40 @@ assert len(shapes) == 2, shapes
 assert sorted(s["c"] for s in shapes) == ["acc", "ink"], shapes
 PY
 }
+
+# The theme carried out to other programs (outward.rs): kitty told which
+# palette, the accent for anything, KDE's colours and Kvantum, the
+# browser's colours, and fontconfig, each following the theme as it
+# changes; kdeglobals keeps what isn't the shell's.
+test_theme_outward() {
+    local c="$XDG_CONFIG_HOME"
+    rm -rf "${c:?}/kitty" "$c/Kvantum" "$c/fontconfig" "$c/fastfetch" "$c/hyprshell/accent"
+    mkdir -p "$c/kitty"
+    echo "include colors-light.conf" > "$c/kitty/hyprshell-colors.conf"
+    printf '[KDE]\nSingleClick=false\n\n[Icons]\nTheme=Papirus\n' > "$c/kdeglobals"
+    set_theme theme '"light"'
+    set_theme themeQtApps true
+    set_theme kvantumTheme true
+    set_theme subpixel '"rgb"'
+    start_shell
+    wait_for 5 test -s "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours weren't written"
+    grep -q 'color-scheme: light' "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours aren't light"
+    grep -q '^#[0-9a-f]\{6\}$' "$c/hyprshell/accent" || fail "no accent file: $(cat "$c/hyprshell/accent" 2>&1)"
+    test -s "$c/fastfetch/presets/hyprshell.jsonc" || fail "no fastfetch preset"
+    grep -q 'ColorScheme=Hyprshell' "$c/kdeglobals" || fail "KDE's colours weren't written"
+    grep -q 'SingleClick=false' "$c/kdeglobals" || fail "kdeglobals lost a setting that isn't the shell's"
+    grep -q 'Theme=Papirus' "$c/kdeglobals" || fail "kdeglobals lost the icon theme"
+    grep -q 'widgetStyle=kvantum' "$c/kdeglobals" || fail "Kvantum isn't the widget style"
+    grep -q 'theme=Hyprshell' "$c/Kvantum/kvantum.kvconfig" || fail "Kvantum isn't wearing the theme"
+    python3 -c 'import sys, xml.dom.minidom as m; m.parse(sys.argv[1])' "$c/Kvantum/Hyprshell/Hyprshell.svg" 2>/dev/null \
+        || fail "the Kvantum SVG doesn't parse"
+    grep -q '<const>rgb</const>' "$c/fontconfig/conf.d/99-hyprshell-text.conf" || fail "no fontconfig snippet"
+    # Dark: kitty, the browser and KDE follow.
+    set_theme theme '"dark"'
+    wait_for 5 grep -q 'colors-dark.conf' "$c/kitty/hyprshell-colors.conf" || fail "kitty wasn't switched to dark"
+    wait_for 3 grep -q 'color-scheme: dark' "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours didn't go dark"
+    # Off again: Kvantum is no longer the widget style, the rest stays.
+    set_theme kvantumTheme false
+    wait_for 5 sh -c '! grep -q widgetStyle=kvantum "$1"' sh "$c/kdeglobals" || fail "Kvantum stayed the widget style after it was turned off"
+    grep -q 'SingleClick=false' "$c/kdeglobals" || fail "kdeglobals lost a setting on the way back"
+}

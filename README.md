@@ -8,6 +8,21 @@ Everything is set in one place (Settings, `Super + ,`), shares one theme, and
 follows it live: light or dark, accent colour, fonts, corner radius, bar and
 dock layout, and a Windows 11 or macOS look if you prefer.
 
+> **A note before you try it.** This shell is entirely vibe coded: the code
+> was written with AI. The design direction, and every decision about what
+> it should look like and how it should behave, is mine. I built it first
+> and foremost for my own use, around what I want from a Linux desktop, and
+> I'm sharing it in case it's useful to someone else. It isn't tuned for
+> every setup, and I make no promises beyond that.
+>
+> It does go beyond my own setup in places, to make it easier to pick up:
+> a Windows 11 mode (a taskbar, floating windows that snap to the edges), a
+> macOS-style layout (a top bar and a dock), and plenty of settings.
+>
+> If you don't like vibe-coded software, that's completely fair, and this
+> shell isn't for you. I made it for what I want, and it's here if you want
+> it too.
+
 ![Settings → Appearance](docs/screenshots/settings.png)
 
 <table>

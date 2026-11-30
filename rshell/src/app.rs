@@ -694,6 +694,14 @@ pub struct App {
     look_stamp: Option<SystemTime>,
     /// theme.json changed (theme::watch): looked at now, not at the next tick.
     look_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Accent from wallpaper: the picture last asked about, and a frame of
+    /// a video wallpaper once ffmpeg has made one (outward::wall_source).
+    wall_asked: String,
+    /// The accent cursor (cursor.rs).
+    cursor: crate::cursor::Cursor,
+    /// Battery saver (saver.rs).
+    saver: crate::saver::Saver,
+    wall_frame: (std::sync::mpsc::Sender<(String, String)>, std::sync::mpsc::Receiver<(String, String)>),
     /// Screenshots (capture.rs) and the frozen screen's surfaces.
     capture: crate::capture::Capture,
     snips: Vec<SnipWin>,
@@ -880,7 +888,6 @@ pub struct App {
     thumbs: crate::thumbs::Thumbs,
     /// The compositor's blur rules for the shell's surfaces.
     blur: crate::blur::Blur,
-    saver: crate::saver::Saver,
     displays_at: Option<Instant>,
     auth: Option<crate::polkit::Request>,
     auth_queue: Vec<crate::polkit::Request>,
@@ -1162,7 +1169,6 @@ impl App {
             maker: crate::maker::Host::new(),
             thumbs: crate::thumbs::Thumbs::start(wake.try_clone().expect("wake"), 640),
             blur: crate::blur::Blur::new(),
-            saver: crate::saver::Saver::new(),
             displays_at: None,
             auth: None,
             auth_queue: Vec::new(),
@@ -1230,6 +1236,10 @@ impl App {
             look,
             look_stamp,
             look_changed: theme::watch(&wake),
+            wall_asked: String::new(),
+            cursor: Default::default(),
+            saver: Default::default(),
+            wall_frame: std::sync::mpsc::channel(),
             sound: daemon::State { kbd_level: -1, ..Default::default() },
             night: (false, false, String::new()),
             night_at: None,
@@ -1333,6 +1343,8 @@ impl App {
             snip_acts: Rc::new(RefCell::new(Vec::new())),
             wake,
         };
+        // A face login at the login screen gave the keyring no password.
+        crate::lock::keyring_unlock();
         app.refresh_hypr();
         app.refresh_look();
         app.refresh_second();
@@ -1343,6 +1355,9 @@ impl App {
     /// How long the loop may sleep before something here is due.
     pub fn next_tick(&self) -> Duration {
         let mut d = Duration::from_secs(1).saturating_sub(self.last_tick.elapsed());
+        if let Some(c) = self.cursor.due() {
+            d = d.min(c);
+        }
         for (_, until) in &self.toast_list {
             if let Some(t) = until {
                 d = d.min(t.saturating_duration_since(Instant::now()));
@@ -1382,6 +1397,11 @@ impl App {
         let mut hypr_changed = false;
         while let Ok(line) = self.hypr_rx.try_recv() {
             hypr_changed = true;
+            // A reload puts hyprland.lua's values back under the battery saver.
+            if line.starts_with("configreloaded") {
+                self.saver.reloaded();
+                self.sync_saver();
+            }
             if self.overview.open && ["movewindow", "openwindow", "closewindow", "workspace", "createworkspace", "destroyworkspace", "changefloatingmode"].iter().any(|k| line.starts_with(k)) {
                 self.overview_refresh = Some(Instant::now() + Duration::from_millis(120));
             }
@@ -1390,10 +1410,6 @@ impl App {
             // away, "ADDRESS,0" brings it back.
             // When each window opened: an app that starts out asking to be
             // maximised is left as the layout has it.
-            // A reload puts hyprland.lua's values back underneath what the battery saver changed.
-            if line.starts_with("configreloaded") {
-                self.saver.reloaded();
-            }
             // A screen added, removed or woken: Hyprland gives it its automatic scale again, so
             // what Settings holds for it (scale, colour, position) is sent again a moment after.
             if line.starts_with("monitoradded") || line.starts_with("monitorremoved") {
@@ -1479,6 +1495,23 @@ impl App {
                         ev["entries"].as_array().cloned().unwrap_or_default(),
                     );
                     self.refresh_clip();
+                    continue;
+                }
+                // Accent from wallpaper: the daemon's colours for the picture
+                // asked about (a late answer about another one is dropped).
+                Some("wp-accent") => {
+                    if ev["path"].as_str() == Some(self.wall_asked.as_str()) {
+                        let (light, dark) = (ev["light"].as_str().unwrap_or(""), ev["dark"].as_str().unwrap_or(""));
+                        if ev["error"].is_string() || light.is_empty() || dark.is_empty() {
+                            eprintln!("accent from wallpaper: {}", ev["error"].as_str().unwrap_or("no colour"));
+                            theme::set("wallAccentLight", json!(""));
+                            theme::set("wallAccentDark", json!(""));
+                        } else {
+                            theme::set("wallAccentLight", json!(light));
+                            theme::set("wallAccentDark", json!(dark));
+                        }
+                        theme::set("wallAccentFor", json!(self.wall_source_key()));
+                    }
                     continue;
                 }
                 Some("net-done") => {
@@ -1786,6 +1819,10 @@ impl App {
         self.step_switcher(shell, qh);
         self.step_overview(shell, qh);
         self.step_capture(shell, qh);
+        self.wall_frames();
+        if self.cursor.due().is_some_and(|d| d.is_zero()) {
+            self.cursor.step(&self.look, &theme::raw());
+        }
         self.step_osd(shell, dt);
         if self.ident_until.is_some_and(|t| Instant::now() >= t) {
             self.ident_until = None;
@@ -1824,8 +1861,13 @@ impl App {
             if stamp != self.look_stamp {
                 self.look_stamp = stamp;
                 self.look = theme::load();
+                if self.saver.calm {
+                    self.look.motion.speed = 0.0;
+                }
                 self.refresh_look();
                 self.refresh_extras();
+                // Settings → Power may have changed what the saver does.
+                self.sync_saver();
             }
             if tick {
                 self.refresh_second();
@@ -2528,6 +2570,10 @@ impl App {
         // Settings may have sent rules of its own with the change.
         self.blur.stale();
         let raw = theme::raw();
+        // The theme carried out to kitty, KDE apps, the browser, Spotify…
+        crate::outward::sync_soon(&self.look, &raw);
+        self.wall_accent(&raw);
+        self.cursor.follow(&self.look, &raw);
         for b in &mut self.bars {
             let us = self.look.screen_scale(&b.monitor);
             theme_into!(b.bar, &self.look, us);
@@ -3124,11 +3170,6 @@ impl App {
             self.displays_at = None;
             extras::spawn(&["hyprshell-settings", "--apply"]);
         }
-        // Battery saver: the compositor, the power profile and the shell's own motion.
-        if self.saver.tick(&theme::raw()) {
-            self.look = theme::load();
-            self.refresh_look();
-        }
         self.sync_idle();
         self.sync_gamma();
         if self.ddc_asked != self.bars.len() {
@@ -3164,6 +3205,7 @@ impl App {
         let (time, date) = clock(self.look.clock24);
         let battery = sys::battery();
         self.battery_now = battery.as_ref().map(|b| (b.percent, b.charging));
+        self.sync_saver();
         timers::tick(self.look.clock24);
         let tv = timers::view();
         let soonest: Option<(i64, bool)> = tv
@@ -5211,8 +5253,91 @@ impl App {
         }
     }
 
+    /// A video wallpaper's frame, made: asked about.
+    fn wall_frames(&mut self) {
+        while let Ok((video, frame)) = self.wall_frame.1.try_recv() {
+            if video == self.wall_source_key() {
+                self.wall_asked = frame.clone();
+                self.daemon.send(json!({ "cmd": "wp-accent", "path": frame }));
+            }
+        }
+    }
+
+    /// What the accent is taken from: theme.json's live wallpaper (a video)
+    /// or its picture; "" for the gradient and the drawn ones, which have
+    /// no picture to take a colour from.
+    fn wall_source_key(&self) -> String {
+        let raw = theme::raw();
+        let live = raw["liveWallpaper"].as_str().unwrap_or("");
+        if !live.is_empty() {
+            return live.to_string();
+        }
+        raw["wallpaper"].as_str().unwrap_or("").to_string()
+    }
+
+    /// Accent from wallpaper (WallpaperAccent.qml): asks the daemon for the
+    /// picture's colours whenever the picture changes, while it is on. A
+    /// video is asked about by a frame of it, which ffmpeg makes on a thread.
+    fn wall_accent(&mut self, raw: &serde_json::Value) {
+        self.wall_frames();
+        if !raw["accentFromWallpaper"].as_bool().unwrap_or(false) {
+            return;
+        }
+        let source = self.wall_source_key();
+        let known = raw["wallAccentFor"].as_str() == Some(source.as_str()) && !raw["wallAccentLight"].as_str().unwrap_or("").is_empty();
+        if source.is_empty() {
+            if !raw["wallAccentLight"].as_str().unwrap_or("").is_empty() {
+                theme::set("wallAccentLight", json!(""));
+                theme::set("wallAccentDark", json!(""));
+                theme::set("wallAccentFor", json!(""));
+            }
+            return;
+        }
+        if known || self.wall_asked == source || self.wall_asked.ends_with(&format!("{:x}.png", fnv(&source))) {
+            return;
+        }
+        let video = !raw["liveWallpaper"].as_str().unwrap_or("").is_empty();
+        if !video {
+            self.wall_asked = source.clone();
+            self.daemon.send(json!({ "cmd": "wp-accent", "path": source }));
+            return;
+        }
+        let cache = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+        let frame = cache.join("hyprshell").join(format!("wall-accent-{:x}.png", fnv(&source)));
+        self.wall_asked = frame.to_string_lossy().to_string();
+        let tx = self.wall_frame.0.clone();
+        let mut wake = self.wake.try_clone().expect("wake");
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(frame.parent().unwrap_or(std::path::Path::new("/")));
+            // A couple of seconds in, past any fade from black.
+            let ok = frame.exists()
+                || std::process::Command::new("ffmpeg")
+                    .args(["-nostdin", "-loglevel", "error", "-y", "-ss", "2", "-i", &source, "-frames:v", "1", "-vf", "scale=640:-2"])
+                    .arg(&frame)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if ok {
+                let _ = tx.send((source, frame.to_string_lossy().to_string()));
+                let _ = std::io::Write::write_all(&mut wake, b"!");
+            }
+        });
+    }
+
+    /// Battery saver, from the power supply and the theme. Its "still"
+    /// setting holds the shell's own motion, as an animation speed of 0.
+    fn sync_saver(&mut self) {
+        let was = self.saver.calm;
+        self.saver.sync(&theme::raw(), sys::on_mains(), self.battery_now.map(|b| b.0));
+        if self.saver.calm != was {
+            self.reload_look();
+        }
+    }
+
     fn reload_look(&mut self) {
         self.look = theme::load();
+        if self.saver.calm {
+            self.look.motion.speed = 0.0;
+        }
         self.look_stamp = theme::modified();
         self.refresh_look();
         self.refresh_extras();
@@ -6772,4 +6897,9 @@ mod wifi_shown_tests {
         // Nothing asked: what it says.
         assert!(wifi_shown(None, true, t0));
     }
+}
+
+/// A short, stable name for a path (FNV-1a), for files kept about it.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
