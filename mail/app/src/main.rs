@@ -375,7 +375,6 @@ impl Mail {
     }
 
     fn go(&mut self, view: &str, account: &str, folder: &str, cx: &mut Context<Self>) {
-        self.rail_open = false;
         self.place = Place { view: view.into(), account: account.into(), folder: folder.into() };
         self.query.clear();
         self.search.update(cx, |s, cx| s.set_text("", cx));
@@ -686,16 +685,6 @@ impl Mail {
             let active = p.view == v && p.folder.is_empty() && p.account.is_empty() && self.query.is_empty();
             col = col.child(self.rail_row(format!("rv_{v}"), g, l.into(), count, active, v.into(), String::new(), String::new(), cx));
         }
-        let settings_active = p.view == "settings";
-        let settings_row = div().id("rv_settings").h(px(34.0)).mx(px(8.0)).mt(px(10.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
-            .on_hover(cx.listener(|m, h: &bool, _w, cx| {
-                if *h { m.hovered = Some("rv_settings".into()) } else if m.hov("rv_settings") { m.hovered = None }
-                cx.notify();
-            }))
-            .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_settings(cx)))
-            .child(icons::icon("settings", 17.0, if settings_active { t.accent } else { t.ink2 }, t.accent, !settings_active, false))
-            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings"));
-        col = col.child(settings_row);
         // Each account, with its own folders.
         let accounts = self.accounts.clone();
         for a in accounts {
@@ -727,7 +716,30 @@ impl Mail {
                 col = col.child(self.rail_row(format!("rf_{aid}_{path}"), glyph, fname, if role == "trash" || role == "sent" || role == "drafts" { 0 } else { unread }, active, "folder".into(), aid.clone(), path, cx));
             }
         }
-        div().id("rail").w(px(RAIL)).h_full().flex_none().border_r_1().border_color(t.rule).overflow_y_scroll().child(col)
+        let settings_row = {
+            let settings_active = p.view == "settings";
+            div().id("rv_settings").h(px(36.0)).mx(px(8.0)).my(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
+                .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                    if *h { m.hovered = Some("rv_settings".into()) } else if m.hov("rv_settings") { m.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_settings(cx)))
+                .child(icons::icon("settings", 17.0, if settings_active { t.accent } else { t.ink2 }, t.accent, !settings_active, false))
+                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings"))
+        };
+        let compose = div().id("rv_compose").h(px(40.0)).mx(px(10.0)).mt(px(12.0)).mb(px(4.0)).rounded_full().flex_none().flex().items_center().justify_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+            .bg(if self.hov("rv_compose") { t.sel } else { t.hover }).text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
+            .on_hover(cx.listener(|m, h: &bool, _w, cx| {
+                if *h { m.hovered = Some("rv_compose".into()) } else if m.hov("rv_compose") { m.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
+            .child(icons::icon("pen", 16.0, t.ink2, t.accent, false, false))
+            .child("Compose");
+        div().id("rail").w(px(RAIL)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
+            .child(compose)
+            .child(div().id("rail_scroll").flex_1().min_h_0().overflow_y_scroll().child(col))
+            .child(div().flex_none().border_t_1().border_color(t.rule).child(settings_row))
     }
 
     // ── the list ─────────────────────────────────────────────────────────
@@ -1219,35 +1231,26 @@ impl Mail {
         let item = self.items.iter().find(|i| i["id"].as_i64() == Some(id)).cloned().unwrap_or(json!({}));
         let starred = item["anyFlagged"] == true || item["flagged"] == true;
         let unread = item["unreadCount"].as_i64().unwrap_or(0) > 0;
-        let toolbar = div().flex().items_center().gap(px(2.0))
+        let toolbar = div().flex_1().flex().items_center().gap(px(2.0))
+            .children(self.single.then(|| self.tool("a_back", "chevronLeft", false, false, cx, |m, _w, cx| { m.open = None; m.thread.clear(); m.snooze_menu = false; cx.notify(); })))
+            .children(self.single.then(|| div().w(px(8.0))))
             .child(self.tool("a_archive", "package", false, false, cx, |m, _w, cx| m.act("archive", json!({}), Some("Archived"), cx)))
             .child(self.tool("a_trash", "trash", true, false, cx, |m, _w, cx| m.act("trash", json!({}), Some("Moved to the bin"), cx)))
             .child(self.tool("a_spam", "shield", false, false, cx, |m, _w, cx| m.act("spam", json!({}), Some("Marked as junk"), cx)))
-            .child(self.tool("a_snooze", "alarm", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; cx.notify(); }))
-            .child(div().w(px(8.0)))
+            .child(div().w(px(14.0)))
+            .child(self.tool("a_unread", "mail", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx)))
             .child(self.tool("a_star", "star", false, starred, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "flagged", "value": !starred }), None, cx)))
-            .child(self.tool("a_unread", "eye", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx)));
+            .child(self.tool("a_snooze", "alarm", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; cx.notify(); }));
+        let replies = div().flex().items_center().gap(px(2.0))
+            .child(self.tool("p_reply", "cornerDownLeft", false, false, cx, |m, _w, cx| m.reply(false, cx)))
+            .child(self.tool("p_replyall", "chat", false, false, cx, |m, _w, cx| m.reply(true, cx)))
+            .child(self.tool("p_forward", "chevronRight", false, false, cx, |m, _w, cx| m.forward(cx)));
         let msgs: Vec<Value> = self.thread.clone();
-        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0));
+        let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0))
+            .child(div().pt(px(16.0)).pb(px(4.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject.clone()));
         for m in &msgs {
             cards = cards.child(self.card(m, cx));
         }
-        let pill = |this: &mut Mail, id: &'static str, glyph: &'static str, label: &'static str, cx: &mut Context<Mail>, act: fn(&mut Mail, &mut Context<Mail>)| {
-            let over = this.hov(id);
-            div().id(id).h(px(36.0)).px(px(16.0)).rounded_full().flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
-                .bg(if over { t.sel } else { t.hover }).text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
-                .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
-                    if *h { m.hovered = Some(id.into()) } else if m.hov(id) { m.hovered = None }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| act(m, cx)))
-                .child(icons::icon(glyph, 16.0, t.ink2, t.accent, false, false))
-                .child(label)
-        };
-        let reply = pill(self, "p_reply", "cornerDownLeft", "Reply", cx, |m, cx| m.reply(false, cx));
-        let reply_all = pill(self, "p_replyall", "chat", "Reply all", cx, |m, cx| m.reply(true, cx));
-        let forward = pill(self, "p_forward", "chevronRight", "Forward", cx, |m, cx| m.forward(cx));
-        cards = cards.child(div().flex().gap(px(8.0)).pt(px(6.0)).child(reply).child(reply_all).child(forward));
         let snoozed = item["snoozedUntil"].as_i64().is_some();
         let snooze_el = if self.snooze_menu {
             let menu = self.later_menu("sn_", cx, |m, at, cx| {
@@ -1264,12 +1267,7 @@ impl Mail {
             None
         };
         div().flex_1().min_w_0().h_full().flex().flex_col().relative()
-            .child(
-                div().flex_none().px(px(if self.single { 12.0 } else { 24.0 })).pt(px(16.0)).pb(px(12.0)).flex().flex_wrap().items_start().gap(px(12.0))
-                    .children(self.single.then(|| self.tool("a_back", "chevronLeft", false, false, cx, |m, _w, cx| { m.open = None; m.thread.clear(); m.snooze_menu = false; cx.notify(); })))
-                    .child(div().flex_1().min_w(px(140.0)).text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(subject))
-                    .child(toolbar),
-            )
+            .child(div().h(px(56.0)).flex_none().px(px(12.0)).flex().items_center().gap(px(8.0)).border_b_1().border_color(t.rule).child(toolbar).child(replies))
             .child(div().id("reader").flex_1().overflow_y_scroll().track_scroll(&self.reader_scroll).child(cards))
             .children(snooze_el)
             .into_any_element()
@@ -1284,10 +1282,10 @@ impl Render for Mail {
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
         self.win_w = ww;
-        let show_rail = ww >= 1000.0 || self.rail_open;
-        self.single = ww - if show_rail { RAIL } else { 0.0 } - LIST < 440.0;
+        let show_rail = true;
+        self.single = ww - RAIL - LIST < 440.0;
         {
-            let reader_w = if self.single { ww } else { ww - if ww >= 1000.0 || self.rail_open { RAIL } else { 0.0 } - LIST };
+            let reader_w = if self.single { ww - RAIL } else { ww - RAIL - LIST };
             let w = (((reader_w - 48.0 - 34.0).max(240.0) / 8.0).floor() * 8.0) as u32;
             self.html_scale = window.scale_factor();
             if w != self.html_width {
@@ -1330,21 +1328,8 @@ impl Render for Mail {
                 }
             }))
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if window.is_window_active() { t.accent } else { t.ink3 }))
-            .children((ww < 1000.0).then(|| self.tool("t_rail", "list", false, self.rail_open, cx, |m, _w, cx| { m.rail_open = !m.rail_open; cx.notify(); })))
             .child(icons::icon("mail", 20.0, t.ink2, t.accent, false, false))
             .children((ww >= 720.0).then(|| div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail")))
-            .child(
-                div().id("t_write").h(px(30.0)).px(px(14.0)).rounded_full().bg(if self.hov("t_write") { crate::theme_mix(t.accent) } else { t.accent }).flex().items_center().gap(px(7.0)).cursor(CursorStyle::PointingHand)
-                    .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent)
-                    .on_hover(cx.listener(|m, h: &bool, _w, cx| {
-                        if *h { m.hovered = Some("t_write".into()) } else if m.hov("t_write") { m.hovered = None }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
-                    .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
-                    .child(icons::icon("plus", 15.0, t.on_accent, t.on_accent, true, false))
-                    .child("Write"),
-            )
             .child(div().flex_1())
             .child(
                 div().w(px((ww * 0.32).clamp(150.0, 340.0))).flex_shrink().min_w_0().h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
@@ -1419,7 +1404,7 @@ impl Render for Mail {
                 let mut row = div().flex_1().min_h_0().flex().children(show_rail.then_some(rail));
                 if !self.single {
                     row = row.child(list).child(reader);
-                } else if reading && !(show_rail && ww - RAIL < 440.0) {
+                } else if reading {
                     row = row.child(reader);
                 } else {
                     row = row.child(list);
