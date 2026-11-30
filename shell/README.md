@@ -46,15 +46,16 @@ Run it again after pulling a new version.
 
 | What | Where |
 | --- | --- |
-| Settings, written as you change them | `~/.config/quickshell/hyprshell/theme.json` |
-| Helper scripts | `~/.config/quickshell/hyprshell/scripts/` |
-| The daemon and cursor builder | `~/.config/quickshell/hyprshell/bin/` |
+| Settings, written as you change them | `~/.config/hyprshell/theme.json` |
+| Helper scripts | `~/.config/hyprshell/scripts/` |
+| The daemon and cursor builder | `~/.config/hyprshell/bin/` |
 | The shell and Settings binaries | `~/.local/share/hyprshell/rust/bin/` |
 | The shell's log | `$XDG_RUNTIME_DIR/hyprshell-rs.log` |
 
-The `quickshell` in those paths is historical: an earlier version of the shell
-was written for Quickshell, and the folder kept its name so settings carried
-over. Nothing here uses Quickshell any more.
+Settings from an older install lived in `~/.config/quickshell/hyprshell/`.
+`start-shell.sh` and `install.sh` copy `theme.json`, `icons.json`,
+`shortcuts.json`, the colour files, `scripts/` and `bin/` across the first time,
+without overwriting anything and leaving the old folder as it was.
 
 ## How shortcuts reach the shell
 

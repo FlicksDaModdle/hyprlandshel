@@ -128,7 +128,7 @@ if [ "$status" = 1 ]; then
         note "${dir#$ROOT} is empty — your shell fills it within a minute of starting (restart it if it has been longer)"
     else
         did "your theme was last copied for the greeter $(date -d "@$(stat -c %Y "$dir/theme.json")" '+%a %H:%M' 2>/dev/null)"
-        mine=$(getent passwd "$me" | cut -d: -f6)/.config/quickshell/hyprshell/theme.json
+        mine=$(getent passwd "$me" | cut -d: -f6)/.config/hyprshell/theme.json
         a=$(sed -n 's/^[[:space:]]*"accent":[[:space:]]*\(-\{0,1\}[0-9]*\).*/\1/p' "$dir/theme.json" | head -n1)
         b=$(sed -n 's/^[[:space:]]*"accent":[[:space:]]*\(-\{0,1\}[0-9]*\).*/\1/p' "$mine" 2>/dev/null | head -n1)
         if [ -n "$b" ] && [ "$a" != "$b" ]; then
@@ -173,11 +173,11 @@ greeter_user() {
 
 copy_theme() {
     gu=$1
-    mkdir -p "$STATE/config/quickshell/hyprshell"
+    mkdir -p "$STATE/config/hyprshell"
     if [ -n "$PERSON" ]; then
-        src="$(home_of "$PERSON")/.config/quickshell/hyprshell/theme.json"
+        src="$(home_of "$PERSON")/.config/hyprshell/theme.json"
         if [ -f "$src" ]; then
-            cp "$src" "$STATE/config/quickshell/hyprshell/theme.json"
+            cp "$src" "$STATE/config/hyprshell/theme.json"
             did "your theme (accent, light or dark, fonts, rounding) from $src"
         else
             note "no theme.json for $PERSON yet — the greeter starts with the default look"

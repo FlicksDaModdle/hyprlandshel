@@ -25,7 +25,7 @@ Then **restart Firefox**.
 | `doctor.sh` | why it is not themed yet — walks the chain and names the broken link |
 
 The colours are not in any of these. The shell writes them to
-`~/.config/quickshell/hyprshell/firefox-colors.css` and the stylesheets
+`~/.config/hyprshell/firefox-colors.css` and the stylesheets
 import it — the same split kitty's palette uses, so the part you might
 edit stays where you left it and the part the shell owns is rewritten
 underneath. Change the accent in Settings and this changes with it.

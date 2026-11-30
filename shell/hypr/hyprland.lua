@@ -348,7 +348,7 @@ hl.on("hyprland.start", function()
     -- Settings → Login screen → Keyring) opens it — here, at once, before
     -- Mail and the rest ask for it and put up an unlock window. Nothing
     -- happens when none is kept. The shell tries again as it starts.
-    hl.exec_cmd([[f="$HOME/.config/quickshell/hyprshell/scripts/face-keyring.sh"; [ -s "${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/keyring.cred" ] && [ -f "$f" ] && exec bash "$f" --unlock >/dev/null 2>&1]])
+    hl.exec_cmd([[f="$HOME/.config/hyprshell/scripts/face-keyring.sh"; [ -s "${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/keyring.cred" ] && [ -f "$f" ] && exec bash "$f" --unlock >/dev/null 2>&1]])
     -- The programs set to start at login (~/.config/autostart and
     -- /etc/xdg/autostart — the list the task manager's Startup apps view
     -- edits). Desktops like GNOME and KDE run these themselves; Hyprland
@@ -485,8 +485,8 @@ local shell_layers = {
 }
 for name, xray in pairs(shell_layers) do
     hl.layer_rule({
-        name         = "blur-quickshell-" .. name,
-        match        = { namespace = "^quickshell:" .. name .. "$" },
+        name         = "blur-hyprshell-" .. name,
+        match        = { namespace = "^hyprshell:" .. name .. "$" },
         blur         = true,
         ignore_alpha = 0.15,
         xray         = xray,
@@ -496,8 +496,8 @@ end
 -- The password prompt: blurred behind its card only. The dimming around it
 -- is drawn at 0.3 alpha, under this cut-off; the card never goes below 0.44.
 hl.layer_rule({
-    name         = "blur-quickshell-polkit",
-    match        = { namespace = "^quickshell:polkit$" },
+    name         = "blur-hyprshell-polkit",
+    match        = { namespace = "^hyprshell:polkit$" },
     blur         = true,
     ignore_alpha = 0.38,
 })
@@ -507,7 +507,7 @@ hl.layer_rule({
 -- over the first, and the dock flickers at both ends.
 pcall(hl.layer_rule, {
     name    = "launcher-no-anim",
-    match   = { namespace = "^quickshell:launcher$" },
+    match   = { namespace = "^hyprshell:launcher$" },
     no_anim = true,
 })
 
@@ -515,7 +515,7 @@ pcall(hl.layer_rule, {
 -- nothing, and it must not animate on every reload.
 hl.layer_rule({
     name     = "wallpaper-no-anim",
-    match    = { namespace = "^quickshell:wallpaper$" },
+    match    = { namespace = "^hyprshell:wallpaper$" },
     animation = "fade",
 })
 
@@ -828,13 +828,13 @@ hl.window_rule({
 -- floats Settings itself if it ever arrives tiled.
 pcall(hl.window_rule, {
     name   = "hyprshell-own-windows",
-    match  = { class = "^(org\\.quickshell)$" },
+    match  = { class = "^(org\\.hyprshell)$" },
     float  = true,
     center = true,
 })
 pcall(hl.window_rule, {
     name  = "hyprshell-settings-size",
-    match = { class = "^(org\\.quickshell)$", title = "^(Settings)$" },
+    match = { class = "^(org\\.hyprshell)$", title = "^(Settings)$" },
     size  = { 900, 620 },
 })
 

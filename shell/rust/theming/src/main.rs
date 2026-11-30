@@ -170,7 +170,7 @@ fn config_home() -> PathBuf {
 /// theme.json, the one file every part of the shell reads (the Quickshell folder it has always
 /// lived in, which is only a name).
 fn theme_path() -> PathBuf {
-    config_home().join("quickshell/hyprshell/theme.json")
+    config_home().join("hyprshell/theme.json")
 }
 
 fn read_theme() -> Value {
@@ -517,7 +517,7 @@ fn cursor_tool() -> Option<PathBuf> {
         at.push(dir.join("hyprshell-cursors"));
     }
     at.push(data_home().join("hyprshell/rust/bin/hyprshell-cursors"));
-    at.push(config_home().join("quickshell/hyprshell/bin/hyprshell-cursors"));
+    at.push(config_home().join("hyprshell/bin/hyprshell-cursors"));
     if let Some(path) = std::env::var_os("PATH") {
         at.extend(std::env::split_paths(&path).map(|d| d.join("hyprshell-cursors")));
     }

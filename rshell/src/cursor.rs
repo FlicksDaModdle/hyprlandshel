@@ -29,7 +29,7 @@ fn tool() -> Option<PathBuf> {
             places.push(d.join("hyprshell-cursors"));
         }
     }
-    places.push(env_dir("XDG_CONFIG_HOME", ".config").join("quickshell/hyprshell/bin/hyprshell-cursors"));
+    places.push(env_dir("XDG_CONFIG_HOME", ".config").join("hyprshell/bin/hyprshell-cursors"));
     places.push(env_dir("XDG_DATA_HOME", ".local/share").join("hyprshell/rust/bin/hyprshell-cursors"));
     if let Some(path) = std::env::var_os("PATH") {
         places.extend(std::env::split_paths(&path).map(|d| d.join("hyprshell-cursors")));

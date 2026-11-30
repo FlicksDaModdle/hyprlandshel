@@ -1,4 +1,4 @@
-//! The shell's palette, from `~/.config/quickshell/hyprshell/theme.json` —
+//! The shell's palette, from `~/.config/hyprshell/theme.json` —
 //! the same file and the same rules as the Qt apps' Appearance.qml, so a
 //! Rust app and a Qt one side by side are the same colours.
 
@@ -37,7 +37,7 @@ pub struct Palette {
 }
 
 pub fn theme_path() -> PathBuf {
-    crate::config_dir().join("quickshell/hyprshell/theme.json")
+    crate::config_dir().join("hyprshell/theme.json")
 }
 
 fn hex(s: &str) -> Option<Color> {

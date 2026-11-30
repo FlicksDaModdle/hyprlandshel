@@ -17,7 +17,7 @@ QtObject {
 
     // ── the shell's theme, if it is installed ─────────────────────────────
     readonly property string themePath:
-        Sys.configDir() + "/quickshell/hyprshell/theme.json"
+        Sys.configDir() + "/hyprshell/theme.json"
 
     property var theme: ({})
 

@@ -38,7 +38,7 @@ export const Theme = {
     if (own) return own;
     const env = Services.env;
     const base = env.get("XDG_CONFIG_HOME") || (env.get("HOME") + "/.config");
-    return base + "/quickshell/hyprshell/firefox-colors.css";
+    return base + "/hyprshell/firefox-colors.css";
   },
 
   async check() {

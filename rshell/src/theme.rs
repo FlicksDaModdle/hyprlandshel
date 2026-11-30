@@ -1,5 +1,5 @@
 //! The shell's look, from the same theme.json the Quickshell shell keeps
-//! ($XDG_CONFIG_HOME/quickshell/hyprshell/theme.json), worked out the way
+//! ($XDG_CONFIG_HOME/hyprshell/theme.json), worked out the way
 //! config/Appearance.qml does: light, dark or by the hour; the accent
 //! preset, a custom one or the wallpaper's; translucency, rounding, the
 //! text size and the bar's own sizes. Read again whenever the file changes,
@@ -127,7 +127,7 @@ pub fn path() -> PathBuf {
     let cfg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    cfg.join("quickshell/hyprshell/theme.json")
+    cfg.join("hyprshell/theme.json")
 }
 
 /// Watches theme.json (its folder: Settings replaces the file whole, by

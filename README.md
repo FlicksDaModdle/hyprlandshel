@@ -116,9 +116,10 @@ goes wrong there, switch to a text console (`Ctrl+Alt+F2`), log in, and run
 ## Using it
 
 - **Settings:** `Super + ,`. Every setting is written to
-  `~/.config/quickshell/hyprshell/theme.json` the moment you change it, and the
-  shell, the apps and the terminal follow. (The folder name is a leftover from
-  an earlier version of the shell; nothing in it needs Quickshell.)
+  `~/.config/hyprshell/theme.json` the moment you change it, and the
+  shell, the apps and the terminal follow. (Settings from an older install,
+  in `~/.config/quickshell/hyprshell/`, are copied across the first time the
+  shell starts.)
 - **Launcher:** tap `Super`. Right-click a result to pin it
   to the dock or hide it from search.
 - **Dock:** drag apps to rearrange them; right-click for the menu.

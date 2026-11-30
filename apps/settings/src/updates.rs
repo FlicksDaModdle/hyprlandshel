@@ -27,7 +27,7 @@ pub struct Updates {
 }
 
 pub fn script() -> PathBuf {
-    hyprshell_kit::config_dir().join("quickshell/hyprshell/scripts/hyprshell-update.py")
+    hyprshell_kit::config_dir().join("hyprshell/scripts/hyprshell-update.py")
 }
 fn done_file() -> PathBuf {
     let state = std::env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| hyprshell_kit::home().join(".local/state"));

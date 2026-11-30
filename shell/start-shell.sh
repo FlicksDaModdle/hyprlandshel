@@ -5,6 +5,20 @@
 # shell's own folder; hyprland.lua starts the shell through it.
 set -u
 
+# Settings used to live in ~/.config/quickshell/hyprshell (an earlier version of
+# the shell ran on Quickshell). Copied across once, never overwriting, and the
+# old folder is left as it is.
+migrate_config() {
+    _c="${XDG_CONFIG_HOME:-$HOME/.config}"
+    _old="$_c/quickshell/hyprshell"; _new="$_c/hyprshell"
+    [ -d "$_old" ] && [ ! -L "$_old" ] && [ ! -e "$_new/theme.json" ] || return 0
+    mkdir -p "$_new" || return 0
+    for _f in "$_old"/*.json "$_old"/*.css; do [ -f "$_f" ] && cp -pn "$_f" "$_new/"; done
+    for _d in scripts bin; do [ -d "$_old/$_d" ] && cp -an "$_old/$_d" "$_new/" 2>/dev/null; done
+    return 0
+}
+migrate_config
+
 # The environment the shell needs, however this was started — from
 # hyprland.lua, which sets it too, or by hand, which didn't, and left a shell
 # with NVIDIA's EGL driver loaded and glibc keeping every freed page:

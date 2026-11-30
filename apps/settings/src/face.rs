@@ -298,7 +298,7 @@ pub fn parse_howdy_looks(text: &str) -> Option<Vec<Look>> {
 // ── the helper, through pkexec ───────────────────────────────────────────
 
 pub fn script_dir() -> PathBuf {
-    hyprshell_kit::config_dir().join("quickshell/hyprshell/scripts")
+    hyprshell_kit::config_dir().join("hyprshell/scripts")
 }
 
 pub fn script() -> PathBuf {

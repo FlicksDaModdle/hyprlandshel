@@ -30,7 +30,7 @@ head1(){ printf '\n%s%s%s\n' "$BOLD" "$1" "$RST"; }
 BROKEN=0
 SRC="$(cd "$(dirname "$0")" && pwd)"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
-COLORS="$CONF/quickshell/hyprshell/firefox-colors.css"
+COLORS="$CONF/hyprshell/firefox-colors.css"
 PREF='toolkit.legacyUserProfileCustomizations.stylesheets'
 
 # ── 1. the palette the shell writes ───────────────────────────────────
@@ -233,7 +233,7 @@ palette_scheme=""
 [ -f "$COLORS" ] && palette_scheme=$(sed -n 's/.*color-scheme: *\([a-z]*\);.*/\1/p' "$COLORS" | head -1)
 
 shell_theme=""
-tj="$CONF/quickshell/hyprshell/theme.json"
+tj="$CONF/hyprshell/theme.json"
 [ -f "$tj" ] && shell_theme=$(sed -n 's/.*"theme" *: *"\([a-z]*\)".*/\1/p' "$tj" | head -1)
 
 gtk_scheme=""

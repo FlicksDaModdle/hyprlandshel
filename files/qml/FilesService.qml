@@ -470,7 +470,7 @@ QtObject {
         return parts[parts.length - 1] || "/";
     }
 
-    // "~/.config/quickshell" rather than the full path, for the breadcrumb.
+    // "~/.config/hyprshell" rather than the full path, for the breadcrumb.
     function pretty(path) {
         if (path === root.home) return "~";
         if (path.indexOf(root.home + "/") === 0) return "~" + path.slice(root.home.length);

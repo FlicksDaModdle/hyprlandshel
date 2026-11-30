@@ -80,7 +80,7 @@ fn remember_colour(c: &mut Ctx, name: &str, patch: Value) {
 
 /// scripts/edid-caps.py: what each panel says it can do.
 pub fn edid_caps() -> Map<String, Value> {
-    let script = hyprshell_kit::config_dir().join("quickshell/hyprshell/scripts/edid-caps.py");
+    let script = hyprshell_kit::config_dir().join("hyprshell/scripts/edid-caps.py");
     std::process::Command::new("python3")
         .arg(script)
         .stderr(std::process::Stdio::null())

@@ -37,13 +37,13 @@ fn rules(mode: &str, windows: bool) -> String {
             _ => n == "bar" || n == "dock" || windows,
         };
         lua += &format!(
-            "hl.layer_rule({{ name = \"blur-quickshell-{n}\", match = {{ namespace = \"^quickshell:{n}$\" }}, blur = true, ignore_alpha = 0.15, xray = {} }}) ",
+            "hl.layer_rule({{ name = \"blur-hyprshell-{n}\", match = {{ namespace = \"^hyprshell:{n}$\" }}, blur = true, ignore_alpha = 0.15, xray = {} }}) ",
             !live
         );
     }
     // The password prompt's card: blurred behind it only; the dimming round
     // it is drawn under this cut-off.
-    lua += "hl.layer_rule({ name = \"blur-quickshell-polkit\", match = { namespace = \"^quickshell:polkit$\" }, blur = true, ignore_alpha = 0.38 }) ";
+    lua += "hl.layer_rule({ name = \"blur-hyprshell-polkit\", match = { namespace = \"^hyprshell:polkit$\" }, blur = true, ignore_alpha = 0.38 }) ";
     lua
 }
 
@@ -111,11 +111,11 @@ mod tests {
 
     #[test]
     fn menus_blur_live_only_with_windows_under_them() {
-        assert!(rules("auto", false).contains("quickshell:panel$\" }, blur = true, ignore_alpha = 0.15, xray = true"));
-        assert!(rules("auto", true).contains("quickshell:panel$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
+        assert!(rules("auto", false).contains("hyprshell:panel$\" }, blur = true, ignore_alpha = 0.15, xray = true"));
+        assert!(rules("auto", true).contains("hyprshell:panel$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
         // The bar and dock are always live in auto.
-        assert!(rules("auto", false).contains("quickshell:bar$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
-        assert!(rules("wallpaper", true).contains("quickshell:bar$\" }, blur = true, ignore_alpha = 0.15, xray = true"));
-        assert!(rules("live", false).contains("quickshell:launcher$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
+        assert!(rules("auto", false).contains("hyprshell:bar$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
+        assert!(rules("wallpaper", true).contains("hyprshell:bar$\" }, blur = true, ignore_alpha = 0.15, xray = true"));
+        assert!(rules("live", false).contains("hyprshell:launcher$\" }, blur = true, ignore_alpha = 0.15, xray = false"));
     }
 }

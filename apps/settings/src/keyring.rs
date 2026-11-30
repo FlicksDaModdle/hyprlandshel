@@ -41,7 +41,7 @@ pub enum Msg {
 pub type Notify = std::sync::Arc<dyn Fn(Msg) + Send + Sync>;
 
 fn script() -> std::path::PathBuf {
-    hyprshell_kit::config_dir().join("quickshell/hyprshell/scripts/face-keyring.sh")
+    hyprshell_kit::config_dir().join("hyprshell/scripts/face-keyring.sh")
 }
 
 pub fn parse_check(text: &str) -> (i64, bool, bool, bool) {

@@ -1,6 +1,5 @@
 // Turns the shell's icon tables into icons.json for the Rust apps, so they
-// draw the same glyphs: the shell's own (shell/quickshell/modules/icons/
-// IconPaths.js) and the apps' (files/qml/IconPaths.js, which has the file
+// draw the same glyphs: the shell's own (shell/icons/IconPaths.js) and the apps' (files/qml/IconPaths.js, which has the file
 // and device glyphs), the shell's winning where both have a name.
 // Run from apps/kit:  node tools/gen-icons.mjs
 import fs from "node:fs";

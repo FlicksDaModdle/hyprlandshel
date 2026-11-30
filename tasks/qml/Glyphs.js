@@ -2,7 +2,7 @@
 
 // Which of the shell's glyphs (IconPaths.js) stands for a window class or a
 // program name. The first block is the dock's own list, kept the same so an
-// app looks the same here as it does there (shell/quickshell/config/
+// app looks the same here as it does there (the shell's config/
 // Apps.qml, glyphHints); the second covers what the dock never shows —
 // daemons, shells and the like.
 var hints = [

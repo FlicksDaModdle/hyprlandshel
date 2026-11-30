@@ -1,7 +1,7 @@
 /* Hyprshell Browser — the palette it falls back on.
  *
  * The shell writes its live palette to
- * ~/.config/quickshell/hyprshell/firefox-colors.css, and Theme.sys.mjs loads
+ * ~/.config/hyprshell/firefox-colors.css, and Theme.sys.mjs loads
  * that over this and reloads it whenever it changes. These are the concept's
  * own values, light and dark, so a browser started without the shell running
  * — or before it has written anything — still looks like itself.

@@ -25,7 +25,7 @@ set -u
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
-COLORS="$CONF/quickshell/hyprshell/firefox-colors.css"
+COLORS="$CONF/hyprshell/firefox-colors.css"
 MODE=install
 ONLY=
 

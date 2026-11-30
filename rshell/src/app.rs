@@ -994,7 +994,7 @@ impl App {
             let bar_surface = shell.add(qh, Some(output), &wl::Placement {
                 // The Quickshell bar's namespace, so hyprland.lua's layer
                 // rules (the blur behind it) apply to this one as well.
-                namespace: "quickshell:bar",
+                namespace: "hyprshell:bar",
                 layer: Layer::Top,
                 anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
                 width: 0,
@@ -1009,7 +1009,7 @@ impl App {
             panels.set_user(user_name().into());
             // The wallpaper, under everything.
             let ground = shell.add_picture(qh, Some(output), &wl::Placement {
-                namespace: "quickshell:wallpaper",
+                namespace: "hyprshell:wallpaper",
                 layer: Layer::Background,
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                 width: 0,
@@ -1058,7 +1058,7 @@ impl App {
             dock.set_tb_left(geom.tb_left);
             dock.set_pos(if geom.left { geom.edge } else { geom.head });
             let dock_surface = shell.add(qh, Some(output), &wl::Placement {
-                namespace: "quickshell:dock",
+                namespace: "hyprshell:dock",
                 layer: Layer::Top,
                 anchor: if geom.left { Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT },
                 width: if geom.left { (geom.head + geom.breadth + geom.edge) as u32 } else { 0 },
@@ -2261,7 +2261,7 @@ impl App {
                 let Ok(c) = crate::Corner::new() else { continue };
                 c.set_turn(turn);
                 let id = shell.add(qh, Some(&output), &wl::Placement {
-                    namespace: "quickshell:corners",
+                    namespace: "hyprshell:corners",
                     layer: Layer::Overlay,
                     anchor,
                     width: r,
@@ -3083,7 +3083,7 @@ impl App {
         let q = self.osk_acts.clone();
         view.on_close(move || q.borrow_mut().push(Action::OskClose));
         let id = shell.add_window(qh, adapter, Some(&output), &wl::Placement {
-            namespace: "quickshell:osk",
+            namespace: "hyprshell:osk",
             layer: Layer::Overlay,
             anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             width: 0,
@@ -4220,7 +4220,7 @@ impl App {
                 let focused = self.focused_bar();
                 let output = self.bars.get(focused).map(|b| b.output.clone());
                 self.toast_surface = Some(shell.add_window(qh, self.toast_window.clone(), output.as_ref(), &wl::Placement {
-                    namespace: "quickshell:panel",
+                    namespace: "hyprshell:panel",
                     layer: Layer::Overlay,
                     anchor: if self.look.taskbar { Anchor::BOTTOM | Anchor::RIGHT } else { Anchor::TOP | Anchor::RIGHT },
                     width,
@@ -4349,7 +4349,7 @@ impl App {
         }
         if host.panel_surface.is_none() {
             host.panel_surface = Some(shell.add_window(qh, host.panel_window.clone(), Some(&host.output), &wl::Placement {
-                namespace: "quickshell:panel",
+                namespace: "hyprshell:panel",
                 layer: Layer::Overlay,
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                 width: 0,
@@ -5507,7 +5507,7 @@ impl App {
             {
                 let output = self.bars.get(bar).map(|b| b.output.clone());
                 self.launcher.surface = Some(shell.add_window(qh, self.launcher.window.clone(), output.as_ref(), &wl::Placement {
-                    namespace: "quickshell:launcher",
+                    namespace: "hyprshell:launcher",
                     layer: Layer::Overlay,
                     anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                     width: 0,
@@ -5656,7 +5656,7 @@ impl App {
                 let bar = self.focused_bar();
                 let output = self.bars.get(bar).map(|b| b.output.clone());
                 self.prompt_surface = Some(shell.add_window(qh, self.prompt_window.clone(), output.as_ref(), &wl::Placement {
-                    namespace: "quickshell:polkit",
+                    namespace: "hyprshell:polkit",
                     layer: Layer::Overlay,
                     anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                     width: 0,
@@ -5678,7 +5678,7 @@ impl App {
         let bar = self.focused_bar();
         let output = self.bars.get(bar).map(|b| b.output.clone());
         self.maker.surface = Some(shell.add_window(qh, self.maker.window.clone(), output.as_ref(), &wl::Placement {
-            namespace: "quickshell:iconmaker",
+            namespace: "hyprshell:iconmaker",
             layer: Layer::Overlay,
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             width: 0,
@@ -5816,7 +5816,6 @@ impl App {
                         && c["hidden"] != true
                         && c["monitor"].as_i64() == mid
                         && c["workspace"]["id"].as_i64() == ws
-                        && !c["class"].as_str().unwrap_or("").to_lowercase().contains("quickshell")
                         && (c["floating"] != true || c["fullscreen"].as_i64().unwrap_or(0) > 0)
                 })
             })
@@ -5976,7 +5975,7 @@ impl App {
                 let bar = self.focused_bar();
                 let output = self.bars.get(bar).map(|b| b.output.clone());
                 self.overview.surface = Some(shell.add_window(qh, self.overview.window.clone(), output.as_ref(), &wl::Placement {
-                    namespace: "quickshell:overview",
+                    namespace: "hyprshell:overview",
                     layer: Layer::Overlay,
                     anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                     width: 0,
@@ -6005,7 +6004,7 @@ impl App {
             (true, None) => {
                 let output = self.bars.iter().find(|b| b.monitor == self.switcher.monitor).or(self.bars.first()).map(|b| b.output.clone());
                 self.switcher.surface = Some(shell.add_window(qh, self.switcher.window.clone(), output.as_ref(), &wl::Placement {
-                    namespace: "quickshell:switcher",
+                    namespace: "hyprshell:switcher",
                     layer: Layer::Overlay,
                     anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                     width: 0,
@@ -6054,7 +6053,7 @@ impl App {
         if self.osd_surface.is_none() {
             let output = self.bars.get(bar).map(|b| b.output.clone());
             let id = shell.add_window(qh, self.osd_window.clone(), output.as_ref(), &wl::Placement {
-                namespace: "quickshell:panel",
+                namespace: "hyprshell:panel",
                 layer: Layer::Overlay,
                 anchor: Anchor::BOTTOM,
                 width: 420,
@@ -6095,7 +6094,7 @@ impl App {
             w.set_number(n.into());
             w.set_name(monitor.clone().into());
             let id = shell.add_window(qh, adapter, Some(&output), &wl::Placement {
-                namespace: "quickshell:panel",
+                namespace: "hyprshell:panel",
                 layer: Layer::Overlay,
                 anchor: Anchor::TOP | Anchor::LEFT,
                 width: 220,
@@ -6210,7 +6209,7 @@ impl App {
                         let q = self.snip_acts.clone();
                         v.on_mode_changed(move |m| q.borrow_mut().push(SnipAct::Mode(i, m.to_string())));
                         let id = shell.add_window(qh, adapter, Some(&output), &wl::Placement {
-                            namespace: "quickshell:snip",
+                            namespace: "hyprshell:snip",
                             layer: Layer::Overlay,
                             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                             width: 0,

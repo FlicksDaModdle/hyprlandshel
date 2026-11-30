@@ -1038,7 +1038,6 @@ fn motion_reason(p: &Prefs) -> &'static str {
         clients.as_array().into_iter().flatten().any(|c| {
             c["workspace"]["id"].as_i64() == ws
                 && c["mapped"] != false
-                && !c["class"].as_str().unwrap_or("").to_lowercase().contains("quickshell")
                 && (c["floating"] != true || c["fullscreen"].as_i64().unwrap_or(0) > 0)
         })
     };
@@ -3395,7 +3394,7 @@ mod boot_tests {
 
     // The expected values are BootTheme.qml's palette(), run on the same pixels.
     #[test]
-    fn boot_colours_as_the_quickshell_shell_takes_them() {
+    fn boot_colours_as_the_shell_takes_them() {
         let px = [[0.1, 0.2, 0.6], [0.9, 0.4, 0.1], [0.5, 0.5, 0.5], [0.2, 0.8, 0.3], [0.05, 0.05, 0.07]];
         assert_eq!(boot_palette(&px, "#ec3013"), ("#e87530".into(), "#171914".into(), "#f0f1ee".into()));
         // Grey: the shell's own accent.

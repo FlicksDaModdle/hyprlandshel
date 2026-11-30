@@ -345,7 +345,7 @@ pub fn keyring_unlock() {
         .args([
             "-c",
             r#"cfg=${XDG_CONFIG_HOME:-$HOME/.config} data=${XDG_DATA_HOME:-$HOME/.local/share}
-               f="$cfg/quickshell/hyprshell/scripts/face-keyring.sh"
+               f="$cfg/hyprshell/scripts/face-keyring.sh"
                [ -s "$data/hyprshell/keyring.cred" ] && [ -f "$f" ] && exec bash "$f" --unlock"#,
         ])
         .stdout(std::process::Stdio::null())
@@ -907,7 +907,7 @@ impl Lock {
             }
             a.set_ground_colour(s.view.get_ground_colour());
             let id = shell.add_window(qh, adapter, Some(&s.output), &wl::Placement {
-                namespace: "quickshell:arrival",
+                namespace: "hyprshell:arrival",
                 layer: smithay_client_toolkit::shell::wlr_layer::Layer::Overlay,
                 anchor: smithay_client_toolkit::shell::wlr_layer::Anchor::all(),
                 width: 0,

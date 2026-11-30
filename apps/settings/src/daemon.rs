@@ -18,7 +18,7 @@ fn find() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("HYPRSHELL_DAEMON").map(std::path::PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }
-    let local = hyprshell_kit::config_dir().join("quickshell/hyprshell/bin/hyprshell-daemon");
+    let local = hyprshell_kit::config_dir().join("hyprshell/bin/hyprshell-daemon");
     if local.exists() {
         return Some(local);
     }

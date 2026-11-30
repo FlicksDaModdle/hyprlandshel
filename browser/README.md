@@ -42,7 +42,7 @@ privileges as Firefox's own interface, and changes the interface itself:
 - **New tab and home page** — Firefox Home in the palette, with the fox and
   the wordmark taken off it; also live.
 - **Colour, live** — the palette the shell writes
-  (`~/.config/quickshell/hyprshell/firefox-colors.css`) is reloaded the moment
+  (`~/.config/hyprshell/firefox-colors.css`) is reloaded the moment
   it changes, into every open window. Web pages follow the shell's light or
   dark too.
 - **Its own app** — its own install, profile, app id (`hyprshell-browser`), icon,

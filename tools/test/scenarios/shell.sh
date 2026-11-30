@@ -61,7 +61,7 @@ test_settings_command() {
 # Settings → Appearance → Corner rounding, changed while the shell runs:
 # the panels and dock go square at 0%.
 set_theme() {
-    python3 - "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" "$1" "$2" <<'PY'
+    python3 - "$XDG_CONFIG_HOME/hyprshell/theme.json" "$1" "$2" <<'PY'
 import json, sys
 p, k, v = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 d = json.load(open(p)); d[k] = v; json.dump(d, open(p, "w"), indent=2)
@@ -394,7 +394,7 @@ test_dock_menu_icon_picker() {
     keys "" enter
     sleep 0.6
     shot changed
-    grep -q '"icon": *"camera"\|\\"icon\\":\\"camera' "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" || fail "the tile didn't take the icon"
+    grep -q '"icon": *"camera"\|\\"icon\\":\\"camera' "$XDG_CONFIG_HOME/hyprshell/theme.json" || fail "the tile didn't take the icon"
 }
 
 # Choose application… opens the launcher as a chooser; what is picked takes
@@ -411,7 +411,7 @@ test_dock_menu_choose_app() {
     sleep 0.5
     keys "" enter
     sleep 0.8
-    grep -q 'Task Manager' "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" || fail "the tile didn't take the chosen entry"
+    grep -q 'Task Manager' "$XDG_CONFIG_HOME/hyprshell/theme.json" || fail "the tile didn't take the chosen entry"
     shot chosen
 }
 
@@ -436,9 +436,9 @@ test_icon_maker_saves() {
     click 786 188
     sleep 0.6
     shot saved
-    grep -q '"testicon"' "$XDG_CONFIG_HOME/quickshell/hyprshell/icons.json" || fail "the icon wasn't saved"
-    grep -q '"kind": "circle"' "$XDG_CONFIG_HOME/quickshell/hyprshell/icons.json" || fail "the icon was saved without its shapes"
-    grep -q '"r": 8' "$XDG_CONFIG_HOME/quickshell/hyprshell/icons.json" || fail "dragging the circle's handle didn't resize it"
+    grep -q '"testicon"' "$XDG_CONFIG_HOME/hyprshell/icons.json" || fail "the icon wasn't saved"
+    grep -q '"kind": "circle"' "$XDG_CONFIG_HOME/hyprshell/icons.json" || fail "the icon was saved without its shapes"
+    grep -q '"r": 8' "$XDG_CONFIG_HOME/hyprshell/icons.json" || fail "dragging the circle's handle didn't resize it"
 }
 
 # The maker's extras: keys, a flip, undo, loading a saved icon, deleting it.
@@ -561,7 +561,7 @@ test_icon_maker_pen() {
     keys "penicon"
     click 786 188
     sleep 0.6
-    local f="$XDG_CONFIG_HOME/quickshell/hyprshell/icons.json"
+    local f="$XDG_CONFIG_HOME/hyprshell/icons.json"
     grep -q '"penicon"' "$f" || fail "the pen drawing wasn't saved"
     python3 - "$f" <<'PY' || fail "the saved path doesn't have its three nodes"
 import json, sys
@@ -591,7 +591,7 @@ test_icon_maker_lasso() {
     keys "lassoicon"
     click 786 188
     sleep 0.6
-    local f="$XDG_CONFIG_HOME/quickshell/hyprshell/icons.json"
+    local f="$XDG_CONFIG_HOME/hyprshell/icons.json"
     python3 - "$f" <<'PY' || fail "the lasso didn't split the line in two (inside in the accent)"
 import json, sys
 shapes = json.load(open(sys.argv[1]))["icons"]["lassoicon"]["shapes"]
@@ -615,8 +615,8 @@ test_theme_outward() {
     set_theme kvantumTheme true
     set_theme subpixel '"rgb"'
     start_shell
-    wait_for 5 test -s "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours weren't written"
-    grep -q 'color-scheme: light' "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours aren't light"
+    wait_for 5 test -s "$c/hyprshell/firefox-colors.css" || fail "the browser's colours weren't written"
+    grep -q 'color-scheme: light' "$c/hyprshell/firefox-colors.css" || fail "the browser's colours aren't light"
     grep -q '^#[0-9a-f]\{6\}$' "$c/hyprshell/accent" || fail "no accent file: $(cat "$c/hyprshell/accent" 2>&1)"
     test -s "$c/fastfetch/presets/hyprshell.jsonc" || fail "no fastfetch preset"
     grep -q 'ColorScheme=Hyprshell' "$c/kdeglobals" || fail "KDE's colours weren't written"
@@ -630,7 +630,7 @@ test_theme_outward() {
     # Dark: kitty, the browser and KDE follow.
     set_theme theme '"dark"'
     wait_for 5 grep -q 'colors-dark.conf' "$c/kitty/hyprshell-colors.conf" || fail "kitty wasn't switched to dark"
-    wait_for 3 grep -q 'color-scheme: dark' "$c/quickshell/hyprshell/firefox-colors.css" || fail "the browser's colours didn't go dark"
+    wait_for 3 grep -q 'color-scheme: dark' "$c/hyprshell/firefox-colors.css" || fail "the browser's colours didn't go dark"
     # Off again: Kvantum is no longer the widget style, the rest stays.
     set_theme kvantumTheme false
     wait_for 5 sh -c '! grep -q widgetStyle=kvantum "$1"' sh "$c/kdeglobals" || fail "Kvantum stayed the widget style after it was turned off"

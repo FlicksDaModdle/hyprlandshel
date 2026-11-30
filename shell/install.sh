@@ -38,8 +38,21 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 HYPR_DIR="$CONFIG_HOME/hypr"
 # Where the shell keeps its settings (theme.json), helper programs and scripts.
-# The folder name is historical; nothing here needs Quickshell.
-QS_DIR="$CONFIG_HOME/quickshell/hyprshell"
+CONF_DIR="$CONFIG_HOME/hyprshell"
+
+# Settings used to live in ~/.config/quickshell/hyprshell (an earlier version of
+# the shell ran on Quickshell). Copied across once, never overwriting, and the
+# old folder is left as it is.
+migrate_config() {
+    _c="${XDG_CONFIG_HOME:-$HOME/.config}"
+    _old="$_c/quickshell/hyprshell"; _new="$_c/hyprshell"
+    [ -d "$_old" ] && [ ! -L "$_old" ] && [ ! -e "$_new/theme.json" ] || return 0
+    mkdir -p "$_new" || return 0
+    for _f in "$_old"/*.json "$_old"/*.css; do [ -f "$_f" ] && cp -pn "$_f" "$_new/"; done
+    for _d in scripts bin; do [ -d "$_old/$_d" ] && cp -an "$_old/$_d" "$_new/" 2>/dev/null; done
+    return 0
+}
+
 KITTY_DIR="$CONFIG_HOME/kitty"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
@@ -380,7 +393,7 @@ fi
 
 # ── confirm ──────────────────────────────────────────────────────────────────
 head1 "About to install"
-printf '  %s  <- your settings (theme.json), the helper scripts and programs\n' "$QS_DIR"
+printf '  %s  <- your settings (theme.json), the helper scripts and programs\n' "$CONF_DIR"
 if command -v kitty >/dev/null 2>&1; then
     printf '  %s  <- kitty.conf and the two palettes\n' "$KITTY_DIR"
 fi
@@ -406,12 +419,13 @@ backup() {
 
 head1 "Installing"
 
-mkdir -p "$QS_DIR/bin" "$QS_DIR/scripts" || die "could not create $QS_DIR"
+migrate_config
+mkdir -p "$CONF_DIR/bin" "$CONF_DIR/scripts" || die "could not create $CONF_DIR"
 # The helper scripts Settings and the lock screen run (face unlock, the
 # keyring, EDID, updates). Replaced each time, so they match this checkout.
-cp -f -- "$SRC"/scripts/* "$QS_DIR/scripts/" || die "could not copy the helper scripts to $QS_DIR/scripts"
-chmod +x "$QS_DIR"/scripts/*.sh "$QS_DIR"/scripts/*.py 2>/dev/null
-printf '  installed %s/scripts\n' "$QS_DIR"
+cp -f -- "$SRC"/scripts/* "$CONF_DIR/scripts/" || die "could not copy the helper scripts to $CONF_DIR/scripts"
+chmod +x "$CONF_DIR"/scripts/*.sh "$CONF_DIR"/scripts/*.py 2>/dev/null
+printf '  installed %s/scripts\n' "$CONF_DIR"
 
 # For Settings → Updates (scripts/hyprshell-update.py): where this checkout
 # is, and the commit the shell is now installed from.
@@ -426,9 +440,6 @@ fi
 HS_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell"
 mkdir -p "$HS_DATA" 2>/dev/null && cp -- "$SRC/start-shell.sh" "$HS_DATA/start-shell.sh" 2>/dev/null \
     && chmod +x "$HS_DATA/start-shell.sh" && printf '  installed %s/start-shell.sh\n' "$HS_DATA"
-# Nothing was moved aside above, so there is no earlier copy to restore from.
-OLD="$QS_DIR.none"
-
 # The Rust helpers (rust/). The daemon replaces the shell's polling of
 # nmcli, brightnessctl, pactl and pgrep with NetworkManager's D-Bus signals,
 # kernel events and PulseAudio's own protocol; the cursor builder draws
@@ -460,7 +471,7 @@ elif command -v rustup >/dev/null 2>&1; then
     fi
 fi
 if [ "$CARGO_OK" = 1 ]; then
-    mkdir -p "$RUST_TARGET" "$QS_DIR/bin" 2>/dev/null
+    mkdir -p "$RUST_TARGET" "$CONF_DIR/bin" 2>/dev/null
     RUST_LOG="$RUST_TARGET/build.log"
     built_daemon=0
     if (cd "$SRC/rust" && CARGO_TARGET_DIR="$RUST_TARGET" cargo build --release --locked >"$RUST_LOG" 2>&1 \
@@ -473,27 +484,17 @@ if [ "$CARGO_OK" = 1 ]; then
         printf '  %sbuilt hyprshell-daemon without its audio part (no libpulse headers) — pactl does that%s\n' "$YEL" "$RST"
     fi
     if [ "$built_daemon" = 1 ]; then
-        cp -- "$RUST_TARGET/release/hyprshell-daemon" "$QS_DIR/bin/hyprshell-daemon" \
-            && printf '  built     %s/bin/hyprshell-daemon\n' "$QS_DIR"
+        cp -- "$RUST_TARGET/release/hyprshell-daemon" "$CONF_DIR/bin/hyprshell-daemon" \
+            && printf '  built     %s/bin/hyprshell-daemon\n' "$CONF_DIR"
         [ -x "$RUST_TARGET/release/hyprshell-cursors" ] \
-            && cp -- "$RUST_TARGET/release/hyprshell-cursors" "$QS_DIR/bin/hyprshell-cursors" \
-            && printf '  built     %s/bin/hyprshell-cursors (resvg)\n' "$QS_DIR"
+            && cp -- "$RUST_TARGET/release/hyprshell-cursors" "$CONF_DIR/bin/hyprshell-cursors" \
+            && printf '  built     %s/bin/hyprshell-cursors (resvg)\n' "$CONF_DIR"
     else
         printf '  %scould not build the Rust helpers — see %s; the shell polls instead%s\n' "$YEL" "$RUST_LOG" "$RST"
-        [ -x "$OLD/bin/hyprshell-daemon" ] && cp -- "$OLD/bin/hyprshell-daemon" "$QS_DIR/bin/" \
-            && printf '  kept the previous hyprshell-daemon\n'
-        [ -x "$OLD/bin/hyprshell-cursors" ] && cp -- "$OLD/bin/hyprshell-cursors" "$QS_DIR/bin/"
     fi
 elif ! command -v rustup >/dev/null 2>&1; then
     printf '  %snot building hyprshell-daemon: needs cargo (rust) — no pairing prompts, clipboard history, file search or laptop controls, and the shell polls nmcli, brightnessctl and pactl%s\n' "$YEL" "$RST"
 fi
-if [ "$CARGO_OK" != 1 ] && [ -x "$OLD/bin/hyprshell-daemon" ] && [ ! -x "$QS_DIR/bin/hyprshell-daemon" ]; then
-    cp -- "$OLD/bin/hyprshell-daemon" "$QS_DIR/bin/" && printf '  kept the previous hyprshell-daemon\n'
-fi
-if [ "$CARGO_OK" != 1 ] && [ -x "$OLD/bin/hyprshell-cursors" ] && [ ! -x "$QS_DIR/bin/hyprshell-cursors" ]; then
-    cp -- "$OLD/bin/hyprshell-cursors" "$QS_DIR/bin/"
-fi
-
 # The task manager (../tasks), built and installed alongside, so Ctrl+Shift+Esc
 # and the launcher's "Task Manager" have something to open. Its own
 # installer does the work; its output goes to a log so this one stays
@@ -525,7 +526,7 @@ if command -v kitty >/dev/null 2>&1; then
     # derive it from the theme you actually have.
     if [ ! -e "$KITTY_DIR/hyprshell-colors.conf" ]; then
         _theme=light
-        _json="$QS_DIR/theme.json"
+        _json="$CONF_DIR/theme.json"
         if [ -r "$_json" ]; then
             _theme="$(sed -n 's/.*"theme"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$_json" \
                       | head -n1)"
@@ -638,7 +639,7 @@ fi
 cat <<EOF
 
   2. Everything is set in Settings (super + ,); it writes
-     $QS_DIR/theme.json
+     $CONF_DIR/theme.json
      the moment you change something. Pin and rearrange apps by dragging them
      on the dock, or right-click one in the launcher's search.
 

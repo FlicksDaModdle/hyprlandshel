@@ -69,7 +69,7 @@ tt_setup() {
     export XDG_RUNTIME_DIR="$TT_ROOT/run"
     # Not the real login session: your own shell is its polkit agent, and a second one can't register.
     unset XDG_SESSION_ID
-    mkdir -p "$TT_LOGS" "$XDG_CONFIG_HOME/quickshell/hyprshell" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+    mkdir -p "$TT_LOGS" "$XDG_CONFIG_HOME/hyprshell" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
     chmod 700 "$XDG_RUNTIME_DIR"
     export PATH="$REPO/tools/test/fakes/bin:$BIN:$PATH"
     export HYPRSHELL_DAEMON="$REPO/tools/test/fakes/hyprshell-daemon"
@@ -160,13 +160,13 @@ tt_run() {
     TT_WHY=""
     tt_stop_all
     # Each test from the same start: the fixture theme, no remembered state.
-    rm -rf "${XDG_CONFIG_HOME:?}/quickshell/hyprshell" "$TT_LOGS"/*.log "${TT_ROOT:?}/greeter-state"
+    rm -rf "${XDG_CONFIG_HOME:?}/hyprshell" "$TT_LOGS"/*.log "${TT_ROOT:?}/greeter-state"
     unset HYPRSHELL_TEST_FACE TT_FACE FAKE_SCREENS FAKE_HDR
     # Face unlock off unless a test says otherwise: not whatever this machine's
     # own /etc/pam.d/hyprshell-lock happens to say.
     export HYPRSHELL_TEST_FACE=0
-    mkdir -p "$XDG_CONFIG_HOME/quickshell/hyprshell"
-    cp "$REPO/tools/test/fixtures/theme.json" "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json"
+    mkdir -p "$XDG_CONFIG_HOME/hyprshell"
+    cp "$REPO/tools/test/fixtures/theme.json" "$XDG_CONFIG_HOME/hyprshell/theme.json"
     local start=$SECONDS
     ( set +e; "$t" ) > "$TT_DIR/out.txt" 2>&1
     # Its logs beside it, before the next test starts afresh.

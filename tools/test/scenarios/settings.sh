@@ -33,7 +33,7 @@ TT_TESTS+=(test_two_screens_map)
 # for the machine (Howdy, two cameras, a face enrolled) and a stand-in for the
 # helper pkexec starts. Nothing of the real PAM, camera or password is touched.
 face_fixture() {
-    local d="$TT_ROOT/face" s="$XDG_CONFIG_HOME/quickshell/hyprshell/scripts"
+    local d="$TT_ROOT/face" s="$XDG_CONFIG_HOME/hyprshell/scripts"
     mkdir -p "$d" "$s"
     cat > "$d/config.ini" <<'INI'
 [core]

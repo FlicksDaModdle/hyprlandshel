@@ -11,7 +11,7 @@ notify() { # app summary body
         --method org.freedesktop.Notifications.Notify "$1" 0 "" "$2" "$3" '[]' '{}' 8000 >/dev/null 2>&1
 }
 conf() {
-    python3 - "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" "$@" <<'PY'
+    python3 - "$XDG_CONFIG_HOME/hyprshell/theme.json" "$@" <<'PY'
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))

@@ -2,7 +2,7 @@
 # (fakes/pam-helper: the password is "testpw") and, where said, face unlock.
 
 set_theme_key() {
-    python3 - "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" "$1" "$2" <<'PY'
+    python3 - "$XDG_CONFIG_HOME/hyprshell/theme.json" "$1" "$2" <<'PY'
 import json, sys
 p, k, v = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 d = json.load(open(p)); d[k] = v; json.dump(d, open(p, "w"), indent=2)

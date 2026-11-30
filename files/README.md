@@ -57,7 +57,7 @@ called `; rm -rf ~` — as part of the test suite.
 
 Two files, and it only ever *reads* the first:
 
-    ~/.config/quickshell/hyprshell/theme.json    the shell's theme, followed live
+    ~/.config/hyprshell/theme.json    the shell's theme, followed live
     ~/.config/hyprshell-files/settings.json      its own
 
 With no shell installed it uses the design's own colours.

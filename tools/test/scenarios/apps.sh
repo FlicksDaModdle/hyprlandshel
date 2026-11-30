@@ -9,7 +9,7 @@ stop_ours() { local pid name; while read -r pid name; do [ "$name" = "${1:0:15}"
 
 test_apps() {
     local H=$HOME D=$HOME/Projects/atlas
-    python3 - "$XDG_CONFIG_HOME/quickshell/hyprshell/theme.json" <<'PY'
+    python3 - "$XDG_CONFIG_HOME/hyprshell/theme.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); d["theme"] = "dark"; json.dump(d, open(sys.argv[1], "w"), indent=2)
 PY

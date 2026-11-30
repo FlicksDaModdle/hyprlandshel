@@ -152,7 +152,7 @@ fn find() -> Option<std::path::PathBuf> {
     let cfg = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    let local = cfg.join("quickshell/hyprshell/bin/hyprshell-daemon");
+    let local = cfg.join("hyprshell/bin/hyprshell-daemon");
     if local.exists() {
         return Some(local);
     }

@@ -247,13 +247,13 @@ pub fn apply_shell_blur(p: &Prefs) {
             _ => n == "bar" || n == "dock",
         };
         lua += &format!(
-            "hl.layer_rule({{ name = \"blur-quickshell-{n}\", match = {{ namespace = \"^quickshell:{n}$\" }}, blur = true, ignore_alpha = 0.15, xray = {} }}) ",
+            "hl.layer_rule({{ name = \"blur-hyprshell-{n}\", match = {{ namespace = \"^hyprshell:{n}$\" }}, blur = true, ignore_alpha = 0.15, xray = {} }}) ",
             !live
         );
     }
-    lua += "hl.layer_rule({ name = \"blur-quickshell-polkit\", match = { namespace = \"^quickshell:polkit$\" }, blur = true, ignore_alpha = 0.38 }) ";
+    lua += "hl.layer_rule({ name = \"blur-hyprshell-polkit\", match = { namespace = \"^hyprshell:polkit$\" }, blur = true, ignore_alpha = 0.38 }) ";
     eval(&lua);
-    eval("hl.layer_rule({ name = \"launcher-no-anim\", match = { namespace = \"^quickshell:launcher$\" }, no_anim = true })");
+    eval("hl.layer_rule({ name = \"launcher-no-anim\", match = { namespace = \"^hyprshell:launcher$\" }, no_anim = true })");
 }
 
 pub fn apply_frame(p: &Prefs) {
