@@ -65,7 +65,7 @@ tt_setup() {
     # on PATH. Nothing of yours is read or written.
     export TT_LOGS="$TT_ROOT/logs"
     export HOME="$TT_ROOT/home"
-    export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+    export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
     export XDG_RUNTIME_DIR="$TT_ROOT/run"
     # Not the real login session: your own shell is its polkit agent, and a second one can't register.
     unset XDG_SESSION_ID

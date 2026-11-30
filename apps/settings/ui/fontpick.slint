@@ -1,0 +1,106 @@
+// Settings → Fonts: pick the interface font from what is installed, with a
+// search box. Each name is drawn in its own typeface. What it shows comes from
+// src/fontpick.rs.
+
+import { Theme, Icon } from "@kit";
+
+export struct FontRow { name: string, active: bool }
+
+export global FontPick {
+    // The families that match the search (the first few dozen).
+    in property <[FontRow]> shown;
+    in property <string> current;
+    // How many are installed, and how many match.
+    in property <int> total;
+    in property <int> matching;
+    in-out property <string> query;
+    callback search(string);
+    callback pick(string);
+    callback import();
+}
+
+export component FontPanel inherits VerticalLayout {
+    spacing: 10px;
+
+    Rectangle {
+        height: 36px;
+        border-radius: Theme.r-sm;
+        background: Theme.ground;
+        border-width: sf.has-focus ? 2px : 1px;
+        border-color: sf.has-focus ? Theme.accent : Theme.rule;
+        Icon { x: 11px; y: (parent.height - 16px) / 2; name: "search"; size: 16px; ink: Theme.ink3; }
+        sf := TextInput {
+            x: 36px;
+            width: parent.width - 36px - 12px;
+            vertical-alignment: center;
+            text <=> FontPick.query;
+            font-size: Theme.fs(13);
+            color: Theme.ink;
+            single-line: true;
+            edited => { FontPick.search(self.text); }
+        }
+        if sf.text == "": Text {
+            x: 36px;
+            vertical-alignment: center;
+            text: "Search " + FontPick.total + " installed fonts";
+            font-size: Theme.fs(13);
+            color: Theme.ink3;
+        }
+    }
+
+    Rectangle {
+        height: 300px;
+        border-radius: Theme.r;
+        background: Theme.hover;
+        clip: true;
+        fl := Flickable {
+            content-height: max(self.height, FontPick.shown.length * 40px);
+            for f[i] in FontPick.shown: Rectangle {
+                y: i * 40px;
+                height: 40px;
+                background: f.active ? Theme.sel : ta.has-hover ? Theme.hover : transparent;
+                ta := TouchArea { mouse-cursor: pointer; clicked => { FontPick.pick(f.name); } }
+                Text {
+                    x: 16px;
+                    width: parent.width - 16px - 44px;
+                    vertical-alignment: center;
+                    text: f.name;
+                    overflow: elide;
+                    font-family: f.name;
+                    font-size: Theme.fs(15);
+                    color: Theme.ink;
+                }
+                if f.active: Icon { x: parent.width - 32px; y: (parent.height - 16px) / 2; name: "check"; size: 16px; ink: Theme.accent; }
+            }
+            if FontPick.shown.length == 0: Text {
+                x: 16px;
+                y: 14px;
+                text: "No installed font matches “" + FontPick.query + "”.";
+                font-size: Theme.fs(12.5);
+                color: Theme.ink3;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            text: FontPick.matching > FontPick.shown.length
+                ? "Showing " + FontPick.shown.length + " of " + FontPick.matching + " — type to narrow it down"
+                : (FontPick.matching == 1 ? "1 font" : FontPick.matching + " fonts");
+            font-size: Theme.fs(11.5);
+            color: Theme.ink3;
+        }
+        Rectangle {
+            width: 160px;
+            height: 32px;
+            border-radius: Theme.r-sm;
+            background: ia.has-hover ? Theme.sel : Theme.hover;
+            Text { text: "Import a font file…"; font-size: Theme.fs(12); font-weight: 500; color: Theme.ink; }
+            ia := TouchArea { mouse-cursor: pointer; clicked => { FontPick.import(); } }
+        }
+    }
+}

@@ -9,6 +9,7 @@ import { WifiPanel, Wifi, WifiNet, KV, SavedNet } from "wifi.slint";
 import { BluetoothPanel, Blue, BtDev } from "bluetooth.slint";
 import { SoundPanel, Snd, SndDev, SndOpt, SndApp, SndMix, SndChan, Meters } from "sound.slint";
 import { AppearancePreview, Look } from "preview.slint";
+import { FontPanel, FontPick, FontRow } from "fontpick.slint";
 import { FocusPanel, NotifAppsPanel, FocusLook, FocusSch, NotifApp } from "focus.slint";
 import { MonitorMap, MonMap, MonBox } from "monmap.slint";
 import { HdrCal, HdrPat } from "hdrcal.slint";
@@ -18,7 +19,7 @@ import { FlatpakPanel, Fp, FpApp, FpFolder } from "flatpak.slint";
 import { FacePanel, FaceUi, FaceLook } from "face.slint";
 import { WallpaperGallery, AnimatedGallery, Gal, GalItem, AnimLook, AnimTile, PalChip } from "gallery.slint";
 
-export { Frost, Theme, Icons, Win, Wifi, WifiNet, KV, SavedNet, Blue, BtDev, Snd, SndDev, SndOpt, SndApp, Look, Gal, GalItem, AnimLook, AnimTile, PalChip, FocusLook, FocusSch, NotifApp, Upd, UpPart, UpCommit, Fp, FpApp, FpFolder, MonMap, MonBox, HdrCal, HdrPat, SndMix, SndChan, Meters, EqLook, EqCurve, EqTick, EqHandle, EqBandChip, EqPreset, EqApp, EqChipRow, EqPresetGroup, FaceUi, FaceLook }
+export { Frost, Theme, Icons, Win, Wifi, WifiNet, KV, SavedNet, Blue, BtDev, Snd, SndDev, SndOpt, SndApp, Look, Gal, GalItem, AnimLook, AnimTile, PalChip, FocusLook, FocusSch, NotifApp, Upd, UpPart, UpCommit, Fp, FpApp, FpFolder, MonMap, MonBox, HdrCal, HdrPat, SndMix, SndChan, Meters, EqLook, EqCurve, EqTick, EqHandle, EqBandChip, EqPreset, EqApp, EqChipRow, EqPresetGroup, FaceUi, FaceLook, FontPick, FontRow }
 
 export struct Btn { label: string, quiet: bool, enabled: bool }
 
@@ -827,10 +828,11 @@ component SettingsRow inherits Rectangle {
         if item.kind == "panel" && item.panel == "shellUpdates": ShellUpdatesPanel { horizontal-stretch: 1; }
         if item.kind == "panel" && item.panel == "flatpak": FlatpakPanel { horizontal-stretch: 1; }
         if item.kind == "panel" && item.panel == "notifApps": NotifAppsPanel { horizontal-stretch: 1; }
+        if item.kind == "panel" && item.panel == "fonts": FontPanel { horizontal-stretch: 1; }
         if item.kind == "panel" && item.panel == "animated": AnimatedGallery { horizontal-stretch: 1; }
         if item.kind == "panel" && item.panel == "face": FacePanel { horizontal-stretch: 1; }
         if item.kind == "panel" && item.panel != "wifi" && item.panel != "bluetooth" && item.panel != "sound" && item.panel != "preview"
-            && item.panel != "gallery" && item.panel != "animated" && item.panel != "focus" && item.panel != "notifApps"
+            && item.panel != "gallery" && item.panel != "animated" && item.panel != "focus" && item.panel != "notifApps" && item.panel != "fonts"
             && item.panel != "shellUpdates" && item.panel != "flatpak" && item.panel != "monitors" && item.panel != "face": PanelCard {
             horizontal-stretch: 1;
             panel: item.panel;

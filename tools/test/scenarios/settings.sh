@@ -108,3 +108,14 @@ test_dropdown_frost() {
     alive hyprshell-setti || fail "Settings closed opening a dropdown"
 }
 TT_TESTS+=(test_dropdown_frost)
+
+# Settings → Fonts: search the installed fonts, click a match, and the setting is written.
+test_font_picker() {
+    start_settings Fonts
+    sleep 1.5
+    click 700 368; keys "mono"; sleep 1.5
+    shot searched
+    click 600 416; sleep 1.5
+    grep -q '"uiFont": "[^"]*[Mm]ono' "$XDG_CONFIG_HOME/hyprshell/theme.json" || fail "picking a font from the list didn't set uiFont"
+}
+TT_TESTS+=(test_font_picker)

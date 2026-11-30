@@ -17,6 +17,7 @@ mod face;
 mod keyring;
 mod frost;
 mod focus;
+mod fontpick;
 mod gallery;
 mod hdrcal;
 mod daemon;
@@ -206,7 +207,7 @@ fn show(ui: &AppWindow, st: &mut State) {
     let has = |k: &str| st.specs.iter().any(|r| r.row.kind == "panel" && r.row.panel == k);
     let (animated, live) = (has("animated"), has("gallery"));
     let (on_updates, on_focus) = (has("shellUpdates"), has("focus") || has("notifApps"));
-    let (on_fp, on_mon) = (has("flatpak"), has("monitors"));
+    let (on_fp, on_mon, on_fonts) = (has("flatpak"), has("monitors"), has("fonts"));
     if on_fp && !st.fp_shown {
         run_flatpak(st, None);
     }
@@ -230,6 +231,9 @@ fn show(ui: &AppWindow, st: &mut State) {
     st.upd_shown = on_updates;
     if on_updates {
         st.upd.publish(ui);
+    }
+    if on_fonts {
+        fontpick::publish(ui, &st.c.p);
     }
     if on_focus {
         focus::publish(ui, &st.c.p, &mut st.icons);
@@ -1792,6 +1796,25 @@ fn wire_galleries(ui: &AppWindow, st: &Rc<RefCell<State>>, settle: Rc<dyn Fn()>)
                 }
             }
             settle();
+        });
+    }
+    // Fonts: the search, picking one, importing a file.
+    {
+        let fp = ui.global::<FontPick>();
+        let settle2 = settle.clone();
+        fp.on_search(move |q| {
+            fontpick::set_query(&q);
+            settle2();
+        });
+        let (st2, settle2) = (st.clone(), settle.clone());
+        fp.on_pick(move |name| {
+            st2.borrow_mut().c.set("uiFont", serde_json::json!(name.to_string()));
+            settle2();
+        });
+        let (st2, settle2) = (st.clone(), settle.clone());
+        fp.on_import(move || {
+            st2.borrow_mut().c.ui.pick = Some((false, "Choose a font".into(), "@font".into()));
+            settle2();
         });
     }
     // Notifications → Focus and Apps.

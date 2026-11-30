@@ -1690,29 +1690,8 @@ fn fonts(p: &Prefs) -> Vec<Spec> {
     vec![
         header("Scale", "One multiplier over every text size in the shell"),
         slider(p, "Interface scale", "The bar, dock, launcher, panels and this window. 100% is the design's size", 75.0, 150.0, "%", "fontScale"),
-        header("Typefaces", "Type an installed family, or import a font file. The shell reloads it live"),
-        text(
-            "Interface",
-            "Everything but the readouts below: any installed family, such as SF Pro Display. Empty means Inter. Apps pick it up when they start",
-            &p.s("uiFont"),
-            "Inter",
-            "Use",
-            |c, v| {
-                let name = v.trim().to_string();
-                let found = name.is_empty() || std::process::Command::new("fc-list").arg(&name).output().is_ok_and(|o| !o.stdout.is_empty());
-                if found {
-                    c.set("uiFont", json!(name));
-                } else {
-                    c.ui.toast = Some(format!("No font called “{name}” is installed"));
-                }
-            },
-        ),
-        action(
-            "Import a font file",
-            "Pick a .ttf, .otf or .ttc. It is copied into ~/.local/share/fonts, so every app can use it, and becomes the interface font",
-            "Choose file…",
-            |c| c.ui.pick = Some((false, "Choose a font".into(), "@font".into())),
-        ),
+        header("Interface font", "Search what is installed and click one; the shell and the apps switch at once"),
+        panel("fonts"),
         info("Monospaced", "Clock digits, the hex field in the colour picker, and the terminal's own config", "JetBrains Mono"),
         header("Text rendering", "How glyphs are drawn onto pixels, which is most of what makes text look sharp or soft").adv(),
         seg_with(
