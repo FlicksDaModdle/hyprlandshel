@@ -35,9 +35,11 @@ Firefox's CSS engine (Stylo) with Taffy layout, painted off the UI thread into
 pictures this window shows. The helper also reports where every line of text
 sits, so the text on the picture can be selected (drag, double-click a word,
 triple-click a paragraph, Ctrl+A for all), copied with Ctrl+C, and links
-followed with a click (pointer cursor over them). Nothing in a message runs,
-and pictures that live on the web stay unloaded for now (inline ones are shown).
+followed with a click (pointer cursor over them). Nothing in a message runs.
+Pictures embedded in a message always show. Pictures that live on the web stay
+hidden behind a "Load pictures" bar (once, or always for a sender's domain);
+when allowed, the helper fetches them itself (no cookies, no referrer, a size
+cap) and a message can load nothing else: no web stylesheets or fonts.
 
-Not yet: the Mac-style window buttons, loading web pictures for senders you
-allow, and `--compose` / `mailto:`
+Not yet: the Mac-style window buttons and `--compose` / `mailto:`
 arguments, so the Qt window is still the installed one.

@@ -68,6 +68,8 @@ struct Place {
 }
 
 struct Mail {
+    /// Messages whose web pictures were asked for.
+    html_allow: std::collections::HashSet<i64>,
     /// Selected text in a formatted message: which one, where it began, where it is now.
     html_sel: Option<(i64, htmlview::Pos, htmlview::Pos)>,
     html_drag: bool,
@@ -146,6 +148,7 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            html_allow: Default::default(),
             html_sel: None,
             html_drag: false,
             html_down: None,
@@ -939,7 +942,8 @@ impl Mail {
                     let key = (id, self.html_width);
                     let formatted = htmlview::worth_rendering(html);
                     if formatted && !self.html.contains_key(&key) && self.html_pending.insert(key) {
-                        let rx = self.html_helper.render(id, self.html_width, self.html_scale, html.to_string());
+                        let allow = self.html_allow.contains(&id) || b["remoteAllowed"] == true;
+                        let rx = self.html_helper.render(id, self.html_width, self.html_scale, html.to_string(), allow);
                         cx.spawn(async move |this, cx| {
                             let r = rx.await.ok().flatten();
                             let _ = this.update(cx, |m: &mut Mail, cx| {
@@ -962,6 +966,33 @@ impl Mail {
                         } else {
                             div().text_color(if quoted { t.ink3 } else { t.ink }).child(line.to_string())
                         });
+                    }
+                    if drawn && self.html.get(&key).is_some_and(|r| r.blocked > 0) && !self.html_allow.contains(&id) {
+                        let from = msg["fromAddr"].as_str().unwrap_or("").to_string();
+                        let load = self.dbtn(&format!("img_load{id}"), "Load pictures", false, cx, move |m, cx| {
+                            m.html_allow.insert(id);
+                            m.html.retain(|k, _| k.0 != id);
+                            cx.notify();
+                        });
+                        let always = self.dbtn(&format!("img_always{id}"), &format!("Always from {}", from.rsplit('@').next().unwrap_or(&from)), false, cx, {
+                            let from = from.clone();
+                            move |m, cx| {
+                                let mut list: Vec<String> = m.settings["remoteImages"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                                let domain = from.rsplit('@').next().unwrap_or(&from).to_string();
+                                if !domain.is_empty() && !list.contains(&domain) {
+                                    list.push(domain);
+                                }
+                                m.set_setting("remoteImages", json!(list), cx);
+                                m.html_allow.insert(id);
+                                m.html.retain(|k, _| k.0 != id);
+                                cx.notify();
+                            }
+                        });
+                        card = card.child(
+                            div().flex().items_center().gap(px(10.0)).flex_wrap()
+                                .child(div().text_size(px(12.5)).text_color(t.ink3).child("Pictures from the web are hidden."))
+                                .child(load).child(always),
+                        );
                     }
                     card = card.child(if drawn {
                         self.html_pane(id, cx)

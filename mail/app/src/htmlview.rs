@@ -21,6 +21,8 @@ pub struct Line {
 }
 
 pub struct Rendered {
+    /// Pictures from the web that were left out.
+    pub blocked: usize,
     pub lines: Vec<Line>,
     pub links: Vec<String>,
     /// Logical size of the whole message.
@@ -31,7 +33,7 @@ pub struct Rendered {
 }
 
 enum Req {
-    Render { id: i64, width: u32, scale: f32, html: String, reply: oneshot::Sender<Option<Rendered>> },
+    Render { id: i64, width: u32, scale: f32, html: String, allow: bool, reply: oneshot::Sender<Option<Rendered>> },
     Link { id: i64, x: f32, y: f32, reply: oneshot::Sender<Option<String>> },
 }
 
@@ -60,8 +62,8 @@ fn spawn() -> Option<Proc> {
     Some(Proc { child, stdin, stdout, known: vec![] })
 }
 
-fn render(p: &mut Proc, id: i64, width: u32, scale: f32, html: &str) -> Option<Rendered> {
-    write!(p.stdin, "R {id} {width} {scale} {}\n", html.len()).ok()?;
+fn render(p: &mut Proc, id: i64, width: u32, scale: f32, html: &str, allow: bool) -> Option<Rendered> {
+    write!(p.stdin, "R {id} {width} {scale} {} {}\n", html.len(), allow as u8).ok()?;
     p.stdin.write_all(html.as_bytes()).ok()?;
     p.stdin.flush().ok()?;
     let mut line = String::new();
@@ -94,7 +96,7 @@ fn render(p: &mut Proc, id: i64, width: u32, scale: f32, html: &str) -> Option<R
         Some(Line { y: l["y"].as_f64()? as f32, h: l["h"].as_f64()? as f32, root: l["root"].as_i64()?, c })
     }).collect();
     let links = t["links"].as_array()?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
-    Some(Rendered { w: pw as f32 / scale, h: total, strips, lines, links })
+    Some(Rendered { blocked: head["blocked"].as_u64().unwrap_or(0) as usize, w: pw as f32 / scale, h: total, strips, lines, links })
 }
 
 fn link(p: &mut Proc, id: i64, x: f32, y: f32) -> Option<String> {
@@ -119,8 +121,8 @@ impl Html {
                     proc = spawn();
                 }
                 match req {
-                    Req::Render { id, width, scale, html, reply } => {
-                        let r = proc.as_mut().and_then(|p| render(p, id, width, scale, &html));
+                    Req::Render { id, width, scale, html, allow, reply } => {
+                        let r = proc.as_mut().and_then(|p| render(p, id, width, scale, &html, allow));
                         if r.is_none() {
                             // A helper that stopped answering is replaced next time.
                             if let Some(mut p) = proc.take() {
@@ -138,9 +140,9 @@ impl Html {
         Html { tx }
     }
 
-    pub fn render(&self, id: i64, width: u32, scale: f32, html: String) -> oneshot::Receiver<Option<Rendered>> {
+    pub fn render(&self, id: i64, width: u32, scale: f32, html: String, allow: bool) -> oneshot::Receiver<Option<Rendered>> {
         let (reply, rx) = oneshot::channel();
-        let _ = self.tx.send(Req::Render { id, width, scale, html, reply });
+        let _ = self.tx.send(Req::Render { id, width, scale, html, allow, reply });
         rx
     }
 
