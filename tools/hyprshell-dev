@@ -34,11 +34,11 @@ build() {
     say "Building hyprshell-daemon…"
     (cd "$REPO/shell/rust" && { cargo build --release -q -p hyprshell-daemon 2>/dev/null \
         || cargo build --release -q -p hyprshell-daemon --no-default-features; }) || die "hyprshell-daemon didn't build"
-    say "Building hyprshell-cursors…"
-    (cd "$REPO/shell/rust" && cargo build --release -q -p hyprshell-cursors) || die "hyprshell-cursors didn't build"
+    say "Building hyprshell-cursors and hyprshell-theming…"
+    (cd "$REPO/shell/rust" && cargo build --release -q -p hyprshell-cursors -p hyprshell-theming) || die "hyprshell-cursors or hyprshell-theming didn't build"
     mkdir -p "$RUSTBIN"
     # Swapped in whole, so a running shell keeps the file it started from.
-    for f in "$REPO/rshell/target/release/hyprshell-rs" "$REPO/apps/target/release/hyprshell-settings" "$REPO/shell/rust/target/release/hyprshell-daemon" "$REPO/shell/rust/target/release/hyprshell-cursors"; do
+    for f in "$REPO/rshell/target/release/hyprshell-rs" "$REPO/apps/target/release/hyprshell-settings" "$REPO/shell/rust/target/release/hyprshell-daemon" "$REPO/shell/rust/target/release/hyprshell-cursors" "$REPO/shell/rust/target/release/hyprshell-theming"; do
         install -m 755 "$f" "$RUSTBIN/.$(basename "$f").new" && mv -f "$RUSTBIN/.$(basename "$f").new" "$RUSTBIN/$(basename "$f")"
     done
     # Settings is also started by Hyprland itself (keybinds, desktop
