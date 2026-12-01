@@ -15,7 +15,9 @@ mod pagepdf;
 mod passwords;
 mod passwords_ui;
 mod pdf;
+mod mpris;
 mod prefs;
+mod remote;
 mod settings;
 mod siteinfo;
 mod sites;
@@ -227,6 +229,10 @@ struct Browser {
     fullscreen: bool,
     /// A page asking to use something: (tab, what).
     permission: Option<(u64, String)>,
+    /// What each tab plays (media.js), the one the desktop's media controls are for, and their player.
+    media: HashMap<u64, mpris::Now>,
+    media_tab: Option<u64>,
+    mpris: mpris::Mpris,
     /// Settings: what is chosen, whether the page is showing, and its text boxes.
     prefs: prefs::Prefs,
     settings_open: bool,
@@ -385,6 +391,7 @@ impl Browser {
         let h_search = cx.new(|cx| TextInput::new(cx, "Search history", theme.ink, theme.ink3, theme.accent, 13.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let prefs = prefs::Prefs::load();
+        let (media_tx, mut media_rx) = futures::channel::mpsc::unbounded::<mpris::Ask>();
         web::set_search(&prefs.search_template());
         engine::set_downloads_dir(&prefs.downloads_dir());
         let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
@@ -491,7 +498,19 @@ impl Browser {
             found: None,
             fullscreen: false,
             permission: None,
+            media: HashMap::new(),
+            media_tab: None,
+            mpris: mpris::Mpris::new(media_tx),
         };
+        // The media keys and the shell's controls, asking.
+        cx.spawn(async move |this, cx| {
+            while let Some(ask) = media_rx.next().await {
+                if this.update(cx, |b: &mut Browser, cx| b.media_ask(ask, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
             while let Some(ev) = rx.next().await {
@@ -505,6 +524,7 @@ impl Browser {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1000)).await;
             let ok = this.update(cx, |b: &mut Browser, cx| {
+                b.media_tick();
                 let s = theme::modified();
                 if s != b.theme_stamp {
                     b.theme_stamp = s;
@@ -652,6 +672,74 @@ impl Browser {
             let pick = self.tabs.iter().find(|t| Some(&t.uri) == current_url.as_ref()).or_else(|| self.tabs.last()).map(|t| t.id).unwrap_or(0);
             self.select(pick, cx);
         }
+        // What it was started to open (a link from another app): tabs of their own, after the session's.
+        if let Some(ask) = START.get().cloned() {
+            if !ask.urls.is_empty() {
+                self.open_ask(ask, cx);
+            }
+        }
+        // Later browsers hand theirs over here.
+        if let Some(mut rx) = INBOX.lock().ok().and_then(|mut i| i.take()) {
+            cx.spawn(async move |this, cx| {
+                while let Some(ask) = rx.next().await {
+                    if this.update(cx, |b: &mut Browser, cx| b.open_ask(ask, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// The tab the media controls are for: the one they were on if it still has media, unless another
+    /// plays and it doesn't; else one that plays, else the one shown, else any.
+    fn media_publish(&mut self) {
+        let keep = self.media_tab.filter(|id| self.media.contains_key(id));
+        let playing = |id: &u64| self.media.get(id).is_some_and(|n| n.playing);
+        let pick = match keep {
+            Some(k) if playing(&k) => Some(k),
+            _ => {
+                let any_playing = if playing(&self.current) { Some(self.current) } else { self.media.iter().find(|(_, n)| n.playing).map(|(id, _)| *id) };
+                any_playing.or(keep).or_else(|| self.media.contains_key(&self.current).then_some(self.current)).or_else(|| self.media.keys().next().copied())
+            }
+        };
+        self.media_tab = pick;
+        self.mpris.set(pick.and_then(|id| self.media.get(&id).cloned()));
+    }
+
+    /// Closed (or stopped) tabs take their media with them.
+    fn media_tick(&mut self) {
+        let before = self.media.len();
+        let live: std::collections::HashSet<u64> = self.tabs.iter().filter(|t| !t.lazy && !t.crashed).map(|t| t.id).collect();
+        self.media.retain(|id, _| live.contains(id));
+        if self.media.len() != before {
+            self.media_publish();
+        }
+    }
+
+    fn media_ask(&mut self, ask: mpris::Ask, cx: &mut Context<Self>) {
+        let Some(id) = self.media_tab else { return };
+        match ask {
+            mpris::Ask::Act(action, value) => self.engine.send(Cmd::MediaAct { id, action, value }),
+            mpris::Ask::Raise => {
+                self.select(id, cx);
+                remote::raise();
+            }
+        }
+    }
+
+    /// Links from elsewhere, each in a tab of its own (a private one when asked); with none, a new tab.
+    /// The window comes forward.
+    fn open_ask(&mut self, ask: remote::Ask, cx: &mut Context<Self>) {
+        if ask.urls.is_empty() {
+            self.new_tab_in(None, ask.private, cx);
+        }
+        for u in ask.urls {
+            let url = if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") { u } else { web::normalize(&u) };
+            self.new_tab_in(Some(url), ask.private, cx);
+        }
+        remote::raise();
+        cx.notify();
     }
 
     fn cur(&mut self) -> Option<&mut Tab> {
@@ -939,6 +1027,21 @@ impl Browser {
                 }
             }
             Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
+            Ev::Media { id, json } => {
+                match serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|v| mpris::Now::from_json(&v)) {
+                    Some(n) => {
+                        // A tab that starts playing takes the controls.
+                        if n.playing && !self.media.get(&id).is_some_and(|o| o.playing) {
+                            self.media_tab = Some(id);
+                        }
+                        self.media.insert(id, n);
+                    }
+                    None => {
+                        self.media.remove(&id);
+                    }
+                }
+                self.media_publish();
+            }
             Ev::PwSubmit { id, site, user, pass } => self.pw_submitted(id, site, user, pass, cx),
             Ev::Audio { id, playing } => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -3220,7 +3323,21 @@ impl Render for Browser {
     }
 }
 
+/// What this browser was started to open, and the handovers from later ones (see remote.rs).
+static START: std::sync::OnceLock<remote::Ask> = std::sync::OnceLock::new();
+static INBOX: std::sync::Mutex<Option<futures::channel::mpsc::UnboundedReceiver<remote::Ask>>> = std::sync::Mutex::new(None);
+
 fn main() {
+    // A browser already running opens it instead: this one is done.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let ask = remote::Ask::from_args(&args, &std::env::current_dir().unwrap_or_default());
+    if remote::hand_over(&ask) {
+        return;
+    }
+    let _ = START.set(ask);
+    if let Ok(mut i) = INBOX.lock() {
+        *i = Some(remote::listen());
+    }
     // Developer tools: WebKit's inspector served on this machine only, for "Inspect element".
     if prefs::Prefs::load().inspector {
         #[allow(unused_unsafe)]

@@ -78,6 +78,9 @@ pub enum Cmd {
     Mute(u64, bool),
     /// Put a saved login into the page's form.
     PwFill { id: u64, user: String, pass: String },
+    /// The desktop's media controls, for what a page plays (media.js): play, pause, toggle, stop,
+    /// next, prev, seekby (seconds), seekto (seconds).
+    MediaAct { id: u64, action: String, value: f64 },
     /// Show this HTML in the tab, as if it were the page at `base`.
     LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
@@ -217,6 +220,8 @@ pub enum Ev {
     PwSeen { id: u64, site: String },
     /// A password was sent from a page's form.
     PwSubmit { id: u64, site: String, user: String, pass: String },
+    /// What a page plays now (media.js's report, as JSON).
+    Media { id: u64, json: String },
     /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
     PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
@@ -383,6 +388,26 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                             let _ = h.ev.unbounded_send(Ev::PwSubmit { id, site, user: v["user"].as_str().unwrap_or("").to_string(), pass: v["pass"].as_str().unwrap_or("").to_string() });
                         }
                         _ => {}
+                    }
+                });
+            }
+            // What pages play, for the desktop's media controls: a script in the page's own world (it
+            // has to see the handlers the site gives navigator.mediaSession), from the start.
+            {
+                let ucm = host.ucm.clone();
+                ucm.add_script(&wk::UserScript::new(include_str!("media.js"), wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, &[], &[]));
+                ucm.register_script_message_handler("hsMedia", None);
+                let h = host.clone();
+                ucm.connect_script_message_received(Some("hsMedia"), move |_m, value| {
+                    let json = value.to_str().to_string();
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
+                    let clean = |u: &str| u.split('#').next().unwrap_or("").to_string();
+                    let href = clean(v["href"].as_str().unwrap_or(""));
+                    let tabs = h.tabs.borrow();
+                    for (id, t) in tabs.iter() {
+                        if t.view.uri().is_some_and(|u| clean(&u) == href) {
+                            let _ = h.ev.unbounded_send(Ev::Media { id: *id, json: json.clone() });
+                        }
                     }
                 });
             }
@@ -871,7 +896,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::MediaAct { .. } => "MediaAct", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1143,6 +1168,15 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     let q = |s: &str| serde_json::Value::String(s.to_string()).to_string();
                     let script = format!("window.__hsFill?window.__hsFill({},{}):0", q(&user), q(&pass));
                     let _ = v.evaluate_javascript_future(&script, Some("hs-pw"), None).await;
+                });
+            }
+        }
+        Cmd::MediaAct { id, action, value } => {
+            if let Some((v, _, _)) = tab(id) {
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let a = serde_json::Value::String(action).to_string();
+                    let script = format!("window.__hsMedia?window.__hsMedia({a},{}):0", if value.is_finite() { value } else { 0.0 });
+                    let _ = v.evaluate_javascript_future(&script, None, None).await;
                 });
             }
         }

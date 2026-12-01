@@ -3001,6 +3001,7 @@ dependencies = [
  "ureq",
  "wpe-platform",
  "wpe-webkit",
+ "zbus",
 ]
 
 [[package]]
