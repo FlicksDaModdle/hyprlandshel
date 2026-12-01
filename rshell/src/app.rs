@@ -892,10 +892,6 @@ pub struct App {
     /// The lid: (there is one, it is shut); and when to look at the screens again.
     lid: (bool, bool),
     lid_at: Option<Instant>,
-    /// When to check every screen has its bar (a screen that came after the shell started has none),
-    /// and when this shell started (it does not restart itself in its first moments).
-    bars_at: Option<Instant>,
-    started: Instant,
     auth: Option<crate::polkit::Request>,
     auth_queue: Vec<crate::polkit::Request>,
     /// A face is being looked for for the request showing: where the password goes if it isn't found.
@@ -1181,8 +1177,6 @@ impl App {
             displays_at: None,
             lid: (false, false),
             lid_at: None,
-            bars_at: None,
-            started: Instant::now(),
             auth: None,
             auth_queue: Vec::new(),
             auth_pw: None,
@@ -1436,7 +1430,6 @@ impl App {
             // what Settings holds for it (scale, colour, position) is sent again a moment after.
             if line.starts_with("monitoradded") || line.starts_with("monitorremoved") {
                 self.displays_at = Some(Instant::now() + Duration::from_millis(1500));
-                self.bars_at = Some(Instant::now() + Duration::from_millis(3000));
                 // A screen came or went: the lid's rule may need a different answer (the other
                 // screen unplugged with the lid shut brings the built-in one back).
                 if self.lid.0 {
@@ -3203,23 +3196,6 @@ impl App {
         }
         let mode = theme::raw()["shellBlurMode"].as_str().unwrap_or("auto").to_string();
         self.blur.sync(&mode);
-        if self.bars_at.is_some_and(|t| Instant::now() >= t) {
-            self.bars_at = None;
-            // The bar, dock and wallpaper are made for the screens there are when the shell starts.
-            // A screen that comes later (the laptop's, when its lid opens) has none: a fresh shell makes them.
-            let mons = hypr::json("j/monitors");
-            let layers = hypr::json("j/layers");
-            let has_bar = |name: &str| {
-                layers[name]["levels"].as_object().is_some_and(|lv| lv.values().filter_map(|v| v.as_array()).flatten().any(|l| l["namespace"] == "hyprshell:bar"))
-            };
-            let missing = mons.as_array().is_some_and(|a| a.iter().any(|m| m["name"].as_str().is_some_and(|n| !has_bar(n))));
-            if missing && self.lock.active {
-                // Looked at again once it is unlocked.
-                self.bars_at = Some(Instant::now() + Duration::from_secs(5));
-            } else if missing && self.started.elapsed() > Duration::from_secs(20) {
-                self.reload_shell();
-            }
-        }
         if self.lid_at.is_some_and(|t| Instant::now() >= t) {
             self.lid_at = None;
             if self.lid.0 && hypr::lid_policy(self.lid.1, theme::raw()["lidScreenOff"].as_bool().unwrap_or(true)) {
