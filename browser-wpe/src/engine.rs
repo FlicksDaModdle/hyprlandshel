@@ -74,6 +74,8 @@ pub enum Cmd {
     Reader(u64),
     /// The whole page as a picture and its words with their places, for making a PDF of it.
     Capture(u64),
+    /// Silence a tab, or let it sound again.
+    Mute(u64, bool),
     /// Show this HTML in the tab, as if it were the page at `base`.
     LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
@@ -207,6 +209,8 @@ pub enum Ev {
     /// A picture of the whole page (width, height, bytes per row, pixels blue first), and its words as JSON.
     Capture { id: u64, w: i32, h: i32, stride: usize, bgra: Vec<u8>, json: String },
     CaptureFailed { id: u64 },
+    /// Whether the tab is making sound.
+    Audio { id: u64, playing: bool },
     /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
     PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
@@ -622,6 +626,12 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
     let send = |host: &Rc<Host>| host.ev.clone();
     {
         let tx = send(host);
+        view.connect_is_playing_audio_notify({
+            let tx = tx.clone();
+            move |v| {
+                let _ = tx.unbounded_send(Ev::Audio { id, playing: v.is_playing_audio() });
+            }
+        });
         view.connect_title_notify(move |v| {
             let _ = tx.unbounded_send(Ev::Title(id, v.title().map(|s| s.to_string()).unwrap_or_default()));
         });
@@ -829,7 +839,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1095,6 +1105,11 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
         }
         Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::Mute(id, m) => {
+            if let Some((v, _, _)) = tab(id) {
+                v.set_is_muted(m);
+            }
+        }
         Cmd::Capture(id) => {
             if let Some((v, _, _)) = tab(id) {
                 let tx = host.ev.clone();

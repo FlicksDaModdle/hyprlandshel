@@ -148,6 +148,9 @@ struct Tab {
     internal: bool,
     /// An internal page that is a PDF.
     pdf: bool,
+    /// Making sound; and silenced by hand.
+    audio: bool,
+    muted: bool,
     /// A private tab: nothing of it is kept (no history, no saved session, cookies gone with it).
     private: bool,
     id: u64,
@@ -169,6 +172,13 @@ struct Tab {
     zoom: f64,
     /// The size last told to the page: (width, height, scale × 100).
     sent: Rc<Cell<(i32, i32, i32)>>,
+}
+
+/// A tab being dragged to a new place.
+struct TabDrag {
+    id: u64,
+    moved: bool,
+    start: gpui::Point<Pixels>,
 }
 
 struct Browser {
@@ -244,6 +254,9 @@ struct Browser {
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
     pdfs: HashMap<u64, pdf::PdfView>,
+    tab_bounds: Rc<std::cell::RefCell<HashMap<u64, gpui::Bounds<Pixels>>>>,
+    tab_drag: Option<TabDrag>,
+    tab_drag_ended: std::time::Instant,
     want_pdf_focus: bool,
     bm_pop: Option<bookmarks_ui::BmPop>,
     bm_edit: Option<bookmarks_ui::BmEdit>,
@@ -385,6 +398,9 @@ impl Browser {
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
             pdfs: HashMap::new(),
+            tab_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            tab_drag: None,
+            tab_drag_ended: std::time::Instant::now() - Duration::from_secs(5),
             want_pdf_focus: false,
             bm_pop: None,
             bm_edit: None,
@@ -612,7 +628,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
     }
 
     /// Start a tab that was waiting.
@@ -644,7 +660,7 @@ impl Browser {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
         self.select(id, cx);
     }
 
@@ -672,7 +688,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -862,6 +878,11 @@ impl Browser {
                     tab.selection = selection;
                 }
             }
+            Ev::Audio { id, playing } => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.audio = playing;
+                }
+            }
             Ev::CaptureFailed { .. } => self.say("Couldn't make a PDF of this page", cx),
             Ev::Capture { id, w, h, stride, bgra, json } => self.finish_capture(id, w, h, stride, bgra, json, cx),
             Ev::PdfReady { origin, path, uri } => {
@@ -912,7 +933,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1143,6 +1164,87 @@ impl Browser {
         }
         self.say("Making a PDF of this page…", cx);
         self.engine.send(Cmd::Capture(id));
+    }
+
+    fn tab_drag_start(&mut self, id: u64, pos: gpui::Point<Pixels>) {
+        self.tab_drag = Some(TabDrag { id, moved: false, start: pos });
+    }
+
+    /// A press that dragged a tab and let go is not a click on it.
+    fn dragged_recently(&self) -> bool {
+        self.tab_drag.as_ref().is_some_and(|d| d.moved) || self.tab_drag_ended.elapsed() < Duration::from_millis(250)
+    }
+
+    /// Where the tabs are on screen, for dragging: each tab reports its box as it is drawn.
+    fn drag_probe(&self, id: u64) -> impl IntoElement {
+        let map = self.tab_bounds.clone();
+        canvas(move |b, _w, _c| { map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full()
+    }
+
+    fn tab_drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = self.tab_drag.as_mut() else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.tab_drag = None;
+            return;
+        }
+        if !d.moved {
+            let dx = f32::from(e.position.x - d.start.x).abs();
+            let dy = f32::from(e.position.y - d.start.y).abs();
+            if dx + dy < 8.0 {
+                return;
+            }
+            d.moved = true;
+        }
+        let id = d.id;
+        let target = self.tab_bounds.borrow().iter().find(|(tid, b)| **tid != id && b.contains(&e.position)).map(|(t, _)| *t);
+        let (Some(to_id), Some(from)) = (target, self.tabs.iter().position(|t| t.id == id)) else { return };
+        let Some(to) = self.tabs.iter().position(|t| t.id == to_id) else { return };
+        // Pinned tabs stay among the pinned ones.
+        if self.tabs[from].pinned == self.tabs[to].pinned {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            self.save();
+            cx.notify();
+        }
+    }
+
+    fn tab_drag_end(&mut self) {
+        if self.tab_drag.as_ref().is_some_and(|d| d.moved) {
+            self.tab_drag_ended = std::time::Instant::now();
+        }
+        self.tab_drag = None;
+    }
+
+    fn toggle_mute(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.muted = !t.muted;
+            self.engine.send(Cmd::Mute(id, t.muted));
+        }
+        cx.notify();
+    }
+
+    /// The speaker on a tab that is making sound (or was silenced): a click mutes or unmutes it.
+    fn audio_btn(&mut self, id: u64, size: f32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let tab = self.tabs.iter().find(|x| x.id == id)?;
+        if !(tab.audio || tab.muted) {
+            return None;
+        }
+        let muted = tab.muted;
+        let t = self.theme;
+        let hid: SharedString = format!("au{id}").into();
+        let hid2 = hid.clone();
+        let over = self.hov(&hid);
+        Some(
+            div().id(hid).size(px(size + 8.0)).flex_none().rounded(px(5.0)).bg(if over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.toggle_mute(id, cx)))
+                .child(icons::icon(if muted { "volumeX" } else { "volume" }, size, if muted { t.ink3 } else { t.ink2 }, t.accent, false, false))
+                .into_any_element(),
+        )
     }
 
     fn go_current(&mut self, u: String, cx: &mut Context<Self>) {
@@ -1638,18 +1740,22 @@ impl Browser {
         let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         div().id(SharedString::from(hid)).size(px(44.0)).flex_none().rounded(px(t.r_sm + 2.0)).bg(bg).border_1().border_color(if active { with_alpha(t.accent, 0.55 * act) } else { t.rule })
             .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+            .relative()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
+            .child(self.drag_probe(id))
             .text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(if loading { t.ink2 } else { t.ink })
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                 cx.notify();
             }))
-            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.select(id, cx)))
+            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { if !b.dragged_recently() { b.select(id, cx) } }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
                 b.menu = Some((id, e.position));
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
             .child(self.tab_icon(tab_private, tab_internal, &tab_uri, 26.0, 7.0, initial, 14.0, loading))
+            .children(self.audio_btn(id, 11.0, cx).map(|a| div().absolute().right(px(-2.0)).top(px(-2.0)).child(a)))
             .into_any_element()
     }
 
@@ -1675,11 +1781,16 @@ impl Browser {
         let close_over = self.hov(&format!("x{id}"));
         div().id(SharedString::from(hid)).h(px(38.0)).px(px(if small { 0.0 } else { 8.0 })).rounded(px(t.r_sm)).bg(bg).relative().flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
             .when(small, |d| d.justify_center())
+            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
+            .child(self.drag_probe(id))
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                 cx.notify();
             }))
             .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
+                if b.dragged_recently() {
+                    return;
+                }
                 // The tab you are on: a click edits its address.
                 if b.current == id && e.click_count() == 1 && !small {
                     b.open_current_address(w, cx);
@@ -1699,6 +1810,7 @@ impl Browser {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
                     .children(((active && false) && !host.is_empty()).then(|| div().child(host.clone())))
             }))
+            .children(if small { None } else { self.audio_btn(id, 14.0, cx) })
             .children((!small && (over || close_over)).then(|| {
                 div().id(SharedString::from(format!("x{id}"))).size(px(24.0)).flex_none().rounded(px(6.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
@@ -1945,6 +2057,9 @@ impl Browser {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
+                    if b.dragged_recently() {
+                        return;
+                    }
                     if b.current == id && e.click_count() == 1 {
                         b.open_current_address(w, cx);
                     } else {
@@ -1958,10 +2073,12 @@ impl Browser {
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)));
             let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
             el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
+            el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position))).child(self.drag_probe(id));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
             el = el.child(self.tab_icon(tab_private, tab_internal, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
             if !pinned {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
+                    .children(self.audio_btn(id, 12.0, cx))
                     .children((over || close_over || active).then(|| {
                         div().id(SharedString::from(format!("x{id}"))).size(px(18.0)).flex_none().rounded(px(4.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
@@ -2438,6 +2555,7 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let moving = self.springs.step();
+        self.tab_bounds.borrow_mut().clear();
         let t = self.theme;
         window.set_window_title("Hyprshell Browser");
         let vp = window.viewport_size();
@@ -2784,8 +2902,10 @@ impl Render for Browser {
         let mut overlays: Vec<gpui::AnyElement> = vec![];
         if let Some((id, pos)) = self.menu {
             let pinned = self.tabs.iter().find(|x| x.id == id).map(|x| x.pinned).unwrap_or(false);
+            let muted = self.tabs.iter().find(|x| x.id == id).map(|x| x.muted).unwrap_or(false);
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
                 (if pinned { "Unpin tab".into() } else { "Pin tab".into() }, Box::new(move |b, cx| b.toggle_pin(id, cx))),
+                (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
                 ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
                 ("Close other tabs".into(), Box::new(move |b, cx| b.close_others(id, cx))),
                 ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
@@ -2963,6 +3083,8 @@ impl Render for Browser {
 
         let root = div()
             .key_context("Browser")
+            .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _w, cx| b.tab_drag_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|b, _e: &MouseUpEvent, _w, _cx| b.tab_drag_end()))
             .on_key_down(cx.listener(|b, e: &KeyDownEvent, w, cx| b.key(e, w, cx)))
             .on_key_up(cx.listener(|b, e: &KeyUpEvent, w, _cx| {
                 if b.editing || !b.focus.is_focused(w) {

@@ -175,7 +175,7 @@ impl Browser {
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let name = match name.split_once('-') { Some((d, n)) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => n.to_string(), _ => name };
         let at = self.tabs.iter().position(|x| x.id == origin).map(|i| i + 1).unwrap_or(self.tabs.len());
-        self.tabs.insert(at, Tab { pdf: true, private: false, internal: true, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: name, uri: uri.clone(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(std::cell::Cell::new((0, 0, 0))) });
+        self.tabs.insert(at, Tab { pdf: true, audio: false, muted: false, private: false, internal: true, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: name, uri: uri.clone(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(std::cell::Cell::new((0, 0, 0))) });
         let (tx, rx) = std::sync::mpsc::channel();
         let (rtx, mut rrx) = futures::channel::mpsc::unbounded::<Reply>();
         let p = std::path::PathBuf::from(&path);
