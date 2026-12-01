@@ -3,7 +3,9 @@
 
 mod engine;
 mod bookmarks;
+mod devtools;
 mod downloads;
+mod dt;
 mod history;
 mod keys;
 mod prefs;
@@ -37,6 +39,11 @@ struct Dock {
     image: Option<(Arc<RenderImage>, u32, u32)>,
     sent: Rc<Cell<(i32, i32, i32)>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// The socket path of the inspector for the page open at `page_uri` ("/socket/1/1/WebPage").
+fn inspector_socket(page_uri: &str) -> Option<String> {
+    inspector_target(page_uri).and_then(|u| u.split_once("ws=127.0.0.1:").map(|x| x.1.split_once('/').map(|y| format!("/{}", y.1)).unwrap_or_default()))
 }
 
 /// The address of the inspector for the page open at `page_uri`, from the inspector server's list.
@@ -184,6 +191,8 @@ struct Browser {
     dying: Vec<(Arc<RenderImage>, std::time::Instant)>,
     /// The inspector, docked under the page: its own view, not a tab.
     dock: Option<Dock>,
+    /// The inspector drawn here (dt.rs), when that is the one in use.
+    dt: Option<dt::Dt>,
     dock_h: f32,
     dock_w: f32,
     dock_focus: bool,
@@ -289,6 +298,7 @@ impl Browser {
             site_open: false,
             dying: vec![],
             dock: None,
+            dt: None,
             dock_h: 320.0,
             dock_w: 560.0,
             dock_focus: false,
@@ -1030,6 +1040,52 @@ impl Browser {
         cx.notify();
     }
 
+    /// The frame round an inspector: a handle to resize it, a title bar with the switch and close,
+    /// whichever way it sits (under the page or beside it).
+    fn dock_chrome(&self, pane: gpui::AnyElement, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let close_over = self.hov("dock_x");
+        let side_over = self.hov("dock_side");
+        let right = self.prefs.dock_right;
+        let header = div().h(px(28.0)).flex_none().px(px(12.0)).flex().items_center().gap(px(6.0)).bg(t.dialog)
+            .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child(if self.dt.is_some() { "Inspector" } else { "Web Inspector" }))
+            .child(
+                div().id("dock_side").h(px(22.0)).px(px(9.0)).rounded(px(5.0)).flex().items_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                    .bg(if side_over { t.sel } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("dock_side".into()) } else if b.hov("dock_side") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { let r = !b.prefs.dock_right; b.set_prefs(|p| p.dock_right = r, cx); }))
+                    .child(if right { "Move to bottom" } else { "Move to right" }),
+            )
+            .child(
+                div().id("dock_x").size(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                    .bg(if close_over { t.sel } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("dock_x".into()) } else if b.hov("dock_x") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.close_dock(cx)))
+                    .child("×"),
+            );
+        if right {
+            // Beside the page: a handle at the left edge, the title bar over the view.
+            div().h_full().w(px(self.dock_w)).flex_none().flex().flex_row().border_l_1().border_color(t.rule)
+                .child(div().id("dock_handle").h_full().w(px(5.0)).flex_none().cursor(CursorStyle::ResizeColumn)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(pane))
+                .into_any_element()
+        } else {
+            div().w_full().h(px(self.dock_h + 33.0)).flex_none().flex().flex_col().border_t_1().border_color(t.rule)
+                .child(div().id("dock_handle").w_full().h(px(5.0)).flex_none().cursor(CursorStyle::ResizeRow)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+                .child(header)
+                .child(pane)
+                .into_any_element()
+        }
+    }
+
     /// Which view the keyboard is for: the page, or the inspector when that was clicked last.
     fn input_target(&self) -> u64 {
         match (&self.dock, self.dock_focus) {
@@ -1039,6 +1095,7 @@ impl Browser {
     }
 
     fn close_dock(&mut self, cx: &mut Context<Self>) {
+        self.close_native_inspector(cx);
         if let Some(d) = self.dock.take() {
             self.engine.send(Cmd::Close(d.id));
             if let Some((ri, _, _)) = d.image {
@@ -1052,7 +1109,7 @@ impl Browser {
 
     /// Open the inspector under the page (or close it, if it is there).
     fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        if self.dock.is_some() {
+        if self.dock.is_some() || self.dt.is_some() {
             self.close_dock(cx);
             return;
         }
@@ -1061,6 +1118,14 @@ impl Browser {
             return;
         }
         let uri = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.uri.clone()).unwrap_or_default();
+        if self.prefs.inspector_native {
+            let Some(socket) = inspector_socket(&uri) else {
+                self.say("Couldn't reach the inspector for this page", cx);
+                return;
+            };
+            self.open_native_inspector(socket, cx);
+            return;
+        }
         let Some(url) = inspector_target(&uri) else {
             self.say("Couldn't reach the inspector for this page", cx);
             return;
@@ -2079,7 +2144,11 @@ impl Render for Browser {
 
         // The page runs edge to edge under the toolbar (and tab bar), beside the sidebar when it is open.
         // The inspector, under the page: a handle to drag, a title bar, then its own view.
-        let dock_block = self.dock.as_ref().map(|d| {
+        let native_block = self.dt.is_some().then(|| {
+            let pane = div().id("dock").w_full().flex_1().min_h_0().relative().overflow_hidden().bg(t.ground).child(self.dt_view(cx));
+            self.dock_chrome(pane.into_any_element(), cx)
+        });
+        let dock_block = native_block.or_else(|| self.dock.as_ref().map(|d| {
             let (did, dbounds, dsent) = (d.id, d.bounds.clone(), d.sent.clone());
             let (c1, c2, c3) = (dbounds.clone(), dbounds.clone(), dbounds.clone());
             let e3 = engine.clone();
@@ -2135,46 +2204,9 @@ impl Render for Browser {
                 .left_0()
                 .size_full(),
             );
-            let close_over = self.hov("dock_x");
-            let side_over = self.hov("dock_side");
-            let right = self.prefs.dock_right;
-            let header = div().h(px(28.0)).flex_none().px(px(12.0)).flex().items_center().gap(px(6.0)).bg(t.dialog)
-                .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Web Inspector"))
-                .child(
-                    div().id("dock_side").h(px(22.0)).px(px(9.0)).rounded(px(5.0)).flex().items_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink2).cursor(CursorStyle::PointingHand)
-                        .bg(if side_over { t.sel } else { gpui::rgba(0) })
-                        .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                            if *h { b.hovered = Some("dock_side".into()) } else if b.hov("dock_side") { b.hovered = None }
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { let r = !b.prefs.dock_right; b.set_prefs(|p| p.dock_right = r, cx); }))
-                        .child(if right { "Move to bottom" } else { "Move to right" }),
-                )
-                .child(
-                    div().id("dock_x").size(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
-                        .bg(if close_over { t.sel } else { gpui::rgba(0) })
-                        .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                            if *h { b.hovered = Some("dock_x".into()) } else if b.hov("dock_x") { b.hovered = None }
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.close_dock(cx)))
-                        .child("×"),
-                );
-            if right {
-                // Beside the page: a handle at the left edge, the title bar over the view.
-                div().h_full().w(px(self.dock_w)).flex_none().flex().flex_row().border_l_1().border_color(t.rule)
-                    .child(div().id("dock_handle").h_full().w(px(5.0)).flex_none().cursor(CursorStyle::ResizeColumn)
-                        .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
-                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(pane))
-            } else {
-                div().w_full().h(px(self.dock_h + 33.0)).flex_none().flex().flex_col().border_t_1().border_color(t.rule)
-                    .child(div().id("dock_handle").w_full().h(px(5.0)).flex_none().cursor(CursorStyle::ResizeRow)
-                        .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
-                    .child(header)
-                    .child(pane)
-            }
-        });
-        let dock_right = self.prefs.dock_right && self.dock.is_some();
+            self.dock_chrome(pane.into_any_element(), cx)
+        }));
+        let dock_right = self.prefs.dock_right && (self.dock.is_some() || self.dt.is_some());
         let top = if dock_right {
             div().h_full().flex_1().min_w_0().relative().overflow_hidden().child(page).child(load_line)
         } else {

@@ -292,6 +292,7 @@ impl Browser {
         let agents: Vec<(String, bool)> = AGENTS.iter().enumerate().map(|(i, a)| (a.0.to_string(), i == p.agent as usize)).collect();
         let agent = self.s_choice("v_agent", &agents, cx, |p, i| p.agent = i as u8);
         let dev = self.s_switch("dev", p.inspector, cx, |p, on| p.inspector = on);
+        let native = self.s_switch("native", p.inspector_native, cx, |p, on| p.inspector_native = on);
         let reset = self.s_button("v_reset", "Reset settings", cx, |b, cx| {
             b.set_prefs(|p| *p = Prefs::default(), cx);
             b.s_home.update(cx, |i, cx| i.set_text("", cx));
@@ -302,6 +303,7 @@ impl Browser {
         page = page.child(self.s_section("Advanced", vec![
             self.s_row("Identify as", "Some sites send a different page to a browser they do not know", agent),
             self.s_row("Developer tools", "Adds Inspect element to the right-click menu", dev),
+            self.s_row("Inspector in the browser's own style", "Elements, Console and Network drawn here; off is WebKit's own inspector, with every panel", native),
             self.s_row("Start over", "Put every setting back as it was", reset),
         ]));
 
