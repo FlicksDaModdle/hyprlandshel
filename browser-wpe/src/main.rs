@@ -3,6 +3,7 @@
 
 mod engine;
 mod bookmarks;
+mod history;
 mod prefs;
 mod settings;
 mod siteinfo;
@@ -107,7 +108,9 @@ struct Browser {
     editing: bool,
     sel: usize,
     layout: Layout,
-    history: Vec<(String, String)>,
+    history: Vec<(String, String, u64)>,
+    history_open: bool,
+    h_search: Entity<TextInput>,
     menu: Option<(u64, gpui::Point<Pixels>)>,
     page_menu: Option<gpui::Point<Pixels>>,
     select: Option<SelectState>,
@@ -138,6 +141,7 @@ struct Browser {
     scrim_closed: std::time::Instant,
     want_find: bool,
     want_open_palette: bool,
+    want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
     bookmarks: bookmarks::Bookmarks,
@@ -193,12 +197,17 @@ fn save_settings(layout: Layout, folded: bool) {
     let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded }).to_string());
 }
 
-fn load_history() -> Vec<(String, String)> {
+/// (address, title, when it was last visited: seconds since 1970, 0 if not known)
+fn load_history() -> Vec<(String, String, u64)> {
     let v: Option<serde_json::Value> = std::fs::read_to_string(config_dir().join("history.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-    v.and_then(|v| v.as_array().map(|a| a.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str().unwrap_or("").to_string()))).collect())).unwrap_or_default()
+    v.and_then(|v| v.as_array().map(|a| a.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str().unwrap_or("").to_string(), e[2].as_u64().unwrap_or(0)))).collect())).unwrap_or_default()
 }
 
-fn save_history(h: &[(String, String)]) {
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn save_history(h: &[(String, String, u64)]) {
     let _ = std::fs::create_dir_all(config_dir());
     let _ = std::fs::write(config_dir().join("history.json"), serde_json::to_string(h).unwrap_or_default());
 }
@@ -213,6 +222,7 @@ impl Browser {
         let theme = Theme::load();
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
+        let h_search = cx.new(|cx| TextInput::new(cx, "Search history", theme.ink, theme.ink3, theme.accent, 13.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let prefs = prefs::Prefs::load();
         web::set_search(&prefs.search_template());
@@ -226,6 +236,7 @@ impl Browser {
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
             want_find: false,
             want_open_palette: false,
+            want_history_focus: false,
             site_open: false,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
@@ -250,6 +261,8 @@ impl Browser {
             sel: 0,
             layout: if load_settings().0 == "side" { Layout::Side } else { Layout::Bar },
             history: load_history(),
+            history_open: false,
+            h_search,
             menu: None,
             page_menu: None,
             select: None,
@@ -339,6 +352,12 @@ impl Browser {
             })
             .detach();
         }
+        cx.subscribe(&self.h_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&self.find_input, |b: &mut Browser, _i, ev: &InputEvent, cx| match ev {
             InputEvent::Change => {
                 let text = b.find_input.read(cx).text();
@@ -510,13 +529,13 @@ impl Browser {
         if web::is_newtab(url) {
             return;
         }
-        if let Some(i) = self.history.iter().position(|(u, _)| u == url) {
-            let (u, t) = self.history.remove(i);
-            self.history.insert(0, (u, if title.is_empty() { t } else { title.to_string() }));
+        if let Some(i) = self.history.iter().position(|(u, _, _)| u == url) {
+            let (u, t, _) = self.history.remove(i);
+            self.history.insert(0, (u, if title.is_empty() { t } else { title.to_string() }, now_secs()));
         } else {
-            self.history.insert(0, (url.to_string(), title.to_string()));
+            self.history.insert(0, (url.to_string(), title.to_string(), now_secs()));
         }
-        self.history.truncate(800);
+        self.history.truncate(2000);
         save_history(&self.history);
     }
 
@@ -716,7 +735,7 @@ impl Browser {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
             }
             let mut n = 0;
-            for (u, title) in &self.history {
+            for (u, title, _) in &self.history {
                 if n >= 5 {
                     break;
                 }
@@ -1367,6 +1386,7 @@ impl Browser {
         let items: Vec<It> = vec![
             It::Row("New tab".into(), "Ctrl T", Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), "Ctrl Shift T", Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("History".into(), "Ctrl H", Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
             It::Row("Bookmark this page".into(), "Ctrl D", Box::new(|b, cx| b.toggle_bookmark(cx))),
             It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, "", Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
@@ -1488,6 +1508,12 @@ impl Browser {
             cx.notify();
             return;
         }
+        if key == "escape" && self.history_open {
+            self.history_open = false;
+            self.want_page = true;
+            cx.notify();
+            return;
+        }
         if key == "escape" && self.settings_open {
             self.done(cx);
             return;
@@ -1549,6 +1575,7 @@ impl Browser {
                 self.gear = false;
                 cx.notify();
             }
+            (true, false, false, "h") => self.toggle_history(window, cx),
             (true, false, false, "d") => self.toggle_bookmark(cx),
             (true, false, false, "f") if !self.settings_open => self.open_find(window, cx),
             (true, false, false, "g") => self.engine.send(Cmd::FindStep { id, forward: true }),
@@ -1579,7 +1606,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open {
             return;
         }
         if ctrl && !alt {
@@ -1618,6 +1645,10 @@ impl Render for Browser {
             } else {
                 window.focus(&self.focus);
             }
+        }
+        if self.want_history_focus {
+            self.want_history_focus = false;
+            window.focus(&self.h_search.read(cx).focus_handle.clone());
         }
         if self.want_open_palette {
             self.want_open_palette = false;
@@ -1733,6 +1764,9 @@ impl Render for Browser {
         let mut page_overlays: Vec<gpui::AnyElement> = vec![];
         if self.settings_open {
             page_overlays.push(self.settings_view(cx));
+        }
+        if self.history_open {
+            page_overlays.push(self.history_view(cx));
         }
         if self.finding {
             let input = self.find_input.clone();
