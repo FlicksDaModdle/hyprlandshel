@@ -31,8 +31,12 @@ OLD=(
     lib32-opencl-nvidia-620.70.06-1
     nvidia-settings-620.70.06-1
     libxnvctrl-620.70.06-1
+    # The LTS kernel's NVIDIA module needs nvidia-utils at exactly its own version, so it goes back too.
+    linux-cachyos-lts-6.18.60-2
+    linux-cachyos-lts-headers-6.18.60-2
+    linux-cachyos-lts-nvidia-open-6.18.60-2
 )
-HOLD="linux-cachyos linux-cachyos-headers linux-cachyos-nvidia-open nvidia-utils lib32-nvidia-utils opencl-nvidia lib32-opencl-nvidia nvidia-settings libxnvctrl"
+HOLD="linux-cachyos linux-cachyos-headers linux-cachyos-nvidia-open linux-cachyos-lts linux-cachyos-lts-headers linux-cachyos-lts-nvidia-open nvidia-utils lib32-nvidia-utils opencl-nvidia lib32-opencl-nvidia nvidia-settings libxnvctrl"
 MARK="# hyprshell display-freeze-fix"
 LIMINE=/etc/default/limine
 PSR=" amdgpu.dcdebugmask=0x10"
