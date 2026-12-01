@@ -660,13 +660,19 @@ impl Browser {
             .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new())) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string())) }).collect())
             .unwrap_or_default();
         let current_url = saved.as_ref().and_then(|v| v["current"].as_str()).map(str::to_string);
+        // Started to open something (a link from another app): that instead of the home page or an empty tab.
+        let asked = START.get().is_some_and(|a| !a.urls.is_empty());
         if let Ok(u) = std::env::var("BROWSER_START") {
             self.new_tab(Some(u), cx);
         } else if self.prefs.on_start == 1 && !self.prefs.homepage.trim().is_empty() {
-            let home = web::normalize(self.prefs.homepage.trim());
-            self.new_tab(Some(home), cx);
+            if !asked {
+                let home = web::normalize(self.prefs.homepage.trim());
+                self.new_tab(Some(home), cx);
+            }
         } else if self.prefs.on_start == 2 || entries.is_empty() {
-            self.new_tab(None, cx);
+            if !asked {
+                self.new_tab(None, cx);
+            }
         } else {
             // Every tab is listed; only the one you were on starts.
             for (u, pinned, title) in entries {
@@ -1031,6 +1037,9 @@ impl Browser {
             }
             Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
             Ev::Media { id, json } => {
+                if std::env::var("BROWSER_DEBUG").is_ok() {
+                    eprintln!("media {id}: {json}");
+                }
                 match serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|v| mpris::Now::from_json(&v)) {
                     Some(n) => {
                         // A tab that starts playing takes the controls.

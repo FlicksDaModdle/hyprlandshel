@@ -308,7 +308,12 @@ impl Mpris {
     }
 
     fn connect(&self) -> zbus::Result<zbus::blocking::Connection> {
-        zbus::blocking::connection::Builder::session()?
+        // HYPRSHELL_MPRIS_BUS: another bus for the player alone (tests keep it off the desktop's).
+        let builder = match std::env::var("HYPRSHELL_MPRIS_BUS") {
+            Ok(addr) if !addr.is_empty() => zbus::blocking::connection::Builder::address(addr.as_str())?,
+            _ => zbus::blocking::connection::Builder::session()?,
+        };
+        builder
             .name(NAME)?
             .serve_at(PATH, Root { tx: self.tx.clone() })?
             .serve_at(PATH, Player { now: self.now.clone(), tx: self.tx.clone() })?
