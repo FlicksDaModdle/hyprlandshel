@@ -85,9 +85,9 @@ impl Mail {
     /// A row of Settings: a title and what it does, with the control at the right.
     pub fn setting_row(&self, title: &str, note: &str, control: AnyElement) -> AnyElement {
         let t = self.theme;
-        div().min_h(px(54.0)).px(px(16.0)).py(px(10.0)).flex().items_center().gap(px(16.0)).border_b_1().border_color(t.rule)
+        div().min_h(px(54.0)).px(px(16.0)).py(px(10.0)).flex().flex_wrap().items_center().gap(px(10.0)).border_b_1().border_color(t.rule)
             .child(
-                div().flex_1().min_w_0().flex().flex_col().gap(px(2.0))
+                div().flex_1().min_w(px(150.0)).flex().flex_col().gap(px(2.0))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(title.to_string()))
                     .children((!note.is_empty()).then(|| div().text_size(px(12.0)).text_color(t.ink3).child(note.to_string()))),
             )
@@ -102,7 +102,7 @@ impl Mail {
         div().absolute().size_full().flex().items_center().justify_center().bg(gpui::rgba((0x66 as f32 * Self::quick(v)) as u32)).occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _e: &MouseDownEvent, _w, cx| close(m, cx)))
             .child(
-                div().w(px(width)).relative().top(px((1.0 - v) * 36.0)).opacity(Self::quick(v)).max_h(px(760.0)).rounded(px(t.r_sm + 8.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(22.0)).flex().flex_col().gap(px(14.0)).overflow_hidden()
+                div().w(px(width.min((self.win_w - 24.0).max(260.0)))).relative().top(px((1.0 - v) * 36.0)).opacity(Self::quick(v)).max_h(px(760.0)).rounded(px(t.r_sm + 8.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(22.0)).flex().flex_col().gap(px(14.0)).overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(content),
             )

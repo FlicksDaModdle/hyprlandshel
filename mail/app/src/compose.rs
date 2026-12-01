@@ -684,7 +684,7 @@ impl Mail {
 
         let header = div().h(px(56.0)).flex_none().px(px(24.0)).flex().items_center().gap(px(10.0)).border_b_1().border_color(t.rule)
             .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(title))
-            .child(div().text_size(px(11.5)).text_color(t.ink3).child(if draft_saved { "Draft saved" } else { "" }))
+            .children((self.win_w >= 640.0).then(|| div().text_size(px(11.5)).text_color(t.ink3).child(if draft_saved { "Draft saved" } else { "" })))
             .child(div().flex_1())
             .child(self.tool("c_tpl", "stickyNote", false, self.menu == 1, cx, |m, _w, cx| { m.menu = if m.menu == 1 { 0 } else { 1 }; cx.notify(); }))
             .child(self.tool("c_later", "timer", false, self.menu == 2, cx, |m, _w, cx| { m.menu = if m.menu == 2 { 0 } else { 2 }; cx.notify(); }))

@@ -86,6 +86,8 @@ struct Viewer {
     front: usize,
     token: u64,
     info_open: bool,
+    more_open: bool,
+    more_items: Vec<(&'static str, &'static str, std::rc::Rc<dyn Fn(&mut Viewer, &mut Window, &mut Context<Viewer>)>, bool)>,
     toast: Option<(String, u64)>,
     /// The last thing said, kept while the toast slides away.
     toast_last: String,
@@ -119,6 +121,8 @@ impl Viewer {
             front: 0,
             token: 0,
             info_open: false,
+            more_open: false,
+            more_items: vec![],
             toast: None,
             toast_last: String::new(),
             last_move: Instant::now() - Duration::from_secs(60),
@@ -878,6 +882,59 @@ impl Render for Viewer {
         let mac = t.mac_buttons;
         let mut tools = div().flex().items_center().gap(px(2.0));
         let enabled = has && !self.home.show;
+        let narrow = ww < 780.0;
+        if narrow {
+            // What fits stays, most useful first; the rest wait behind a "…".
+            type Act = std::rc::Rc<dyn Fn(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
+            let items: Vec<(&'static str, &'static str, &'static str, bool, bool, bool, Act)> = vec![
+                ("t_info", "info", "Info", self.info_open, false, false, std::rc::Rc::new(|v, _w, _c| v.info_open = !v.info_open)),
+                ("t_trash", "trash", "Move to the bin", false, true, false, std::rc::Rc::new(|v, _w, c| v.trash_current(c))),
+                ("t_cw", "rotateCw", "Turn right", false, false, false, std::rc::Rc::new(|v, _w, c| v.turn(90, c))),
+                ("t_zin", "plus", "Zoom in", false, false, false, std::rc::Rc::new(|v, _w, _c| v.zoom_by(1.25, None, true))),
+                ("t_zout", "minus", "Zoom out", false, false, false, std::rc::Rc::new(|v, _w, _c| v.zoom_by(0.8, None, true))),
+                ("t_ccw", "rotateCw", "Turn left", false, false, true, std::rc::Rc::new(|v, _w, c| v.turn(-90, c))),
+                ("t_copy", "file", "Copy the picture", false, false, false, std::rc::Rc::new(|v, _w, c| {
+                    if let Some(p) = v.current().cloned() {
+                        if backend::copy_image(&p) { v.say("Picture copied", c) }
+                    }
+                })),
+                ("t_folder", "folder", "Show in the folder", false, false, false, std::rc::Rc::new(|v, _w, _c| {
+                    if let Some(p) = v.current() { backend::show_in_folder(p) }
+                })),
+                ("t_wall", "monitor", "Set as the wallpaper", false, false, false, std::rc::Rc::new(|v, _w, c| {
+                    if let Some(p) = v.current().cloned() {
+                        v.say(if backend::set_wallpaper(&p) { "Set as the wallpaper" } else { "The shell isn't running" }, c);
+                    }
+                })),
+                ("t_full", "eye", "Full screen", false, false, false, std::rc::Rc::new(|v, w, c| v.toggle_fullscreen(w, c))),
+            ];
+            let usable = |id: &str| id == "t_full" || enabled;
+            let win_w = if mac { 0.0 } else { 3.0 * 34.0 };
+            let avail = ww - 24.0 - win_w - 118.0 - if mac { 96.0 } else { 0.0 };
+            let fit = ((avail / 34.0).floor() as usize).saturating_sub(1).min(items.len());
+            let (shown, rest) = items.split_at(fit);
+            // Back to the order they have across a wide bar.
+            let order = ["t_zout", "t_zin", "t_ccw", "t_cw", "t_copy", "t_folder", "t_wall", "t_info", "t_trash", "t_full"];
+            let mut shown: Vec<_> = shown.to_vec();
+            shown.sort_by_key(|i| order.iter().position(|o| *o == i.0).unwrap_or(99));
+            for (id, glyph, _label, checked, danger, mirrored, act) in shown {
+                let act = act.clone();
+                tools = tools.child(self.tool(id, glyph, usable(id), danger, checked && self.info_open || (checked && id != "t_info"), mirrored, cx, move |v, w, c| act(v, w, c)));
+            }
+            if !rest.is_empty() {
+                tools = tools.child(self.tool("t_more", "m_more", true, false, self.more_open, false, cx, |v, _w, c| { v.more_open = !v.more_open; c.notify(); }));
+            }
+            self.more_items = rest.iter().map(|i| (i.0, i.2, i.6.clone(), usable(i.0))).collect();
+            if !mac {
+                tools = tools
+                    .child(self.tool("t_min", "minus", true, false, false, false, cx, |_v, w, _c| w.minimize_window()))
+                    .child(self.tool("t_max", "square", true, false, false, false, cx, |_v, w, _c| w.zoom_window()))
+                    .child(self.tool("t_close", "x", true, true, false, false, cx, |_v, _w, c| c.quit()));
+            }
+        } else {
+            self.more_open = false;
+            self.more_items.clear();
+        let enabled = has && !self.home.show;
         tools = tools
             .child(self.tool("t_zout", "minus", enabled, false, false, false, cx, |v, _w, _c| v.zoom_by(0.8, None, true)));
         let zt_over = self.hov("t_zoom");
@@ -929,8 +986,10 @@ impl Render for Viewer {
                 .child(self.tool("t_close", "x", true, true, false, false, cx, |_v, _w, c| c.quit()));
         }
 
+        }
+
         // What the title may have: the window, less the tools and the rest of the left side.
-        let tools_w = 524.0 - if mac { 96.0 } else { 0.0 };
+        let tools_w = if narrow { 150.0 } else { 524.0 } - if mac { 96.0 } else { 0.0 };
         let name_max = (ww - 14.0 - 10.0 - 12.0 - tools_w - 80.0 - if mac { 63.0 } else { 0.0 }).max(40.0);
         let mut left = div().flex().items_center().gap(px(11.0)).flex_1().min_w_0().overflow_hidden();
         if mac {
@@ -970,7 +1029,7 @@ impl Render for Viewer {
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
             .child(icons::icon("image", 20.0, t.ink2, t.accent, false, false))
             .child(div().max_w(px(name_max)).flex_shrink().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone()));
-        if n > 1 && !self.home.show {
+        if n > 1 && !self.home.show && ww >= 560.0 {
             left = left.child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(format!("{} of {}", self.index.unwrap_or(0) + 1, n)));
         }
 
@@ -1063,6 +1122,31 @@ impl Render for Viewer {
                 .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(toast_text),
         );
 
+        let more_el = (self.more_open && !self.more_items.is_empty()).then(|| {
+            let mut m = div().absolute().right(px(10.0)).top(px(stage_top - 2.0)).w(px(210.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+            for (i, (id, label, act, ok)) in self.more_items.clone().into_iter().enumerate() {
+                let hid = format!("more_{id}");
+                let hid2 = hid.clone();
+                m = m.child(
+                    div().id(SharedString::from(hid.clone())).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().text_size(px(13.0)).text_color(t.ink).opacity(if ok { 1.0 } else { 0.4 })
+                        .bg(if self.hov(&hid) && ok { t.hover } else { gpui::rgba(0) }).cursor(if ok { CursorStyle::PointingHand } else { CursorStyle::Arrow })
+                        .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
+                            if *h { v.hovered = Some(hid2.clone()) } else if v.hovered.as_deref() == Some(hid2.as_str()) { v.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |v, _e: &ClickEvent, w, c| {
+                            if ok {
+                                v.more_open = false;
+                                act(v, w, c);
+                            }
+                            c.notify();
+                        }))
+                        .child(label),
+                );
+                let _ = i;
+            }
+            m
+        });
         let home_show = self.home.show;
         let home_el = home_show.then(|| self.home_stage(window, cx, ww, (wh - stage_top).max(1.0), stage_top));
         let home_el = home_el.map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element());
@@ -1091,6 +1175,7 @@ impl Render for Viewer {
             .child(info_el)
             .child(bar)
             .child(toast)
+            .children(more_el)
     }
 }
 
@@ -1164,7 +1249,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
-                window_min_size: Some(size(px(480.0), px(360.0))),
+                window_min_size: Some(size(px(300.0), px(300.0))),
                 window_decorations: Some(WindowDecorations::Client),
                 window_background: gpui::WindowBackgroundAppearance::Transparent,
                 app_id: Some("hyprshell-images".into()),

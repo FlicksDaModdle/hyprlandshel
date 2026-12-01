@@ -57,6 +57,7 @@ pub enum Focus {
 
 const BAR: f32 = 46.0;
 const RAIL: f32 = 232.0;
+const RAIL_COMPACT: f32 = 60.0;
 const LIST: f32 = 392.0;
 const ROW: f32 = 78.0;
 
@@ -68,6 +69,8 @@ struct Place {
 }
 
 struct Mail {
+    /// A tile too narrow for the full rail: icons only.
+    compact: bool,
     /// The one account shown, and whether the account menu is open.
     current: String,
     acct_menu: bool,
@@ -158,6 +161,7 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            compact: false,
             current: String::new(),
             acct_menu: false,
             reader_menu: "",
@@ -385,7 +389,8 @@ impl Mail {
         let email = acct["email"].as_str().unwrap_or("").to_string();
         let others: i64 = self.by_account.iter().filter(|(k, _)| **k != cur).map(|(_, v)| *v).sum();
         let over = self.hov("rv_acct");
-        div().id("rv_acct").h(px(54.0)).mx(px(8.0)).mt(px(8.0)).px(px(10.0)).rounded(px(t.r_sm)).flex_none().flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
+        let compact = self.compact;
+        div().id("rv_acct").h(px(54.0)).mx(px(8.0)).mt(px(8.0)).px(px(if compact { 0.0 } else { 10.0 })).when(compact, |d| d.justify_center()).relative().rounded(px(t.r_sm)).flex_none().flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
             .bg(if over || self.acct_menu { t.hover } else { gpui::rgba(0) })
             .on_hover(cx.listener(|m, h: &bool, _w, cx| {
                 if *h { m.hovered = Some("rv_acct".into()) } else if m.hov("rv_acct") { m.hovered = None }
@@ -396,13 +401,14 @@ impl Mail {
                 div().size(px(32.0)).flex_none().rounded_full().bg(fmt::hue(&email.to_lowercase())).flex().items_center().justify_center()
                     .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
             )
-            .child(
+            .children((!compact).then(|| {
                 div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name))
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.ink3).child(email)),
-            )
-            .children((others > 0).then(|| div().min_w(px(20.0)).h(px(18.0)).px(px(6.0)).rounded_full().bg(t.accent).flex().items_center().justify_center().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child(if others > 99 { "99+".to_string() } else { others.to_string() })))
-            .child(icons::icon("chevronDown", 14.0, t.ink3, t.ink3, true, false))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone()))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.ink3).child(email.clone()))
+            }))
+            .children((compact && others > 0).then(|| div().absolute().top(px(8.0)).right(px(8.0)).size(px(9.0)).rounded_full().bg(t.accent)))
+            .children((!compact && others > 0).then(|| div().min_w(px(20.0)).h(px(18.0)).px(px(6.0)).rounded_full().bg(t.accent).flex().items_center().justify_center().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child(if others > 99 { "99+".to_string() } else { others.to_string() })))
+            .children((!compact).then(|| icons::icon("chevronDown", 14.0, t.ink3, t.ink3, true, false)))
             .into_any_element()
     }
 
@@ -743,6 +749,7 @@ impl Mail {
         let t = self.theme;
         let over = self.hov(&id);
         let id2 = id.clone();
+        let compact = self.compact;
         let tint = self.springs.get(&format!("rt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ra_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
         let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
@@ -750,12 +757,13 @@ impl Mail {
             .id(SharedString::from(id))
             .h(px(34.0))
             .mx(px(8.0))
-            .px(px(12.0))
+            .px(px(if compact { 0.0 } else { 12.0 }))
             .rounded(px(t.r_sm))
             .bg(bg)
             .relative()
             .flex()
             .items_center()
+            .when(compact, |d| d.justify_center())
             .gap(px(11.0))
             .cursor(CursorStyle::PointingHand)
             .on_hover(cx.listener(move |m, h: &bool, _w, cx| {
@@ -765,8 +773,10 @@ impl Mail {
             .on_click(cx.listener(move |m, _e: &ClickEvent, _w, cx| m.go(&view, &account, &folder, cx)))
             .children((act > 0.02).then(|| div().absolute().left(px(-8.0)).top(px(8.0 + 9.0 * (1.0 - act))).w(px(3.0)).h(px(18.0 * act.max(0.0))).rounded(px(2.0)).bg(t.accent)))
             .child(icons::icon(glyph, 17.0, t.ink2, t.accent, true, false))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(if active || count > 0 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(t.ink).child(label))
-            .children((count > 0).then(|| div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(if active { t.accent } else { t.ink3 }).child(count.to_string())))
+            .children((!compact).then(|| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(13.0)).font_weight(if active || count > 0 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(t.ink).child(label)))
+            .children((!compact && count > 0).then(|| div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(if active { t.accent } else { t.ink3 }).child(count.to_string())))
+            // Icons only: a dot says there is something unread.
+            .children((compact && count > 0).then(|| div().absolute().top(px(6.0)).right(px(10.0)).size(px(8.0)).rounded_full().bg(t.accent)))
     }
 
     fn rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -812,20 +822,22 @@ impl Mail {
             let active = p.account == cur && p.folder == path && self.query.is_empty();
             let unread = f["unread"].as_i64().unwrap_or(0);
             let row = self.rail_row(format!("rf_{cur}_{path}"), "m_folder", fname, unread, active, "folder".into(), cur.clone(), path, cx);
-            col = col.child(div().pl(px(12.0 * depth as f32)).child(row));
+            col = col.child(div().pl(px(if self.compact { 0.0 } else { 12.0 * depth as f32 })).child(row));
         }
         let settings_row = {
             let settings_active = p.view == "settings";
-            div().id("rv_settings").h(px(36.0)).mx(px(8.0)).my(px(8.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
+            let compact = self.compact;
+            div().id("rv_settings").h(px(36.0)).mx(px(8.0)).my(px(8.0)).px(px(if compact { 0.0 } else { 12.0 })).when(compact, |d| d.justify_center()).rounded(px(t.r_sm)).bg(if settings_active { t.sel } else if self.hov("rv_settings") { t.hover } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
                 .on_hover(cx.listener(|m, h: &bool, _w, cx| {
                     if *h { m.hovered = Some("rv_settings".into()) } else if m.hov("rv_settings") { m.hovered = None }
                     cx.notify();
                 }))
                 .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.open_settings(cx)))
                 .child(icons::icon("settings", 17.0, t.ink2, t.accent, true, false))
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings"))
+                .children((!compact).then(|| div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child("Settings")))
         };
-        let compose = div().id("rv_compose").h(px(40.0)).mx(px(10.0)).mt(px(12.0)).mb(px(4.0)).rounded(px(t.r_sm)).flex_none().flex().items_center().justify_center().gap(px(9.0)).cursor(CursorStyle::PointingHand)
+        let compact = self.compact;
+        let compose = div().id("rv_compose").h(px(40.0)).mx(px(if compact { 10.0 } else { 10.0 })).mt(px(12.0)).mb(px(4.0)).rounded(px(t.r_sm)).flex_none().flex().items_center().justify_center().gap(px(9.0)).cursor(CursorStyle::PointingHand)
             .bg(if self.hov("rv_compose") { crate::theme_mix(t.accent) } else { t.accent }).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent)
             .on_hover(cx.listener(|m, h: &bool, _w, cx| {
                 if *h { m.hovered = Some("rv_compose".into()) } else if m.hov("rv_compose") { m.hovered = None }
@@ -833,9 +845,9 @@ impl Mail {
             }))
             .on_click(cx.listener(|m, _e: &ClickEvent, _w, cx| m.new_message(cx)))
             .child(icons::icon("m_pencil", 17.0, t.on_accent, t.on_accent, true, false))
-            .child("Compose");
+            .children((!compact).then(|| div().child("Compose")));
         let switcher = self.switcher(cx);
-        div().id("rail").w(px(RAIL)).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
+        div().id("rail").w(px(if self.compact { RAIL_COMPACT } else { RAIL })).h_full().flex_none().border_r_1().border_color(t.rule).flex().flex_col()
             .child(switcher)
             .child(compose)
             .child(div().id("rail_scroll").flex_1().min_h_0().overflow_y_scroll().child(col))
@@ -1052,9 +1064,10 @@ impl Mail {
         let when = fmt::long_date(msg["date"].as_i64().unwrap_or(0), self.tz);
         let to: Vec<String> = msg["to"].as_array().map(|a| a.iter().map(|x| x["name"].as_str().filter(|s| !s.is_empty()).or(x["email"].as_str()).unwrap_or("").to_string()).collect()).unwrap_or_default();
         let body = self.bodies.get(&id).cloned();
+        let reader_ok = (if self.single { self.win_w - if self.compact { RAIL_COMPACT } else { RAIL } } else { self.win_w - if self.compact { RAIL_COMPACT } else { RAIL } - LIST }) >= 520.0;
         let hid = format!("card{id}");
         let hid2 = hid.clone();
-        let mut card = div().id(SharedString::from(hid)).w_full().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(16.0)).flex().flex_col().gap(px(12.0));
+        let mut card = div().id(SharedString::from(hid)).w_full().rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(if reader_ok { 16.0 } else { 12.0 })).flex().flex_col().gap(px(12.0));
         let head = div().flex().items_center().gap(px(12.0)).cursor(CursorStyle::PointingHand)
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _e: &MouseDownEvent, _w, cx| {
                 if m.expanded.contains(&id) { m.expanded.remove(&id); } else { m.expanded.insert(id); }
@@ -1068,8 +1081,8 @@ impl Mail {
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(if name.is_empty() { String::new() } else { format!("<{email}>") })))
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(if open { format!("to {}", to.join(", ")) } else { msg["snippet"].as_str().unwrap_or("").to_string() })),
             )
-            .child(div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(when))
-            .children(open.then(|| self.tool("c_reply", "m_reply", false, false, cx, |m, _w, cx| m.reply(false, cx))))
+            .children((reader_ok).then(|| div().flex_none().text_size(px(12.0)).text_color(t.ink3).child(when.clone())))
+            .children((open && reader_ok).then(|| self.tool("c_reply", "m_reply", false, false, cx, |m, _w, cx| m.reply(false, cx))))
             .children(open.then(|| self.tool("c_more", "m_more", false, self.reader_menu == "more", cx, |m, _w, cx| { m.reader_menu = if m.reader_menu == "more" { "" } else { "more" }; m.snooze_menu = false; cx.notify(); })));
         let _ = hid2;
         card = card.child(head);
@@ -1347,21 +1360,24 @@ impl Mail {
         let item = self.items.iter().find(|i| i["id"].as_i64() == Some(id)).cloned().unwrap_or(json!({}));
         let starred = item["anyFlagged"] == true || item["flagged"] == true;
         let unread = item["unreadCount"].as_i64().unwrap_or(0) > 0;
-        let toolbar = div().flex_1().flex().items_center().gap(px(2.0))
+        let rail_w = if self.compact { RAIL_COMPACT } else { RAIL };
+        let tight = (if self.single { self.win_w - rail_w } else { self.win_w - rail_w - LIST }) < 600.0;
+        let toolbar = div().flex_1().min_w_0().flex().items_center().gap(px(2.0))
             .children(self.single.then(|| self.tool("a_back", "chevronLeft", false, false, cx, |m, _w, cx| { m.open = None; m.thread.clear(); m.snooze_menu = false; cx.notify(); })))
             .children(self.single.then(|| div().w(px(8.0))))
             .child(self.tool("a_archive", "m_archive", false, false, cx, |m, _w, cx| m.act("archive", json!({}), Some("Archived"), cx)))
             .child(self.tool("a_trash", "m_trash", true, false, cx, |m, _w, cx| m.act("trash", json!({}), Some("Moved to the bin"), cx)))
             .child(self.tool("a_spam", "m_alert", false, false, cx, |m, _w, cx| m.act("spam", json!({}), Some("Marked as junk"), cx)))
             .child(div().w(px(14.0)))
-            .child(self.tool("a_unread", "mail", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx)))
+            .children((!tight).then(|| self.tool("a_unread", "mail", false, unread, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "seen", "value": unread }), None, cx))))
             .child(self.tool("a_star", "m_flag", false, starred, cx, move |m, _w, cx| m.act("flag", json!({ "flag": "flagged", "value": !starred }), None, cx)))
             .child(self.tool("a_snooze", "m_clock", false, self.snooze_menu, cx, |m, _w, cx| { m.snooze_menu = !m.snooze_menu; m.reader_menu = ""; cx.notify(); }))
             .child(self.tool("a_move", "m_folder", false, self.reader_menu == "move", cx, |m, _w, cx| { m.reader_menu = if m.reader_menu == "move" { "" } else { "move" }; m.snooze_menu = false; cx.notify(); }));
-        let replies = div().flex().items_center().gap(px(2.0))
+        // Narrow: reply all and forward move into the "…" on the message.
+        let replies = div().flex().flex_none().items_center().gap(px(2.0))
             .child(self.tool("p_reply", "m_reply", false, false, cx, |m, _w, cx| m.reply(false, cx)))
-            .child(self.tool("p_replyall", "m_replyAll", false, false, cx, |m, _w, cx| m.reply(true, cx)))
-            .child(self.tool("p_forward", "m_forward", false, false, cx, |m, _w, cx| m.forward(cx)));
+            .children((!tight).then(|| self.tool("p_replyall", "m_replyAll", false, false, cx, |m, _w, cx| m.reply(true, cx))))
+            .children((!tight).then(|| self.tool("p_forward", "m_forward", false, false, cx, |m, _w, cx| m.forward(cx))));
         let msgs: Vec<Value> = self.thread.clone();
         let enter = self.enter(&format!("read_{id}"));
         let mut cards = div().flex().flex_col().gap(px(10.0)).px(px(24.0)).pb(px(30.0)).relative().top(px((1.0 - enter) * 26.0)).opacity(Mail::quick(enter))
@@ -1431,9 +1447,12 @@ impl Render for Mail {
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
         self.win_w = ww;
         let show_rail = true;
-        self.single = ww - RAIL - LIST < 440.0;
+        self.compact = ww < 680.0;
+        let rail_w = if self.compact { RAIL_COMPACT } else { RAIL };
+        self.single = ww - rail_w - LIST < 440.0;
         {
-            let reader_w = if self.single { ww - RAIL } else { ww - RAIL - LIST };
+            let rw = if ww < 680.0 { RAIL_COMPACT } else { RAIL };
+            let reader_w = if self.single { ww - rw } else { ww - rw - LIST };
             let w = (((reader_w - 48.0 - 34.0).max(240.0) / 8.0).floor() * 8.0) as u32;
             self.html_scale = window.scale_factor();
             if w != self.html_width {
@@ -1477,10 +1496,10 @@ impl Render for Mail {
             }))
             .child(div().w(px(3.0)).h(px(16.0)).flex_none().rounded(px(2.0)).bg(if window.is_window_active() { t.accent } else { t.ink3 }))
             .child(icons::icon("mail", 20.0, t.ink2, t.accent, false, false))
-            .children((ww >= 720.0).then(|| div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail")))
+            .children((ww >= 760.0).then(|| div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Mail")))
             .child(div().flex_1())
             .child(
-                div().w(px((ww * 0.32).clamp(150.0, 340.0))).flex_shrink().min_w_0().h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
+                div().w(px((ww * 0.32).clamp(110.0, 340.0))).flex_shrink().min_w_0().h(px(32.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if focused { t.accent } else { gpui::rgba(0) }).flex().items_center().gap(px(8.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(|_m, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(icons::icon("search", 16.0, t.ink3, t.ink3, true, false))
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
@@ -1584,7 +1603,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
-                window_min_size: Some(size(px(760.0), px(480.0))),
+                window_min_size: Some(size(px(300.0), px(360.0))),
                 window_decorations: Some(WindowDecorations::Client),
                 window_background: gpui::WindowBackgroundAppearance::Transparent,
                 app_id: Some("hyprshell-mail".into()),
