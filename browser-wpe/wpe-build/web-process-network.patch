@@ -1,0 +1,16 @@
+--- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
++++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+@@ -731,6 +731,13 @@
+     if (remoteInspectorEnabled())
+         return false;
+ 
++#if USE(GSTREAMER_WEBRTC)
++    // The GStreamer WebRTC backend finds and uses network addresses in the web process itself, so
++    // that process has to see the host's network. Without this it only sees "lo" and no call connects.
++    if (processType == ProcessLauncher::ProcessType::Web)
++        return false;
++#endif
++
+     // xdg-dbus-proxy needs access to host abstract sockets to connect to the a11y bus. Secure
+     // host services must not use abstract sockets.
+     if (processType == ProcessLauncher::ProcessType::DBusProxy)

@@ -3,7 +3,7 @@
 pkgbase=wpewebkit
 pkgname=wpewebkit
 pkgver=2.54.3
-pkgrel=1.2
+pkgrel=1.3
 pkgdesc="Embeddable web content engine"
 url="https://wpewebkit.org"
 arch=(x86_64)
@@ -99,10 +99,13 @@ makedepends=(
 )
 source=(
   $url/releases/wpewebkit-$pkgver.tar.xz{,.asc}
+  web-process-network.patch
 )
 sha256sums=('787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4'
-            'SKIP')
+            'SKIP'
+            'c91a0d6ca228c3523ca8fd4313ddb435115ef950b603765aaf46f9ee2b61d485')
 b2sums=('901416ea3ec8017fc3d6dad6cc2176952397f1aad9e41a4187b34d648e9d083064fdd231f1278394a1ff63d2c0121c25289ee48148a75b4357c6225490edc7a7'
+        'SKIP'
         'SKIP')
 validpgpkeys=(
   # https://wpewebkit.org/release/verify/
@@ -112,6 +115,8 @@ validpgpkeys=(
 
 prepare() {
   cd wpewebkit-$pkgver
+  # The web process keeps the host's network, which GStreamer's WebRTC needs.
+  patch -Np1 -i ../web-process-network.patch
 }
 
 build() {
