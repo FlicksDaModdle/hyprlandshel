@@ -136,6 +136,11 @@ struct Browser {
     s_custom: Entity<TextInput>,
 }
 
+/// Opacity for a thing that is arriving: fully there a little before it has finished moving.
+fn quick(v: f32) -> f32 {
+    (v * 3.0).clamp(0.0, 1.0)
+}
+
 fn mods(m: &gpui::Modifiers) -> u32 {
     let mut b = Modifiers::empty();
     if m.shift { b |= Modifiers::KEYBOARD_SHIFT }
@@ -1061,6 +1066,8 @@ impl Browser {
                     cx.notify();
                 }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)));
+            let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
+            el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
             el = el.child(div().size(px(16.0)).flex_none().rounded(px(4.0)).bg(if loading { with_alpha(t.accent, 0.4) } else { t.hover }).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(initial));
             if !pinned {
@@ -1441,7 +1448,10 @@ impl Render for Browser {
                     .child(reload),
             );
         }
-        let load_line = div().absolute().top_0().left_0().h(px(2.0)).w(px(ww * progress as f32)).bg(t.accent).opacity(if loading && progress < 1.0 { 1.0 } else { 0.0 });
+        let fade = self.springs.get("load_a", if loading && progress < 1.0 { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
+        // Idle: parked at 0 (no spring left running), so nothing redraws while the page just sits.
+        let shown = if loading { self.springs.get("load_w", progress as f64, 150.0, 0.0) as f32 } else if fade < 0.02 { self.springs.track("load_w", 0.0) as f32 } else { self.springs.get("load_w", 1.0, 150.0, 0.0) as f32 };
+        let load_line = div().absolute().top_0().left_0().h(px(2.0)).w(px(ww * shown.clamp(0.0, 1.0))).bg(t.accent).opacity(fade);
         // Find in page, at the page's top right.
         let mut page_overlays: Vec<gpui::AnyElement> = vec![];
         if self.settings_open {
@@ -1455,8 +1465,9 @@ impl Render for Browser {
                 None => String::new(),
             };
             let fid = self.current;
+            let fv = self.springs.enter("e:find", 220.0, 0.6) as f32;
             page_overlays.push(
-                div().absolute().top(px(10.0)).right(px(16.0)).h(px(40.0)).px(px(10.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(8.0)).occlude()
+                div().absolute().top(px(10.0 - (1.0 - fv) * 14.0)).right(px(16.0)).opacity(quick(fv)).h(px(40.0)).px(px(10.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(8.0)).occlude()
                     .child(icons::icon("search", 15.0, t.ink3, t.ink3, true, false))
                     .child(div().w(px(180.0)).child(input))
                     .child(div().min_w(px(64.0)).text_size(px(12.0)).text_color(t.ink3).child(count))
@@ -1482,7 +1493,7 @@ impl Render for Browser {
                 }))
                 .child("Block");
             page_overlays.push(
-                div().absolute().top(px(10.0)).left_0().w_full().flex().justify_center().child(
+                div().absolute().top(px(10.0 - (1.0 - self.springs.enter("e:perm", 220.0, 0.6) as f32) * 16.0)).left_0().w_full().flex().justify_center().child(
                     div().h(px(52.0)).px(px(18.0)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(14.0)).occlude()
                         .child(div().text_size(px(13.0)).text_color(t.ink).child(format!("{host} wants to use {what}")))
                         .child(div().flex().gap(px(8.0)).child(block).child(allow)),
@@ -1494,8 +1505,9 @@ impl Render for Browser {
         // The page runs edge to edge under the toolbar (and tab bar), beside the sidebar when it is open.
         let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page).child(load_line).children(page_overlays);
 
+        let toast_v = self.springs.get("toast_v", if self.toast.is_some() { 1.0 } else { 0.0 }, 200.0, 0.6) as f32;
         let toast = self.toast.clone().map(|m| {
-            div().absolute().left_0().w(px(ww)).top(px(wh - 58.0)).flex().justify_center().child(
+            div().absolute().left_0().w(px(ww)).top(px(wh - 58.0 + (1.0 - toast_v) * 16.0)).opacity(quick(toast_v)).flex().justify_center().child(
                 div().h(px(34.0)).px(px(14.0)).rounded(px(17.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(m),
             )
         });

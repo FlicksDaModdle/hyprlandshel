@@ -227,7 +227,8 @@ impl Browser {
             self.s_row("Start over", "Put every setting back as it was", reset),
         ]));
 
-        div().id("settings_pane").absolute().top_0().left_0().size_full().bg(t.ground).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
+        let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
+        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
     }
 }
 
