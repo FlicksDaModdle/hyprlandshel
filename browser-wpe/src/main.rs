@@ -1097,7 +1097,7 @@ impl Browser {
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
             let mut el = div().id(SharedString::from(hid)).relative().h(px(26.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
-                .children((act > 0.02).then(|| div().absolute().left(px(12.0)).right(px(12.0)).bottom(px(-3.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
+                .children((act > 0.02).then(|| div().absolute().left(px(14.0)).right(px(14.0)).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                     cx.notify();
