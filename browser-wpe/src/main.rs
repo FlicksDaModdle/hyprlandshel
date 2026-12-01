@@ -31,6 +31,38 @@ use std::sync::Arc;
 use std::time::Duration;
 use wpe_platform::Modifiers;
 
+/// The docked inspector: an engine view that is not in the tab list.
+struct Dock {
+    id: u64,
+    image: Option<(Arc<RenderImage>, u32, u32)>,
+    sent: Rc<Cell<(i32, i32, i32)>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// The address of the inspector for the page open at `page_uri`, from the inspector server's list.
+fn inspector_target(page_uri: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{INSPECTOR_PORT}").parse().ok()?;
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
+    s.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
+    let mut body = String::new();
+    s.read_to_string(&mut body).ok()?;
+    let between = |t: &str, a: &str, b: &str| -> Option<String> {
+        let i = t.find(a)? + a.len();
+        let j = t[i..].find(b)? + i;
+        Some(t[i..j].to_string())
+    };
+    for row in body.split("<tr>").skip(1) {
+        let url = between(row, "class=\"targeturl\">", "</div>")?.replace("&amp;", "&");
+        if url == page_uri {
+            let sock = between(row, "/socket/", "/WebPage")?;
+            return Some(format!("http://127.0.0.1:{INSPECTOR_PORT}/Main.html?ws=127.0.0.1:{INSPECTOR_PORT}/socket/{sock}/WebPage"));
+        }
+    }
+    None
+}
+
 /// Where WebKit's remote inspector listens, when developer tools are on.
 pub const INSPECTOR_PORT: u16 = 9222;
 
@@ -149,6 +181,12 @@ struct Browser {
     want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    dying: Vec<(Arc<RenderImage>, std::time::Instant)>,
+    /// The inspector, docked under the page: its own view, not a tab.
+    dock: Option<Dock>,
+    dock_h: f32,
+    dock_focus: bool,
+    dock_drag: bool,
     keymap: keys::Keymap,
     /// Settings is waiting for the next key press, to give it to this action.
     capture: Option<&'static str>,
@@ -248,6 +286,11 @@ impl Browser {
             want_open_palette: false,
             want_history_focus: false,
             site_open: false,
+            dying: vec![],
+            dock: None,
+            dock_h: 320.0,
+            dock_focus: false,
+            dock_drag: false,
             keymap: keys::Keymap::load(),
             capture: None,
             downloads: vec![],
@@ -512,9 +555,28 @@ impl Browser {
         cx.notify();
     }
 
+    /// Frames that were replaced are freed a moment later, not at once: one that is still being
+    /// drawn would lose its texture (two views, the page and the inspector, make that likely).
     fn drop_image(&mut self, img: Arc<RenderImage>, cx: &mut Context<Self>) {
-        let win = self.win;
-        let _ = cx.update_window(win, move |_, w, _| w.drop_image(img));
+        self.dying.push((img, std::time::Instant::now()));
+        let now = std::time::Instant::now();
+        let mut ready = vec![];
+        self.dying.retain(|(i, t)| {
+            if now.duration_since(*t) > Duration::from_millis(250) {
+                ready.push(i.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !ready.is_empty() {
+            let win = self.win;
+            let _ = cx.update_window(win, move |_, w, _| {
+                for i in ready {
+                    w.drop_image(i);
+                }
+            });
+        }
     }
 
     fn save(&self) {
@@ -559,6 +621,14 @@ impl Browser {
                 let Some(f) = self.engine.take_frame(id) else { return };
                 let Some(img) = image::RgbaImage::from_raw(f.w, f.h, f.data) else { return };
                 let ri = Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)));
+                if self.dock.as_ref().is_some_and(|d| d.id == id) {
+                    let old = self.dock.as_mut().and_then(|d| d.image.replace((ri, f.w, f.h)));
+                    if let Some((old, _, _)) = old {
+                        self.drop_image(old, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 let old = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.image.replace((ri, f.w, f.h)));
                 if let Some((old, _, _)) = old {
                     self.drop_image(old, cx);
@@ -860,7 +930,7 @@ impl Browser {
     /// An editing command on the page; the system clipboard goes in first for a paste, and a
     /// copy's text comes back out (see Ev::Clipboard).
     fn edit(&mut self, cmd: &'static str, cx: &mut Context<Self>) {
-        let id = self.current;
+        let id = self.input_target();
         if cmd == "Paste" {
             let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
             self.engine.send(Cmd::SetClipboard(text));
@@ -921,6 +991,52 @@ impl Browser {
         let title = if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() };
         let now = self.bookmarks.toggle(&t.uri.clone(), &title);
         self.say(if now { "Bookmarked" } else { "Bookmark removed" }, cx);
+        cx.notify();
+    }
+
+    /// Which view the keyboard is for: the page, or the inspector when that was clicked last.
+    fn input_target(&self) -> u64 {
+        match (&self.dock, self.dock_focus) {
+            (Some(d), true) => d.id,
+            _ => self.current,
+        }
+    }
+
+    fn close_dock(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.dock.take() {
+            self.engine.send(Cmd::Close(d.id));
+            if let Some((ri, _, _)) = d.image {
+                self.drop_image(ri, cx);
+            }
+        }
+        self.dock_focus = false;
+        self.want_page = true;
+        cx.notify();
+    }
+
+    /// Open the inspector under the page (or close it, if it is there).
+    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.dock.is_some() {
+            self.close_dock(cx);
+            return;
+        }
+        if !self.prefs.inspector {
+            self.say("Developer tools are off: turn them on in Settings, then restart", cx);
+            return;
+        }
+        let uri = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.uri.clone()).unwrap_or_default();
+        let Some(url) = inspector_target(&uri) else {
+            self.say("Couldn't reach the inspector for this page", cx);
+            return;
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let b = self.page_bounds.get();
+        let w = if f32::from(b.size.width) > 100.0 { f32::from(b.size.width) as i32 } else { 1000 };
+        self.engine.send(Cmd::New { id, url: Some(url), w, h: self.dock_h as i32, scale: 1.0 });
+        self.dock = Some(Dock { id, image: None, sent: Rc::new(Cell::new((0, 0, 0))), bounds: Rc::new(Cell::new(Bounds::default())) });
+        self.dock_focus = true;
+        self.engine.send(Cmd::Focus(id, true));
         cx.notify();
     }
 
@@ -1578,13 +1694,7 @@ impl Browser {
                 }
             }
             "view_source" => self.engine.send(Cmd::ViewSource(id)),
-            "inspect" => {
-                if self.prefs.inspector {
-                    self.new_tab(Some(format!("http://127.0.0.1:{INSPECTOR_PORT}")), cx);
-                } else {
-                    self.say("Developer tools are off: turn them on in Settings, then restart", cx);
-                }
-            }
+            "inspect" => self.toggle_inspector(cx),
             "bookmark" => self.toggle_bookmark(cx),
             "bookmarks_bar" => {
                 let on = !self.prefs.bookmarks_bar;
@@ -1730,7 +1840,8 @@ impl Browser {
             }
         }
         if let Some(keyval) = web::keyval(k) {
-            self.engine.send(Cmd::Key { id, down: true, keyval, keycode: 0, mods: mods(&k.modifiers) });
+            let target = self.input_target();
+            self.engine.send(Cmd::Key { id: target, down: true, keyval, keycode: 0, mods: mods(&k.modifiers) });
         }
     }
 }
@@ -1789,6 +1900,13 @@ impl Render for Browser {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, w, cx| {
                 w.focus(&b.focus);
+                if b.dock_focus {
+                    b.dock_focus = false;
+                    if let Some(d) = &b.dock {
+                        b.engine.send(Cmd::Focus(d.id, false));
+                    }
+                    b.engine.send(Cmd::Focus(b.current, true));
+                }
                 b.editing = false;
                 b.menu = None;
                 b.gear = false;
@@ -1924,7 +2042,107 @@ impl Render for Browser {
         }
 
         // The page runs edge to edge under the toolbar (and tab bar), beside the sidebar when it is open.
-        let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page).child(load_line).children(page_overlays);
+        // The inspector, under the page: a handle to drag, a title bar, then its own view.
+        let dock_block = self.dock.as_ref().map(|d| {
+            let (did, dbounds, dsent) = (d.id, d.bounds.clone(), d.sent.clone());
+            let (c1, c2, c3) = (dbounds.clone(), dbounds.clone(), dbounds.clone());
+            let e3 = engine.clone();
+            let mut pane = div().id("dock").w_full().flex_1().min_h_0().relative().overflow_hidden().bg(t.ground)
+                .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, _cx| {
+                    let (x, y) = local(&c1.get(), e.position);
+                    let mut m = mods(&e.modifiers);
+                    if e.pressed_button == Some(MouseButton::Left) { m |= Modifiers::POINTER_BUTTON1.bits() }
+                    b.engine.send(Cmd::Move { id: did, x, y, mods: m });
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, w, cx| {
+                    w.focus(&b.focus);
+                    if !b.dock_focus {
+                        b.dock_focus = true;
+                        b.engine.send(Cmd::Focus(b.current, false));
+                        b.engine.send(Cmd::Focus(did, true));
+                    }
+                    b.editing = false;
+                    b.menu = None;
+                    b.gear = false;
+                    let (x, y) = local(&c2.get(), e.position);
+                    b.engine.send(Cmd::Button { id: did, down: true, button: 1, x, y, mods: mods(&e.modifiers) | Modifiers::POINTER_BUTTON1.bits(), count: e.click_count as u32 });
+                    cx.notify();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(move |b, e: &MouseUpEvent, _w, _cx| {
+                    let (x, y) = local(&c3.get(), e.position);
+                    b.engine.send(Cmd::Button { id: did, down: false, button: 1, x, y, mods: mods(&e.modifiers), count: 0 });
+                }))
+                .on_scroll_wheel(cx.listener(move |b, e: &ScrollWheelEvent, _w, _cx| {
+                    let o = b.dock.as_ref().map(|d| d.bounds.get()).unwrap_or_default();
+                    let (x, y) = local(&o, e.position);
+                    let dl = e.delta.pixel_delta(px(20.0));
+                    b.engine.send(Cmd::Scroll { id: did, x, y, dx: f64::from(f32::from(dl.x)) / 2.5, dy: f64::from(f32::from(dl.y)) / 2.5, mods: mods(&e.modifiers) });
+                }));
+            if let Some((ri, pw, ph)) = d.image.clone() {
+                pane = pane.child(img(ri).absolute().top_0().left_0().w(px(pw as f32 / scale)).h(px(ph as f32 / scale)));
+            }
+            pane = pane.child(
+                canvas(
+                    move |b: Bounds<Pixels>, window: &mut Window, _cx| {
+                        dbounds.set(b);
+                        let s = window.scale_factor();
+                        let want = (f32::from(b.size.width).round() as i32, f32::from(b.size.height).round() as i32, (s * 100.0).round() as i32);
+                        if want.0 > 0 && want.1 > 0 && dsent.get() != want {
+                            dsent.set(want);
+                            e3.send(Cmd::Resize { id: did, w: want.0, h: want.1, scale: s as f64 });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+            let close_over = self.hov("dock_x");
+            div().w_full().h(px(self.dock_h + 33.0)).flex_none().flex().flex_col().border_t_1().border_color(t.rule)
+                .child(div().id("dock_handle").w_full().h(px(5.0)).flex_none().cursor(CursorStyle::ResizeRow)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+                .child(
+                    div().h(px(28.0)).flex_none().px(px(12.0)).flex().items_center().bg(t.dialog)
+                        .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Web Inspector"))
+                        .child(
+                            div().id("dock_x").size(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                                .bg(if close_over { t.sel } else { gpui::rgba(0) })
+                                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                                    if *h { b.hovered = Some("dock_x".into()) } else if b.hov("dock_x") { b.hovered = None }
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.close_dock(cx)))
+                                .child("×"),
+                        ),
+                )
+                .child(pane)
+        });
+        let top = div().w_full().flex_1().min_h_0().relative().overflow_hidden().child(page).child(load_line);
+        let mut column = div().size_full().flex().flex_col().child(top);
+        if let Some(block) = dock_block {
+            column = column.child(block);
+        }
+        let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden()
+            .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, cx| {
+                if b.dock_drag {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        b.dock_h = (wh - f32::from(e.position.y) - 33.0).clamp(120.0, (wh - 260.0).max(120.0));
+                        cx.notify();
+                    } else {
+                        b.dock_drag = false;
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|b, _e: &MouseUpEvent, _w, cx| {
+                if b.dock_drag {
+                    b.dock_drag = false;
+                    cx.notify();
+                }
+            }))
+            .child(column)
+            .children(page_overlays);
 
         let toast_v = self.springs.get("toast_v", if self.toast.is_some() { 1.0 } else { 0.0 }, 200.0, 0.6) as f32;
         let toast = self.toast.clone().map(|m| {
@@ -2040,7 +2258,7 @@ impl Render for Browser {
                     rows.push(("View page source".into(), Box::new(move |b, _cx| { let _ = &u2; b.engine.send(Cmd::ViewSource(id)); })));
                 }
                 if self.prefs.inspector {
-                    rows.push(("Inspect element".into(), Box::new(|b, cx| b.new_tab(Some(format!("http://127.0.0.1:{}", INSPECTOR_PORT)), cx))));
+                    rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
                 }
             }
             let n = rows.iter().filter(|r| r.0 != "-").count() as f32 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 0.35;
@@ -2126,7 +2344,8 @@ impl Render for Browser {
                     return;
                 }
                 if let Some(keyval) = web::keyval(&e.keystroke) {
-                    b.engine.send(Cmd::Key { id: b.current, down: false, keyval, keycode: 0, mods: mods(&e.keystroke.modifiers) });
+                    let target = b.input_target();
+                    b.engine.send(Cmd::Key { id: target, down: false, keyval, keycode: 0, mods: mods(&e.keystroke.modifiers) });
                 }
             }))
             .relative()
