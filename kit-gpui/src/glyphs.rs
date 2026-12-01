@@ -88,6 +88,7 @@ pub const GLYPHS: &[Glyph] = &[
     Glyph { name: "info", ink: "M3.5 12A8.5 8.5 0 1 0 20.5 12A8.5 8.5 0 1 0 3.5 12Z M12 11v5.5", acc: "", fill: "", fill_ink: "", dot: (12.0, 7.8, 1.1), dot_acc: false },
     Glyph { name: "sliders", ink: "M4 7.5h4.5 M13.5 7.5H20 M4 16.5h9.5 M18.5 16.5H20 M8.5 7.5A2.5 2.5 0 1 0 13.5 7.5A2.5 2.5 0 1 0 8.5 7.5Z M13.5 16.5A2.5 2.5 0 1 0 18.5 16.5A2.5 2.5 0 1 0 13.5 16.5Z", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "eye", ink: "M2.5 12s3.6-6 9.5-6 9.5 6 9.5 6-3.6 6-9.5 6-9.5-6-9.5-6Z M9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12Z", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
+    Glyph { name: "menu", ink: "M4 7H20 M4 12H20 M4 17H20", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "list", ink: "M9 6.5H20 M9 12H20 M9 17.5H20", acc: "", fill: "", fill_ink: "M3.35 12A1.4 1.4 0 1 0 6.15 12A1.4 1.4 0 1 0 3.35 12Z M3.35 17.5A1.4 1.4 0 1 0 6.15 17.5A1.4 1.4 0 1 0 3.35 17.5Z", dot: (4.75, 6.5, 1.4), dot_acc: false },
     Glyph { name: "font", ink: "M6.5 16.5L11.25 5.5L16 16.5 M8.4 12.75H14.1", acc: "M5 20H19", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "cursor", ink: "M6 3 L6 17.5 L9.6 14.2 L12 19.8 L14.4 18.8 L12 13.4 L17.5 12.8 Z", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },

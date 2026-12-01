@@ -131,6 +131,10 @@ struct Browser {
     /// Settings: what is chosen, whether the page is showing, and its text boxes.
     prefs: prefs::Prefs,
     settings_open: bool,
+    /// When a menu's backdrop last closed one: the click that follows must not open it again.
+    scrim_closed: std::time::Instant,
+    want_find: bool,
+    want_open_palette: bool,
     s_home: Entity<TextInput>,
     s_dir: Entity<TextInput>,
     s_custom: Entity<TextInput>,
@@ -197,6 +201,9 @@ impl Browser {
         let me = Browser {
             prefs,
             settings_open: std::env::var("BROWSER_SETTINGS").is_ok(),
+            scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
+            want_find: false,
+            want_open_palette: false,
             s_home,
             s_dir,
             s_custom,
@@ -1017,7 +1024,13 @@ impl Browser {
             .child(
                 div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
                     .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
-                    .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }))
+                    .child(self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
+                        if b.scrim_closed.elapsed() > Duration::from_millis(300) {
+                            b.gear = !b.gear;
+                        }
+                        b.menu = None;
+                        cx.notify();
+                    }))
                     .child(div().w(px(6.0)))
                     .child(wb),
             )
@@ -1179,6 +1192,94 @@ impl Browser {
             .into_any_element()
     }
 
+    /// The main menu, under the hamburger: what Safari's menus hold that this browser can do, shortcuts at the right.
+    fn hamburger(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let v = self.springs.enter("e:hamburger", 200.0, 0.65) as f32;
+        let side = self.layout == Layout::Side;
+        let zoom = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
+        type Act = Box<dyn Fn(&mut Browser, &mut Context<Browser>)>;
+        enum It {
+            Row(String, &'static str, Act),
+            Sep,
+            Zoom,
+        }
+        let items: Vec<It> = vec![
+            It::Row("New tab".into(), "Ctrl T", Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("Reopen closed tab".into(), "Ctrl Shift T", Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Sep,
+            It::Zoom,
+            It::Row("Find in page…".into(), "Ctrl F", Box::new(|b, _cx| b.want_find = true)),
+            It::Sep,
+            It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, "Ctrl B", Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
+            It::Sep,
+            It::Row("Settings…".into(), "Ctrl ,", Box::new(|b, cx| { b.settings_open = true; cx.notify(); })),
+        ];
+        let mut m = div().absolute().left(px(ww - 288.0)).top(px(BAR_H - 4.0 + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        for (i, it) in items.into_iter().enumerate() {
+            match it {
+                It::Sep => m = m.child(div().h(px(1.0)).mx(px(8.0)).my(px(5.0)).bg(t.rule)),
+                It::Zoom => {
+                    let mk = |id: &'static str, label: &'static str, by: f64, this: &mut Browser, cx: &mut Context<Browser>| {
+                        let over = this.hov(id);
+                        div().id(id).w(px(38.0)).h(px(28.0)).rounded(px(t.r_sm)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                            .bg(if over { t.sel } else { t.hover }).text_size(px(14.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
+                            .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                                if *h { b.hovered = Some(id.into()) } else if b.hov(id) { b.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { b.zoom(by); cx.notify(); }))
+                            .child(label)
+                    };
+                    let minus = mk("hz_minus", "−", -0.1, self, cx);
+                    let plus = mk("hz_plus", "+", 0.1, self, cx);
+                    let reset_over = self.hov("hz_reset");
+                    m = m.child(
+                        div().h(px(40.0)).px(px(10.0)).flex().items_center().gap(px(6.0))
+                            .child(div().flex_1().text_size(px(13.0)).text_color(t.ink).child("Zoom"))
+                            .child(minus)
+                            .child(
+                                div().id("hz_reset").min_w(px(52.0)).h(px(28.0)).rounded(px(t.r_sm)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                                    .bg(if reset_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
+                                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                                        if *h { b.hovered = Some("hz_reset".into()) } else if b.hov("hz_reset") { b.hovered = None }
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.zoom(0.0); cx.notify(); }))
+                                    .child(format!("{zoom}%")),
+                            )
+                            .child(plus),
+                    );
+                }
+                It::Row(label, keys, run) => {
+                    let hid: SharedString = format!("hm{i}").into();
+                    let hid2 = hid.clone();
+                    let run = Rc::new(run);
+                    m = m.child(
+                        div().id(hid.clone()).h(px(34.0)).px(px(10.0)).rounded(px(t.r_sm)).flex().items_center().cursor(CursorStyle::PointingHand)
+                            .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
+                            .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                                if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                                b.gear = false;
+                                run(b, cx);
+                                cx.notify();
+                            }))
+                            .child(div().flex_1().text_size(px(13.0)).text_color(t.ink).child(label))
+                            .child(div().text_size(px(11.5)).text_color(t.ink3).child(keys)),
+                    );
+                }
+            }
+        }
+        div().id("hm_scrim").absolute().size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.gear = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.gear = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .child(m)
+            .into_any_element()
+    }
+
     fn menu_rows(&mut self, rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>, x: f32, y: f32, prefix: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
@@ -1204,8 +1305,8 @@ impl Browser {
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -1349,6 +1450,14 @@ impl Render for Browser {
             } else {
                 window.focus(&self.focus);
             }
+        }
+        if self.want_open_palette {
+            self.want_open_palette = false;
+            self.open_palette("", window, cx);
+        }
+        if self.want_find {
+            self.want_find = false;
+            self.open_find(window, cx);
         }
         if self.want_page && !self.editing && self.dialog.is_none() {
             self.want_page = false;
@@ -1534,14 +1643,7 @@ impl Render for Browser {
             overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));
         }
         if self.gear {
-            let side = self.layout == Layout::Side;
-            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
-                (if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
-                ("Settings…".into(), Box::new(|b, cx| { b.settings_open = true; b.gear = false; cx.notify(); })),
-                ("Reopen closed tab".into(), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
-            ];
-            let (x, y) = (ww - 236.0, BAR_H);
-            overlays.push(self.menu_rows(rows, x, y, "gm_", cx));
+            overlays.push(self.hamburger(ww, cx));
         }
         if let Some(pos) = self.page_menu {
             let tab = self.tabs.iter().find(|x| x.id == self.current);
