@@ -2,6 +2,8 @@
 //! page drawn from the frames WebKit paints.
 
 mod engine;
+mod prefs;
+mod settings;
 mod web;
 
 use engine::{Cmd, Engine, Ev, SelectItem};
@@ -126,6 +128,12 @@ struct Browser {
     fullscreen: bool,
     /// A page asking to use something: (tab, what).
     permission: Option<(u64, String)>,
+    /// Settings: what is chosen, whether the page is showing, and its text boxes.
+    prefs: prefs::Prefs,
+    settings_open: bool,
+    s_home: Entity<TextInput>,
+    s_dir: Entity<TextInput>,
+    s_custom: Entity<TextInput>,
 }
 
 fn mods(m: &gpui::Modifiers) -> u32 {
@@ -175,8 +183,18 @@ impl Browser {
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
+        let prefs = prefs::Prefs::load();
+        web::set_search(&prefs.search_template());
+        engine::set_downloads_dir(&prefs.downloads_dir());
+        let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
+        let (s_home, s_dir, s_custom) = (mk(cx, "https://example.com"), mk(cx, "~/Downloads"), mk(cx, "https://example.com/?q=%s"));
         let (engine, rx) = engine::start();
         let me = Browser {
+            prefs,
+            settings_open: false,
+            s_home,
+            s_dir,
+            s_custom,
             theme,
             theme_stamp: theme::modified(),
             springs: Springs::new(),
@@ -245,7 +263,7 @@ impl Browser {
     fn send_theme(&self) {
         let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
         let t = &self.theme;
-        self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent), dark: (0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b) < 0.5 });
+        self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent), dark: match self.prefs.page_theme { 1 => false, 2 => true, _ => (0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b) < 0.5 } });
     }
 
     /// Open find in page, or search again for what is in the box.
@@ -265,7 +283,21 @@ impl Browser {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.engine.send(Cmd::Prefs(self.prefs.engine()));
         self.send_theme();
+        let (h, d, c) = (self.prefs.homepage.clone(), self.prefs.downloads.clone(), self.prefs.search_custom.clone());
+        self.s_home.update(cx, |i, cx| i.set_text(&h, cx));
+        self.s_dir.update(cx, |i, cx| i.set_text(&d, cx));
+        self.s_custom.update(cx, |i, cx| i.set_text(&c, cx));
+        for (which, input) in [(0, self.s_home.clone()), (1, self.s_dir.clone()), (2, self.s_custom.clone())] {
+            cx.subscribe(&input, move |b: &mut Browser, i, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    let text = i.read(cx).text();
+                    b.set_prefs(|p| match which { 0 => p.homepage = text.trim().to_string(), 1 => p.downloads = text, _ => p.search_custom = text.trim().to_string() }, cx);
+                }
+            })
+            .detach();
+        }
         cx.subscribe(&self.find_input, |b: &mut Browser, _i, ev: &InputEvent, cx| match ev {
             InputEvent::Change => {
                 let text = b.find_input.read(cx).text();
@@ -301,7 +333,10 @@ impl Browser {
         let current_url = saved.as_ref().and_then(|v| v["current"].as_str()).map(str::to_string);
         if let Ok(u) = std::env::var("BROWSER_START") {
             self.new_tab(Some(u), cx);
-        } else if entries.is_empty() {
+        } else if self.prefs.on_start == 1 && !self.prefs.homepage.trim().is_empty() {
+            let home = web::normalize(self.prefs.homepage.trim());
+            self.new_tab(Some(home), cx);
+        } else if self.prefs.on_start == 2 || entries.is_empty() {
             self.new_tab(None, cx);
         } else {
             // Every tab is listed; only the one you were on starts.
@@ -345,13 +380,22 @@ impl Browser {
         self.next_id += 1;
         let b = self.page_bounds.get();
         let (w, h) = if f32::from(b.size.width) > 100.0 { (f32::from(b.size.width) as i32, f32::from(b.size.height) as i32) } else { (1000, 700) };
+        // A new tab with no address: the home page if that is what Settings says, else the start page or nothing.
+        let home = self.prefs.homepage.trim().to_string();
+        let url = if url.is_none() && self.prefs.new_tab == 1 && !home.is_empty() { Some(web::normalize(&home)) } else { url };
         self.engine.send(Cmd::New { id, url: url.clone(), w, h, scale: 1.0 });
         if url.is_none() {
             let t = &self.theme;
             let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
-            self.engine.send(Cmd::Html(id, web::newtab_html(&c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8))));
+            let page = if self.prefs.new_tab == 2 {
+                format!("<!doctype html><title>New tab</title><body style='background:{}'></body>", c(t.ground))
+            } else {
+                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8))
+            };
+            self.engine.send(Cmd::Html(id, page));
         }
-        self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        let zoom = self.prefs.zoom as f64 / 100.0;
+        self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
         self.select(id, cx);
         self.save();
     }
@@ -587,8 +631,8 @@ impl Browser {
         let mut out = vec![];
         if !ql.is_empty() {
             let url = web::normalize(&q);
-            let searching = url.starts_with(web::SEARCH);
-            out.push(Sugg { label: if searching { format!("Search for “{}”", q.trim()) } else { format!("Go to {}", web::split_uri(&url).0) }, sub: if searching { "DuckDuckGo".into() } else { url.clone() }, act: Act::Go(url) });
+            let searching = web::is_search(&url);
+            out.push(Sugg { label: if searching { format!("Search for “{}”", q.trim()) } else { format!("Go to {}", web::split_uri(&url).0) }, sub: if searching { self.prefs.search_name() } else { url.clone() }, act: Act::Go(url) });
         }
         for t in &self.tabs {
             let title = if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() };
@@ -598,7 +642,7 @@ impl Browser {
                 }
             }
         }
-        if !ql.is_empty() {
+        if !ql.is_empty() && self.prefs.suggestions {
             let mut n = 0;
             for (u, title) in &self.history {
                 if n >= 5 {
@@ -1155,6 +1199,10 @@ impl Browser {
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
         }
+        if key == "escape" && self.settings_open {
+            self.done(cx);
+            return;
+        }
         if self.finding && (key == "escape" || (key == "enter" && shift)) {
             if key == "escape" {
                 self.close_find(cx);
@@ -1207,7 +1255,12 @@ impl Browser {
             }
             (true, false, false, "w") => self.close_tab(id, cx),
             (true, false, false, "l") | (false, false, true, "d") | (false, false, false, "f6") | (true, false, false, "k") => self.open_current_address(window, cx),
-            (true, false, false, "f") => self.open_find(window, cx),
+            (true, false, false, ",") => {
+                self.settings_open = !self.settings_open;
+                self.gear = false;
+                cx.notify();
+            }
+            (true, false, false, "f") if !self.settings_open => self.open_find(window, cx),
             (true, false, false, "g") => self.engine.send(Cmd::FindStep { id, forward: true }),
             (true, true, false, "g") => self.engine.send(Cmd::FindStep { id, forward: false }),
             (true, false, false, "r") | (false, false, false, "f5") => self.engine.send(Cmd::Reload(id)),
@@ -1236,7 +1289,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open {
             return;
         }
         if ctrl && !alt {
@@ -1377,6 +1430,9 @@ impl Render for Browser {
         let load_line = div().absolute().top_0().left_0().h(px(2.0)).w(px(ww * progress as f32)).bg(t.accent).opacity(if loading && progress < 1.0 { 1.0 } else { 0.0 });
         // Find in page, at the page's top right.
         let mut page_overlays: Vec<gpui::AnyElement> = vec![];
+        if self.settings_open {
+            page_overlays.push(self.settings_view(cx));
+        }
         if self.finding {
             let input = self.find_input.clone();
             let count = match self.found {
@@ -1455,6 +1511,7 @@ impl Render for Browser {
             let side = self.layout == Layout::Side;
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
                 (if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
+                ("Settings…".into(), Box::new(|b, cx| { b.settings_open = true; b.gear = false; cx.notify(); })),
                 ("Reopen closed tab".into(), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
             ];
             let (x, y) = (ww - 236.0, BAR_H);

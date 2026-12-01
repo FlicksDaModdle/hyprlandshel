@@ -1,0 +1,166 @@
+//! What Settings changes, kept in `~/.config/hyprshell-browser-wpe/prefs.json`.
+
+use serde_json::{json, Value};
+
+/// (key, name, address with the search words put where `%s` is, or after it if there is none)
+pub const ENGINES: &[(&str, &str, &str)] = &[
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    ("google", "Google", "https://www.google.com/search?q=%s"),
+    ("bing", "Bing", "https://www.bing.com/search?q=%s"),
+    ("brave", "Brave Search", "https://search.brave.com/search?q=%s"),
+    ("startpage", "Startpage", "https://www.startpage.com/do/search?q=%s"),
+    ("ecosia", "Ecosia", "https://www.ecosia.org/search?q=%s"),
+    ("kagi", "Kagi", "https://kagi.com/search?q=%s"),
+    ("wikipedia", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+];
+
+/// (name, user-agent string; empty is WebKit's own)
+pub const AGENTS: &[(&str, &str)] = &[
+    ("Default", ""),
+    ("Safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"),
+    ("Chrome", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"),
+    ("Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    pub search: String,
+    pub search_custom: String,
+    pub suggestions: bool,
+    pub homepage: String,
+    /// 0 the start page, 1 the home page, 2 blank
+    pub new_tab: u8,
+    /// 0 what was open, 1 the home page, 2 a new tab
+    pub on_start: u8,
+    pub downloads: String,
+    /// 0 follow the system, 1 light, 2 dark
+    pub page_theme: u8,
+    pub zoom: u32,
+    pub min_font: u32,
+    pub javascript: bool,
+    pub images: bool,
+    pub popups: bool,
+    pub autoplay: bool,
+    pub agent: u8,
+    /// 0 accept all, 1 not from other sites, 2 none
+    pub cookies: u8,
+    pub tracking: bool,
+    pub inspector: bool,
+    pub link_new_tab_in_back: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            search: "duckduckgo".into(),
+            search_custom: String::new(),
+            suggestions: true,
+            homepage: String::new(),
+            new_tab: 0,
+            on_start: 0,
+            downloads: String::new(),
+            page_theme: 0,
+            zoom: 100,
+            min_font: 0,
+            javascript: true,
+            images: true,
+            popups: false,
+            autoplay: false,
+            agent: 0,
+            cookies: 1,
+            tracking: true,
+            inspector: false,
+            link_new_tab_in_back: false,
+        }
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::Path::new(&home).join(".config/hyprshell-browser-wpe/prefs.json")
+}
+
+impl Prefs {
+    pub fn load() -> Prefs {
+        let d = Prefs::default();
+        let Some(v) = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return d };
+        let s = |k: &str, x: &str| v[k].as_str().unwrap_or(x).to_string();
+        let b = |k: &str, x: bool| v[k].as_bool().unwrap_or(x);
+        let n = |k: &str, x: u64| v[k].as_u64().unwrap_or(x);
+        Prefs {
+            search: s("search", &d.search),
+            search_custom: s("searchCustom", ""),
+            suggestions: b("suggestions", d.suggestions),
+            homepage: s("homepage", ""),
+            new_tab: n("newTab", 0).min(2) as u8,
+            on_start: n("onStart", 0).min(2) as u8,
+            downloads: s("downloads", ""),
+            page_theme: n("pageTheme", 0).min(2) as u8,
+            zoom: n("zoom", 100).clamp(50, 300) as u32,
+            min_font: n("minFont", 0).min(40) as u32,
+            javascript: b("javascript", d.javascript),
+            images: b("images", d.images),
+            popups: b("popups", d.popups),
+            autoplay: b("autoplay", d.autoplay),
+            agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
+            cookies: n("cookies", 1).min(2) as u8,
+            tracking: b("tracking", d.tracking),
+            inspector: b("inspector", d.inspector),
+            link_new_tab_in_back: b("linkInBack", d.link_new_tab_in_back),
+        }
+    }
+
+    pub fn save(&self) {
+        let p = path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let v = json!({
+            "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
+            "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "downloads": self.downloads,
+            "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
+            "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
+            "linkInBack": self.link_new_tab_in_back,
+        });
+        let _ = std::fs::write(p, v.to_string());
+    }
+
+    /// Where a search goes; `%s` marks the words.
+    pub fn search_template(&self) -> String {
+        if self.search == "custom" && self.search_custom.contains("://") {
+            return self.search_custom.clone();
+        }
+        ENGINES.iter().find(|e| e.0 == self.search).unwrap_or(&ENGINES[0]).2.to_string()
+    }
+
+    pub fn search_name(&self) -> String {
+        if self.search == "custom" {
+            return "your search".into();
+        }
+        ENGINES.iter().find(|e| e.0 == self.search).unwrap_or(&ENGINES[0]).1.to_string()
+    }
+
+    pub fn downloads_dir(&self) -> String {
+        if self.downloads.trim().is_empty() {
+            format!("{}/Downloads", std::env::var("HOME").unwrap_or_default())
+        } else {
+            self.downloads.trim().replace('~', &std::env::var("HOME").unwrap_or_default())
+        }
+    }
+
+    pub fn engine(&self) -> crate::engine::EnginePrefs {
+        crate::engine::EnginePrefs {
+            javascript: self.javascript,
+            images: self.images,
+            popups: self.popups,
+            autoplay: self.autoplay,
+            user_agent: AGENTS[self.agent as usize].1.to_string(),
+            cookies: self.cookies,
+            tracking: self.tracking,
+            inspector: self.inspector,
+            min_font: self.min_font,
+            zoom: self.zoom as f64 / 100.0,
+        }
+    }
+}

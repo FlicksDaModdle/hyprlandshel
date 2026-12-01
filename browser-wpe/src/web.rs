@@ -2,7 +2,28 @@
 
 use gpui::Keystroke;
 
-pub const SEARCH: &str = "https://duckduckgo.com/?q=";
+use std::sync::RwLock;
+
+static TEMPLATE: RwLock<String> = RwLock::new(String::new());
+
+/// The search address in use: `%s` where the words go.
+pub fn set_search(t: &str) {
+    *TEMPLATE.write().unwrap() = t.to_string();
+}
+
+fn search_for(words: &str) -> String {
+    let t = TEMPLATE.read().unwrap().clone();
+    let t = if t.is_empty() { "https://duckduckgo.com/?q=%s".to_string() } else { t };
+    let w = escape(words);
+    if t.contains("%s") { t.replace("%s", &w) } else { format!("{t}{w}") }
+}
+
+/// Whether an address is one of our searches.
+pub fn is_search(url: &str) -> bool {
+    let t = TEMPLATE.read().unwrap().clone();
+    let t = if t.is_empty() { "https://duckduckgo.com/?q=%s".to_string() } else { t };
+    url.starts_with(t.split("%s").next().unwrap_or(&t))
+}
 
 fn escape(s: &str) -> String {
     let mut o = String::new();
@@ -30,7 +51,7 @@ pub fn normalize(input: &str) -> String {
         let local = t.starts_with("localhost") || t.starts_with("127.") || t.starts_with("192.168.") || t.starts_with("10.");
         return format!("{}://{t}", if local { "http" } else { "https" });
     }
-    format!("{SEARCH}{}", escape(t))
+    search_for(t)
 }
 
 /// "https://www.example.com/a/b?c" as ("example.com", "/a/b?c").
@@ -49,7 +70,8 @@ pub fn is_newtab(uri: &str) -> bool {
     uri.is_empty() || uri.starts_with("hyprshell://") || uri == "about:blank"
 }
 
-pub fn newtab_html(ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str) -> String {
+pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str) -> String {
+    let template_json = serde_json::to_string(template).unwrap_or_default();
     format!(
         r#"<!doctype html><meta charset=utf-8><title>New tab</title>
 <style>
@@ -63,11 +85,16 @@ input::placeholder{{color:{ink3}}}
 input:focus{{border-color:{accent}}}
 </style>
 <div id=t></div><div id=d></div>
-<form action="https://duckduckgo.com/" method=get><input name=q placeholder="Search or enter an address" autofocus autocomplete=off></form>
+<form id=f><input id=q placeholder="Search or enter an address" autofocus autocomplete=off></form>
 <script>
 function tick(){{var n=new Date();document.getElementById('t').textContent=n.toLocaleTimeString([],{{hour:'2-digit',minute:'2-digit'}});
 document.getElementById('d').textContent=n.toLocaleDateString([],{{weekday:'long',month:'long',day:'numeric'}});}}
 tick();setInterval(tick,10000);
+var T={{template:{template_json}}};
+document.getElementById('f').onsubmit=function(e){{e.preventDefault();var v=document.getElementById('q').value.trim();if(!v)return;
+if(/^[a-z]+:\/\//i.test(v)){{location.href=v;return}}
+if(!/\s/.test(v)&&/[.:]/.test(v)){{location.href=(/^(localhost|127\.|192\.168\.|10\.)/.test(v)?'http://':'https://')+v;return}}
+var w=encodeURIComponent(v);location.href=T.template.indexOf('%s')>=0?T.template.replace('%s',w):T.template+w;}};
 </script>"#
     )
 }

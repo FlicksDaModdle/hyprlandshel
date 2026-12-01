@@ -63,6 +63,69 @@ pub enum Cmd {
     FindStep { id: u64, forward: bool },
     /// Answer a permission prompt.
     Permission { id: u64, allow: bool },
+    /// The settings that reach into the engine.
+    Prefs(EnginePrefs),
+    /// Forget site data: 0 cookies and site storage, 1 cached files, 2 both.
+    ClearData(u8),
+}
+
+/// What the Settings page changes inside the engine.
+#[derive(Clone, Debug)]
+pub struct EnginePrefs {
+    pub javascript: bool,
+    pub images: bool,
+    /// Scripts may open windows without a click (off: popups are blocked).
+    pub popups: bool,
+    /// Video and audio start by themselves.
+    pub autoplay: bool,
+    /// Empty: the engine's own.
+    pub user_agent: String,
+    /// 0 accept all, 1 not from other sites, 2 none.
+    pub cookies: u8,
+    /// Intelligent tracking prevention.
+    pub tracking: bool,
+    pub inspector: bool,
+    pub min_font: u32,
+    pub zoom: f64,
+}
+
+impl Default for EnginePrefs {
+    fn default() -> Self {
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0 }
+    }
+}
+
+fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
+    st.set_enable_javascript(p.javascript);
+    st.set_auto_load_images(p.images);
+    st.set_javascript_can_open_windows_automatically(p.popups);
+    st.set_media_playback_requires_user_gesture(!p.autoplay);
+    st.set_enable_developer_extras(p.inspector);
+    st.set_minimum_font_size(p.min_font);
+    if !p.user_agent.is_empty() {
+        st.set_user_agent(Some(&p.user_agent));
+    } else {
+        st.set_user_agent(None);
+    }
+    if !media_ok() {
+        st.set_enable_media(false);
+        st.set_enable_webaudio(false);
+        st.set_enable_mediasource(false);
+        st.set_enable_media_stream(false);
+        st.set_enable_encrypted_media(false);
+        st.set_enable_media_capabilities(false);
+    }
+}
+
+static DOWNLOADS: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Where downloads are saved.
+pub fn set_downloads_dir(d: &str) {
+    *DOWNLOADS.write().unwrap() = d.to_string();
+}
+
+extern "C" {
+    fn webkit_website_data_manager_clear(m: *mut std::ffi::c_void, types: u32, timespan: i64, cancellable: *mut std::ffi::c_void, cb: *mut std::ffi::c_void, data: *mut std::ffi::c_void);
 }
 
 pub struct SelectItem {
@@ -146,6 +209,7 @@ struct Host {
     menus: RefCell<HashMap<u64, wk::OptionMenu>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
+    prefs: RefCell<EnginePrefs>,
     theme: RefCell<(String, String, String, String)>,
 }
 
@@ -174,8 +238,10 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ev = ev_tx.clone();
                 session.connect_download_started(move |_s, download| {
                     download.connect_decide_destination(|d, suggested| {
-                        let home = std::env::var("HOME").unwrap_or_default();
-                        let dir = format!("{home}/Downloads");
+                        let dir = {
+                            let d = DOWNLOADS.read().unwrap().clone();
+                            if d.is_empty() { format!("{}/Downloads", std::env::var("HOME").unwrap_or_default()) } else { d }
+                        };
                         let _ = std::fs::create_dir_all(&dir);
                         let name = if suggested.is_empty() { "download".to_string() } else { suggested.replace('/', "_") };
                         let mut path = std::path::PathBuf::from(&dir).join(&name);
@@ -207,7 +273,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                 });
             }
-            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -281,20 +347,16 @@ fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>) -> wk::WebView {
     if let Some(r) = related {
         b = b.property("related-view", r);
     }
+    // The settings object goes in before the page exists: with the media plugins missing the web
+    // process dies as soon as anything looks at media.
+    let st = wk::Settings::new();
+    apply_settings(&st, &host.prefs.borrow());
+    b = b.property("settings", &st);
     if !media_ok() {
-        // Before the page exists: with the plugins missing, the web process dies as soon as
-        // anything looks at media, so it must never be allowed to.
-        let st = wk::Settings::new();
-        st.set_enable_media(false);
-        st.set_enable_webaudio(false);
-        st.set_enable_mediasource(false);
-        st.set_enable_media_stream(false);
-        st.set_enable_encrypted_media(false);
-        st.set_enable_media_capabilities(false);
-        b = b.property("settings", &st);
         let _ = host.ev.unbounded_send(Ev::MediaOff);
     }
     let view = b.build();
+    view.set_zoom_level(host.prefs.borrow().zoom);
     view
 }
 
@@ -534,7 +596,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -692,6 +754,36 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     _ => {}
                 }
                 d.close();
+            }
+        }
+        Cmd::Prefs(p) => {
+            for t in host.tabs.borrow().values() {
+                if let Some(st) = t.view.settings() {
+                    apply_settings(&st, &p);
+                }
+            }
+            if let Some(cm) = host.session.cookie_manager() {
+                cm.set_accept_policy(match p.cookies {
+                    0 => wk::CookieAcceptPolicy::Always,
+                    2 => wk::CookieAcceptPolicy::Never,
+                    _ => wk::CookieAcceptPolicy::NoThirdParty,
+                });
+            }
+            host.session.set_itp_enabled(p.tracking);
+            *host.prefs.borrow_mut() = p;
+        }
+        Cmd::ClearData(what) => {
+            if let Some(m) = host.session.website_data_manager() {
+                let types = match what {
+                    0 => wk::WebsiteDataTypes::COOKIES | wk::WebsiteDataTypes::LOCAL_STORAGE | wk::WebsiteDataTypes::SESSION_STORAGE | wk::WebsiteDataTypes::INDEXEDDB_DATABASES,
+                    1 => wk::WebsiteDataTypes::MEMORY_CACHE | wk::WebsiteDataTypes::DISK_CACHE,
+                    _ => wk::WebsiteDataTypes::ALL,
+                };
+                use glib::translate::{IntoGlib, ToGlibPtr};
+                unsafe {
+                    let ptr: *mut wpe_webkit::ffi::WebKitWebsiteDataManager = m.to_glib_none().0;
+                    webkit_website_data_manager_clear(ptr as *mut _, types.into_glib(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                }
             }
         }
         Cmd::Theme { ground, ink, ink3, accent, dark } => {
