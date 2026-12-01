@@ -15,10 +15,12 @@
 //! HYPRSHELL_AGENT_BUS=session runs it against the session bus, for testing
 //! with a stand-in BlueZ and NetworkManager.
 
+use crate::btauto::{self, Policy};
 use crate::out;
 use futures_channel::oneshot;
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::Sender as StdSender;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -94,6 +96,20 @@ impl Bt {
             self.battery.insert(path.into(), int(bat, "Percentage").unwrap_or(-1));
         }
     }
+    fn powered(&self) -> bool {
+        self.adapter_path().and_then(|a| self.adapters.get(&a)).map(|a| b(a, "Powered")).unwrap_or(false)
+    }
+    /// The adapter's devices, for the automatic connections.
+    fn devs(&self) -> Vec<btauto::Dev> {
+        let ap = self.adapter_path();
+        self.devices
+            .values()
+            .filter(|d| ap.is_none() || s(d, "Adapter") == ap)
+            .filter_map(|d| {
+                Some(btauto::Dev { mac: s(d, "Address")?.to_uppercase(), paired: b(d, "Paired") || b(d, "Bonded"), connected: b(d, "Connected"), blocked: b(d, "Blocked") })
+            })
+            .collect()
+    }
     fn snapshot(&self) -> Json {
         let ap = self.adapter_path();
         let mut ev = json!({ "ev": "bt", "available": self.running && !self.adapters.is_empty() });
@@ -123,7 +139,9 @@ impl Bt {
                 "icon": s(d, "Icon").unwrap_or_default(),
                 "paired": b(d, "Paired") || b(d, "Bonded"),
                 "trusted": b(d, "Trusted"), "connected": b(d, "Connected"), "blocked": b(d, "Blocked"),
-                "battery": self.battery.get(path).copied().unwrap_or(-1)
+                "battery": self.battery.get(path).copied().unwrap_or(-1),
+                // Not every device (or BlueZ) has it: only then can it be offered.
+                "canWake": d.contains_key("WakeAllowed"), "wakeAllowed": b(d, "WakeAllowed")
             });
             if let Some(r) = int(d, "RSSI") {
                 o["rssi"] = json!(r);
@@ -440,11 +458,14 @@ impl Ctx {
                 }
             }
             "bt-connect" => {
+                btauto::set_left_alone(&mac, false);
                 if self.call_device(&mac, "Connect", "connect") {
                     done("connect", &mac);
                 }
             }
             "bt-disconnect" => {
+                // Before it goes: the shell's daemon must not take this for a drop and connect it again.
+                btauto::set_left_alone(&mac, true);
                 if self.call_device(&mac, "Disconnect", "disconnect") {
                     done("disconnect", &mac);
                 }
@@ -458,6 +479,13 @@ impl Ctx {
                 let Some(path) = self.device(&mac, "trust") else { return };
                 if report("trust", &mac, set_prop(&self.conn, &path, "org.bluez.Device1", "Trusted", on)) {
                     done("trust", &mac);
+                }
+            }
+            "bt-block" | "bt-wake" => {
+                let (prop, op) = if cmd == "bt-block" { ("Blocked", "block") } else { ("WakeAllowed", "wake") };
+                let Some(path) = self.device(&mac, op) else { return };
+                if report(op, &mac, set_prop(&self.conn, &path, "org.bluez.Device1", prop, on)) {
+                    done(op, &mac);
                 }
             }
             "bt-remove" => {
@@ -476,6 +504,7 @@ impl Ctx {
     /// Pair, then trust, then connect: what "pair" means to anyone not
     /// reading BlueZ's documentation. Trusted lets it come back by itself.
     fn pair(&self, mac: &str) {
+        btauto::set_left_alone(mac, false);
         let (path, already, discovering, ap) = {
             let bt = self.bt.lock().unwrap();
             let path = bt.path_for(mac);
@@ -592,7 +621,143 @@ fn serialize_signal(msg: &zbus::Message) -> Json {
             let (name, _old, new): (String, String, String) = body.deserialize().unwrap_or_default();
             json!({ "kind": "owner", "name": name, "up": !new.is_empty() })
         }
+        "PrepareForSleep" => json!({ "kind": "sleep", "going": body.deserialize::<bool>().unwrap_or(false) }),
         _ => json!({ "kind": "bluez", "member": member, "path": path }),
+    }
+}
+
+// ══ automatic connections ═══════════════════════════════════════════════
+
+/// btauto's plan, run: only in the shell's daemon (Settings' own, HYPRSHELL_AGENT=quiet, leaves it alone).
+struct AutoRun {
+    on: bool,
+    plan: btauto::Plan,
+    prev: HashMap<String, bool>,
+    powered: Option<bool>,
+    inflight: Option<String>,
+    asleep: bool,
+}
+
+impl AutoRun {
+    fn new(on: bool) -> AutoRun {
+        AutoRun { on, plan: btauto::Plan::default(), prev: HashMap::new(), powered: None, inflight: None, asleep: false }
+    }
+
+    /// The login: Bluetooth on or off as set, once per session, then every device that may be, tried.
+    fn login(&mut self, conn: &Connection, bt: &Shared<Bt>) {
+        let mark = btauto::session_mark();
+        if !self.on || mark.exists() {
+            return;
+        }
+        let _ = std::fs::write(&mark, "");
+        let pol = Policy::load();
+        let want = match pol.power.as_str() {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => std::fs::read_to_string(btauto::power_path()).ok().map(|s| s.trim() == "on"),
+        };
+        let (ap, now_on) = {
+            let b = bt.lock().unwrap();
+            (b.adapter_path(), b.powered())
+        };
+        if let (Some(want), Some(ap)) = (want, ap) {
+            if want != now_on {
+                let _ = set_prop(conn, &ap, "org.bluez.Adapter1", "Powered", want);
+            }
+        }
+        let b = bt.lock().unwrap();
+        let left = btauto::left_alone();
+        self.plan.trigger(&b.devs(), &pol, Instant::now(), Duration::from_secs(3), &|m| left.contains(m));
+    }
+
+    fn observe(&mut self, bt: &Bt, now: Instant) {
+        if !self.on {
+            return;
+        }
+        let pol = Policy::load();
+        self.plan.prune(&pol);
+        let powered = bt.powered();
+        let devs = bt.devs();
+        let left = btauto::left_alone();
+        match self.powered {
+            Some(false) if powered => self.plan.trigger(&devs, &pol, now, Duration::from_secs(1), &|m| left.contains(m)),
+            Some(true) if !powered => self.plan.clear(),
+            _ => {}
+        }
+        // For "remember": what it was last, kept whenever it changes (or there is nothing kept yet).
+        if bt.running && !bt.adapters.is_empty() && (self.powered.is_some_and(|p| p != powered) || !btauto::power_path().exists()) {
+            let p = btauto::power_path();
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, if powered { "on" } else { "off" });
+        }
+        for d in &devs {
+            let was = self.prev.get(&d.mac).copied();
+            if d.connected {
+                self.plan.forget(&d.mac);
+                if left.contains(&d.mac) {
+                    btauto::set_left_alone(&d.mac, false);
+                }
+            } else if was == Some(true) && powered && !self.asleep && !left.contains(&d.mac) && self.inflight.as_deref() != Some(&d.mac) {
+                self.plan.dropped(&d.mac, &pol, now);
+            }
+        }
+        self.prev = devs.iter().map(|d| (d.mac.clone(), d.connected)).collect();
+        if bt.running && !bt.adapters.is_empty() {
+            self.powered = Some(powered);
+        }
+    }
+
+    fn sleep(&mut self, going: bool, bt: &Bt, now: Instant) {
+        if !self.on {
+            return;
+        }
+        self.asleep = going;
+        if going {
+            self.plan.clear();
+            return;
+        }
+        let pol = Policy::load();
+        if pol.wake && bt.powered() {
+            let left = btauto::left_alone();
+            // The adapter takes a moment to come back after a resume.
+            self.plan.trigger(&bt.devs(), &pol, now, Duration::from_secs(4), &|m| left.contains(m));
+        }
+    }
+
+    fn kick(&mut self, ctx: &Arc<Ctx>, tx: &StdSender<Json>, now: Instant) {
+        if !self.on || self.inflight.is_some() || self.asleep {
+            return;
+        }
+        let Some(mac) = self.plan.take_due(now) else { return };
+        let Some(path) = ctx.bt.lock().unwrap().path_for(&mac) else {
+            self.plan.forget(&mac);
+            return;
+        };
+        self.inflight = Some(mac.clone());
+        out::emit(json!({ "ev": "bt-auto", "mac": mac, "state": "trying" }));
+        let (ctx, tx) = (ctx.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let ok = call0(&ctx.conn, &path, "org.bluez.Device1", "Connect").is_ok();
+            let _ = tx.send(json!({ "cmd": "_auto-done", "mac": mac, "ok": ok }));
+        });
+    }
+
+    fn done(&mut self, mac: &str, ok: bool, now: Instant) {
+        if self.inflight.as_deref() == Some(mac) {
+            self.inflight = None;
+        }
+        self.plan.result(mac, ok, now);
+        let state = if ok { "connected" } else if self.plan.has(mac) { "waiting" } else { "gave-up" };
+        out::emit(json!({ "ev": "bt-auto", "mac": mac, "state": state }));
+    }
+
+    fn next_wait(&self, now: Instant) -> Option<Duration> {
+        if !self.on || self.inflight.is_some() || self.asleep {
+            return None;
+        }
+        self.plan.next_wait(now)
     }
 }
 
@@ -627,22 +792,40 @@ pub fn start() -> Sender<Json> {
             listen(&conn, r, "_owner", tx2.clone());
         }
 
+        if let Ok(r) = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.login1")
+            .and_then(|b| b.member("PrepareForSleep"))
+            .map(|b| b.build())
+        {
+            listen(&conn, r, "_sleep", tx2.clone());
+        }
+
         let ctx = Arc::new(Ctx { conn: conn.clone(), bt: bt.clone() });
         let bluez_up = load(&conn, &bt).is_ok();
         if bluez_up {
             register_bt_agent(&conn);
         }
         register_nm_agent(&conn);
+        let mut auto = AutoRun::new(!quiet());
+        if bluez_up {
+            auto.login(&conn, &bt);
+        }
         out::emit(bt.lock().unwrap().snapshot());
+        auto.observe(&bt.lock().unwrap(), Instant::now());
 
         // BlueZ changes come in bursts; one snapshot per 40 ms of them.
         let mut dirty_since: Option<Instant> = None;
         let mut stale = false;
         loop {
-            let wait = match dirty_since {
+            auto.kick(&ctx, &tx2, Instant::now());
+            let mut wait = match dirty_since {
                 Some(t) => Duration::from_millis(40).saturating_sub(t.elapsed()),
                 None => Duration::from_secs(3600),
             };
+            if let Some(w) = auto.next_wait(Instant::now()) {
+                wait = wait.min(w.max(Duration::from_millis(50)));
+            }
             match rx.recv_timeout(wait) {
                 Ok(c) => {
                     let cmd = c["cmd"].as_str().unwrap_or("").to_string();
@@ -686,10 +869,23 @@ pub fn start() -> Sender<Json> {
                                 let _ = tx.send(Some(secrets));
                             }
                         }
+                        "_sleep" => {
+                            auto.sleep(c["msg"]["going"].as_bool().unwrap_or(false), &bt.lock().unwrap(), Instant::now());
+                        }
+                        "_auto-done" => {
+                            let mac = c["mac"].as_str().unwrap_or("").to_string();
+                            auto.done(&mac, c["ok"].as_bool().unwrap_or(false), Instant::now());
+                            stale = true;
+                            dirty_since.get_or_insert(Instant::now());
+                        }
                         "bt-hello" => {
                             dirty_since.get_or_insert(Instant::now() - Duration::from_millis(40));
                         }
                         _ if cmd.starts_with("bt-") => {
+                            if let Some(mac) = c["mac"].as_str() {
+                                // Whatever you do to a device now replaces what the plan had for it.
+                                auto.plan.forget(&mac.to_uppercase());
+                            }
                             // Calls can take minutes (pairing waits on a
                             // person); each runs on its own thread.
                             let ctx = ctx.clone();
@@ -704,6 +900,7 @@ pub fn start() -> Sender<Json> {
                             let _ = load(&conn, &bt);
                         }
                         out::emit(bt.lock().unwrap().snapshot());
+                        auto.observe(&bt.lock().unwrap(), Instant::now());
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,

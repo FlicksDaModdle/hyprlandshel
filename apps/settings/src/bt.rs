@@ -18,10 +18,97 @@ pub struct Dev {
     pub connected: bool,
     pub paired: bool,
     pub battery: i64,
+    pub trusted: bool,
+    pub blocked: bool,
+    pub can_wake: bool,
+    pub wake: bool,
+}
+
+/// What the shell's daemon does by itself (shell/rust/daemon/src/btauto.rs reads the same file).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Policy {
+    /// "remember", "on" or "off": Bluetooth at login.
+    pub power: String,
+    pub wake: bool,
+    pub retry_mins: i64,
+    /// mac (upper case) → "off", "on" or "always".
+    pub devices: HashMap<String, String>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy { power: "remember".into(), wake: true, retry_mins: 5, devices: HashMap::new() }
+    }
+}
+
+/// The choices for how long a dropped device is tried, in minutes (-1: until it is back).
+pub const RETRY: [i64; 5] = [0, 1, 5, 30, -1];
+pub const RETRY_LABELS: [&str; 5] = ["Don't", "1 min", "5 min", "30 min", "Until it's back"];
+const POWER: [&str; 3] = ["remember", "on", "off"];
+const AUTO: [&str; 3] = ["off", "on", "always"];
+
+pub fn policy_path() -> std::path::PathBuf {
+    hyprshell_kit::config_dir().join("hyprshell/bluetooth.json")
+}
+
+impl Policy {
+    pub fn parse(v: &Value) -> Policy {
+        let d = Policy::default();
+        Policy {
+            power: v["power"].as_str().filter(|s| POWER.contains(s)).map(str::to_string).unwrap_or(d.power),
+            wake: v["wake"].as_bool().unwrap_or(d.wake),
+            retry_mins: v["retryMins"].as_i64().unwrap_or(d.retry_mins),
+            devices: v["devices"]
+                .as_object()
+                .map(|o| o.iter().filter_map(|(k, x)| Some((k.to_uppercase(), x["auto"].as_str().filter(|a| AUTO.contains(a))?.to_string()))).collect())
+                .unwrap_or_default(),
+        }
+    }
+    pub fn load() -> Policy {
+        std::fs::read_to_string(policy_path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).map(|v| Policy::parse(&v)).unwrap_or_default()
+    }
+    pub fn to_json(&self) -> Value {
+        let mut devs: Vec<(&String, &String)> = self.devices.iter().collect();
+        devs.sort();
+        let devices: serde_json::Map<String, Value> = devs.into_iter().map(|(k, a)| (k.clone(), json!({ "auto": a }))).collect();
+        json!({ "power": self.power, "wake": self.wake, "retryMins": self.retry_mins, "devices": devices })
+    }
+    pub fn save(&self) {
+        let p = policy_path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = p.with_extension("json.new");
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&self.to_json()).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+    /// 0 off, 1 on (the default), 2 always.
+    pub fn auto_index(&self, mac: &str) -> i32 {
+        AUTO.iter().position(|a| self.devices.get(&mac.to_uppercase()).map(String::as_str).unwrap_or("on") == *a).unwrap_or(1) as i32
+    }
+    pub fn set_auto(&mut self, mac: &str, i: i32) {
+        let a = AUTO.get(i as usize).copied().unwrap_or("on");
+        if a == "on" {
+            self.devices.remove(&mac.to_uppercase());
+        } else {
+            self.devices.insert(mac.to_uppercase(), a.to_string());
+        }
+    }
+    pub fn power_index(&self) -> i32 {
+        POWER.iter().position(|p| *p == self.power).unwrap_or(0) as i32
+    }
+    pub fn set_power_index(&mut self, i: i32) {
+        self.power = POWER.get(i as usize).copied().unwrap_or("remember").to_string();
+    }
+    pub fn retry_index(&self) -> i32 {
+        RETRY.iter().position(|m| *m == self.retry_mins).unwrap_or_else(|| if self.retry_mins < 0 { 4 } else { 2 }) as i32
+    }
 }
 
 #[derive(Default)]
 pub struct Bt {
+    pub policy: Option<Policy>,
     pub available: bool,
     pub live: bool,
     pub powered: bool,
@@ -37,6 +124,14 @@ pub struct Bt {
     pub display: Option<Value>,
     pub menu_mac: String,
     pub watching: bool,
+}
+
+fn b_policy(ui: &AppWindow, pol: &Policy) {
+    let b = ui.global::<Blue>();
+    b.set_power_mode(pol.power_index());
+    b.set_wake_reconnect(pol.wake);
+    b.set_retry(pol.retry_index());
+    b.set_retry_labels(ModelRc::new(VecModel::from(RETRY_LABELS.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>())));
 }
 
 /// Bluetooth.kindLabel.
@@ -169,6 +264,10 @@ impl Bt {
                             connected: v["connected"] == true,
                             paired: v["paired"] == true,
                             battery: v["battery"].as_i64().unwrap_or(-1),
+                            trusted: v["trusted"] == true,
+                            blocked: v["blocked"] == true,
+                            can_wake: v["canWake"] == true,
+                            wake: v["wakeAllowed"] == true,
                         }
                     })
                     .collect();
@@ -277,7 +376,45 @@ impl Bt {
         d.send(json!({ "cmd": "bt-disconnect", "mac": mac }));
     }
 
+    fn pol(&mut self) -> &mut Policy {
+        self.policy.get_or_insert_with(Policy::load)
+    }
+    pub fn set_auto(&mut self, d: &mut Daemon, mac: &str, i: i32) {
+        self.pol().set_auto(mac, i);
+        self.pol().save();
+        // Connecting by itself needs the device to be let in when it comes back on its own too.
+        if i >= 1 && self.devices.iter().any(|x| x.mac.eq_ignore_ascii_case(mac) && !x.trusted) {
+            self.flag(d, "bt-trust", mac, true);
+        }
+    }
+    pub fn set_power_mode(&mut self, i: i32) {
+        self.pol().set_power_index(i);
+        self.pol().save();
+    }
+    pub fn set_wake_reconnect(&mut self, on: bool) {
+        self.pol().wake = on;
+        self.pol().save();
+    }
+    pub fn set_retry(&mut self, i: i32) {
+        self.pol().retry_mins = RETRY.get(i as usize).copied().unwrap_or(5);
+        self.pol().save();
+    }
+    /// bt-trust, bt-block or bt-wake. The device's row shows it at once; BlueZ's word follows.
+    pub fn flag(&mut self, dm: &mut Daemon, cmd: &str, mac: &str, on: bool) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.mac.eq_ignore_ascii_case(mac)) {
+            match cmd {
+                "bt-trust" => d.trusted = on,
+                "bt-block" => d.blocked = on,
+                _ => d.wake = on,
+            }
+        }
+        self.errors.remove(mac);
+        dm.send(json!({ "cmd": cmd, "mac": mac, "on": on }));
+    }
+
     pub fn publish(&self, ui: &AppWindow) {
+        let pol = self.policy.clone().unwrap_or_else(Policy::load);
+        b_policy(ui, &pol);
         let b = ui.global::<Blue>();
         b.set_available(self.available);
         b.set_live(self.live);
@@ -306,8 +443,9 @@ impl Bt {
                     "disconnect" => "Disconnecting…".into(),
                     "pair" => "Pairing…".into(),
                     _ if !err.is_empty() => "Didn't connect — see below".into(),
+                    _ if d.blocked => "Blocked — it can't connect".into(),
                     _ => [
-                        if d.connected { "Connected".to_string() } else { "Not connected".into() },
+                        if d.connected { "Connected".to_string() } else if pol.auto_index(&d.mac) == 0 { "Not connected · only when you ask".into() } else { "Not connected".into() },
                         if d.battery >= 0 { format!("Battery {}%", d.battery) } else { String::new() },
                         kind_label(&d.kind).to_string(),
                     ]
@@ -332,6 +470,11 @@ impl Bt {
                 busy: !op.is_empty(),
                 err: if op.is_empty() { err.into() } else { SharedString::new() },
                 menu: self.menu_mac == d.mac,
+                auto: pol.auto_index(&d.mac),
+                trusted: d.trusted,
+                blocked: d.blocked,
+                can_wake: d.can_wake,
+                wake: d.wake,
             }
         };
         let paired: Vec<BtDev> = self.devices.iter().filter(|d| d.paired).map(|d| row(d, true)).collect();
@@ -383,5 +526,30 @@ impl Bt {
         b.set_q_kind(kind.into());
         b.set_q_ask(ask);
         b.set_q_entered(self.display.as_ref().and_then(|d| d["entered"].as_i64()).map(|v| v as i32).unwrap_or(-1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_round_trips_in_the_daemons_shape() {
+        let mut p = Policy::default();
+        p.set_auto("aa:bb:cc", 2);
+        p.set_auto("DD", 0);
+        p.set_auto("EE", 1);
+        p.set_power_index(1);
+        p.retry_mins = RETRY[4];
+        let v = p.to_json();
+        assert_eq!(v["devices"]["AA:BB:CC"]["auto"], "always");
+        assert_eq!(v["devices"]["DD"]["auto"], "off");
+        assert!(v["devices"].get("EE").is_none(), "the default isn't written");
+        assert_eq!(v["power"], "on");
+        assert_eq!(v["retryMins"], -1);
+        let back = Policy::parse(&v);
+        assert_eq!(back, p);
+        assert_eq!((back.auto_index("aa:bb:cc"), back.auto_index("dd"), back.auto_index("zz")), (2, 0, 1));
+        assert_eq!(back.retry_index(), 4);
     }
 }

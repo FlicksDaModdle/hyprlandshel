@@ -4,9 +4,10 @@
 // above everything. What it shows comes from src/bt.rs.
 
 import { Theme, Icon, Switch } from "@kit";
-import { NetButton, NetField, Caption, Line, Card, Link } from "common.slint";
+import { NetButton, NetField, Caption, Line, Card, Link, Segmented } from "common.slint";
 
-export struct BtDev { mac: string, name: string, glyph: string, connected: bool, sub: string, busy: bool, err: string, menu: bool }
+// auto: 0 never by itself, 1 at login, power-on and wake, 2 those and again after it drops.
+export struct BtDev { mac: string, name: string, glyph: string, connected: bool, sub: string, busy: bool, err: string, menu: bool, auto: int, trusted: bool, blocked: bool, can-wake: bool, wake: bool }
 
 export global Blue {
     in property <bool> available;
@@ -29,6 +30,19 @@ export global Blue {
     in property <int> q-entered: -1;
     in property <int> q-len;
     in-out property <string> pin;
+    // Automatic connections (bluetooth.json): at login 0 as you left it, 1 on, 2 off; reconnect after
+    // waking; how long a dropped device is tried (an index into retry-labels).
+    in property <int> power-mode;
+    in property <bool> wake-reconnect: true;
+    in property <int> retry: 2;
+    in property <[string]> retry-labels;
+    callback set-auto(string, int);
+    callback set-trust(string, bool);
+    callback set-block(string, bool);
+    callback set-wake(string, bool);
+    callback set-power-mode(int);
+    callback set-wake-reconnect(bool);
+    callback set-retry(int);
     callback set-powered(bool);
     callback set-discoverable(bool);
     callback answer(bool);
@@ -50,6 +64,36 @@ component Badge inherits Rectangle {
     border-radius: 18px;
     background: root.lit ? Theme.accent : Theme.rule;
     Icon { x: 9px; y: 9px; name: root.glyph; size: 18px; ink: root.lit ? Theme.ink-on-accent : Theme.ink2; }
+}
+
+// A setting with its words on the left and a switch on the right.
+component Toggle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> sub;
+    in property <bool> on;
+    callback toggled(bool);
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.title; wrap: word-wrap; font-size: Theme.fs(13); font-weight: 500; color: Theme.ink; }
+        if root.sub != "": Text { text: root.sub; wrap: word-wrap; font-size: Theme.fs(12); color: Theme.ink3; }
+    }
+    VerticalLayout { alignment: center; Switch { on: root.on; toggled(v) => { root.toggled(v); } } }
+}
+
+// A setting with its words above a row of choices.
+component Choose inherits VerticalLayout {
+    in property <string> title;
+    in property <string> sub;
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    spacing: 6px;
+    Text { text: root.title; wrap: word-wrap; font-size: Theme.fs(13); font-weight: 500; color: Theme.ink; }
+    HorizontalLayout { alignment: start; Segmented { options: root.options; current: root.current; picked(i) => { root.picked(i); } } }
+    if root.sub != "": Text { text: root.sub; wrap: word-wrap; font-size: Theme.fs(12); color: Theme.ink3; }
 }
 
 component Paired inherits Rectangle {
@@ -92,13 +136,48 @@ component Paired inherits Rectangle {
             padding-bottom: 10px;
             Line { text: root.d.err; color: #d93a2b; }
         }
-        if root.d.menu: HorizontalLayout {
-            alignment: start;
+        // The device's own settings, under its ••• button.
+        if root.d.menu: VerticalLayout {
             padding-left: 60px;
-            padding-bottom: 12px;
-            spacing: 8px;
-            NetButton { label: "Remove device"; danger: true; clicked => { Blue.remove(root.d.mac); } }
-            Text { vertical-alignment: center; text: root.d.mac; font-family: "JetBrains Mono"; font-size: Theme.fs(11); color: Theme.ink3; }
+            padding-right: 12px;
+            padding-top: 4px;
+            padding-bottom: 14px;
+            spacing: 14px;
+            Choose {
+                title: "Connect automatically";
+                options: ["Never", "At login & wake", "Always"];
+                current: root.d.auto;
+                picked(i) => { Blue.set-auto(root.d.mac, i); }
+                sub: root.d.auto == 0
+                    ? "Only when you press Connect."
+                    : root.d.auto == 1
+                    ? "When you log in, when Bluetooth turns on and when the computer wakes — if it's switched on and nearby."
+                    : "Those times, and again for a while whenever it drops (how long is under Automatic connections).";
+            }
+            Toggle {
+                title: "Let it connect by itself";
+                sub: "It can come back whenever it's switched on nearby, without being asked. Headphones and keyboards usually need this.";
+                on: root.d.trusted;
+                toggled(v) => { Blue.set-trust(root.d.mac, v); }
+            }
+            if root.d.can-wake: Toggle {
+                title: "Can wake the computer";
+                sub: "A key press or click on it wakes the computer from sleep.";
+                on: root.d.wake;
+                toggled(v) => { Blue.set-wake(root.d.mac, v); }
+            }
+            Toggle {
+                title: "Block it";
+                sub: "Turn away every connection from it until it's unblocked. It stays paired.";
+                on: root.d.blocked;
+                toggled(v) => { Blue.set-block(root.d.mac, v); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                NetButton { label: "Remove device"; danger: true; clicked => { Blue.remove(root.d.mac); } }
+                Text { vertical-alignment: center; text: root.d.mac; font-family: "JetBrains Mono"; font-size: Theme.fs(11); color: Theme.ink3; }
+            }
         }
     }
 }
@@ -264,6 +343,38 @@ export component BluetoothPanel inherits VerticalLayout {
     if Blue.available && Blue.paired.length > 0: VerticalLayout {
         spacing: 2px;
         for d in Blue.paired: Paired { d: d; }
+    }
+
+    // ══ automatic connections ════════════════════════════════════════
+    if Blue.available: Caption { text: "AUTOMATIC CONNECTIONS"; }
+    if Blue.available: Card {
+        height: autos.preferred-height + 32px;
+        autos := VerticalLayout {
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            height: self.preferred-height;
+            spacing: 16px;
+            Choose {
+                title: "Bluetooth when you log in";
+                options: ["As you left it", "On", "Off"];
+                current: Blue.power-mode;
+                picked(i) => { Blue.set-power-mode(i); }
+            }
+            Toggle {
+                title: "Reconnect devices when the computer wakes";
+                sub: "Devices set to connect automatically are called back after sleep.";
+                on: Blue.wake-reconnect;
+                toggled(v) => { Blue.set-wake-reconnect(v); }
+            }
+            Choose {
+                title: "When a device set to “Always” drops, keep trying for";
+                options: Blue.retry-labels;
+                current: Blue.retry;
+                picked(i) => { Blue.set-retry(i); }
+                sub: "A device you disconnect yourself is left alone until it connects again. Each device's own setting is under its ••• button.";
+            }
+        }
     }
 
     // ══ add a device ═════════════════════════════════════════════════

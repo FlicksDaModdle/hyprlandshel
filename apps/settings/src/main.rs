@@ -1227,6 +1227,13 @@ fn wire_bt(ui: &AppWindow, st: &Rc<RefCell<State>>) {
         m.menu_mac.clear();
     });
     on!(on_scan, [], |m, d, _ui| m.scan(d));
+    on!(on_set_auto, [mac: SharedString, i: i32], |m, d, _ui| m.set_auto(d, &mac, i));
+    on!(on_set_trust, [mac: SharedString, v: bool], |m, d, _ui| m.flag(d, "bt-trust", &mac, v));
+    on!(on_set_block, [mac: SharedString, v: bool], |m, d, _ui| m.flag(d, "bt-block", &mac, v));
+    on!(on_set_wake, [mac: SharedString, v: bool], |m, d, _ui| m.flag(d, "bt-wake", &mac, v));
+    on!(on_set_power_mode, [i: i32], |m, _d, _ui| m.set_power_mode(i));
+    on!(on_set_wake_reconnect, [v: bool], |m, _d, _ui| m.set_wake_reconnect(v));
+    on!(on_set_retry, [i: i32], |m, _d, _ui| m.set_retry(i));
     on!(on_pair, [mac: SharedString], |m, d, _ui| m.pair(d, &mac));
     on!(on_cancel_pair, [mac: SharedString], |m, d, _ui| m.cancel_pairing(d, &mac));
 }

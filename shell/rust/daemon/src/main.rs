@@ -46,6 +46,7 @@
 mod accent;
 mod agent;
 mod backlight;
+mod btauto;
 mod calc;
 mod camera;
 mod clip;
