@@ -239,6 +239,13 @@ fn icon_dir() -> std::path::PathBuf {
     std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe/icons")
 }
 
+/// Red and blue exchanged: GPUI takes pictures with blue first, a PNG file has red first.
+fn swap_rb(img: &mut image::RgbaImage) {
+    for px in img.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+}
+
 fn icon_file(host: &str) -> String {
     host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
@@ -562,7 +569,7 @@ impl Browser {
             let page = if self.prefs.new_tab == 2 {
                 format!("<!doctype html><title>New tab</title><body style='background:{}'></body>", c(t.ground))
             } else {
-                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8))
+                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8), &self.start_tiles())
             };
             self.engine.send(Cmd::Html(id, page));
         }
@@ -788,7 +795,9 @@ impl Browser {
                 let img = if w != 32 || h != 32 { image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3) } else { img };
                 let dir = icon_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = img.save(dir.join(format!("{}.png", icon_file(&host))));
+                let mut png = img.clone();
+                swap_rb(&mut png);
+                let _ = png.save(dir.join(format!("{}.v2.png", icon_file(&host))));
                 let ri = Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)));
                 if let Some(Some(old)) = self.icons.insert(host, Some(ri)) {
                     self.drop_image(old, cx);
@@ -1114,6 +1123,41 @@ impl Browser {
         }
     }
 
+    /// The sites on the start page: bookmarks first, then the ones visited last, each once, with their icons.
+    fn start_tiles(&self) -> Vec<web::Tile> {
+        fn data_icon(host: &str) -> Option<String> {
+            let bytes = std::fs::read(icon_dir().join(format!("{}.v2.png", icon_file(host)))).ok()?;
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::from("data:image/png;base64,");
+            for c in bytes.chunks(3) {
+                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                out.push(A[(n >> 18) as usize & 63] as char);
+                out.push(A[(n >> 12) as usize & 63] as char);
+                out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+                out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+            }
+            Some(out)
+        }
+        let mut tiles: Vec<web::Tile> = vec![];
+        let mut hosts: Vec<String> = vec![];
+        let mut add = |title: &str, url: &str, tiles: &mut Vec<web::Tile>| {
+            let host = web::split_uri(url).0;
+            if host.is_empty() || hosts.contains(&host) || tiles.len() >= 12 || !url.starts_with("http") {
+                return;
+            }
+            hosts.push(host.clone());
+            let name = if title.trim().is_empty() || title.len() > 40 { host.clone() } else { title.split(['|', '–', '—', '-']).next().unwrap_or(title).trim().to_string() };
+            tiles.push(web::Tile { title: if name.is_empty() { host.clone() } else { name }, url: url.to_string(), icon: data_icon(&host) });
+        };
+        for (u, t) in &self.bookmarks.list {
+            add(t, u, &mut tiles);
+        }
+        for (u, t, _) in &self.history {
+            add(t, u, &mut tiles);
+        }
+        tiles
+    }
+
     /// Send an address to Firefox: for sites that need what this browser does not have (paid streaming's DRM).
     fn open_in_firefox(&mut self, uri: &str, cx: &mut Context<Self>) {
         if !uri.starts_with("http") {
@@ -1304,8 +1348,12 @@ impl Browser {
             self.icons
                 .entry(host.clone())
                 .or_insert_with(|| {
-                    let path = icon_dir().join(format!("{}.png", icon_file(&host)));
-                    image::open(path).ok().map(|i| Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(i.to_rgba8()), 1))))
+                    let path = icon_dir().join(format!("{}.v2.png", icon_file(&host)));
+                    image::open(path).ok().map(|i| {
+                        let mut img = i.to_rgba8();
+                        swap_rb(&mut img);
+                        Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)))
+                    })
                 })
                 .clone()
         };

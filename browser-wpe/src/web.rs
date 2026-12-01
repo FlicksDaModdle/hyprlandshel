@@ -70,7 +70,28 @@ pub fn is_newtab(uri: &str) -> bool {
     uri.is_empty() || uri.starts_with("hyprshell://") || uri == "about:blank"
 }
 
-pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str) -> String {
+/// A site on the start page: what to call it, where it goes, and its icon as a data address (if it has one).
+pub struct Tile {
+    pub title: String,
+    pub url: String,
+    pub icon: Option<String>,
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str, tiles: &[Tile]) -> String {
+    let mut grid = String::new();
+    for t in tiles {
+        let letter = t.title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
+        let icon = match &t.icon {
+            Some(d) => format!("<img src=\"{}\" alt=\"\">", esc(d)),
+            None => format!("<span>{}</span>", esc(&letter)),
+        };
+        grid.push_str(&format!("<a href=\"{}\"><i>{}</i><b>{}</b></a>", esc(&t.url), icon, esc(&t.title)));
+    }
+    let tiles_html = if grid.is_empty() { String::new() } else { format!("<div id=g>{grid}</div>") };
     let template_json = serde_json::to_string(template).unwrap_or_default();
     let font = crate::engine::system_fonts().0.replace('\'', "");
     format!(
@@ -84,9 +105,17 @@ form{{width:min(560px,86vw)}}
 input{{width:100%;box-sizing:border-box;height:52px;border-radius:26px;border:1px solid transparent;background:{hover};color:{ink};font:inherit;font-size:16px;padding:0 24px;outline:none;transition:border-color .15s}}
 input::placeholder{{color:{ink3}}}
 input:focus{{border-color:{accent}}}
+#g{{display:grid;grid-template-columns:repeat(auto-fill,108px);gap:10px 14px;justify-content:center;width:min(760px,90vw);margin-top:6px}}
+#g a{{display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 6px 10px;border-radius:18px;text-decoration:none;color:{ink};transition:background .15s,transform .15s}}
+#g a:hover{{background:{hover};transform:translateY(-2px)}}
+#g i{{width:56px;height:56px;border-radius:15px;background:{hover};display:flex;align-items:center;justify-content:center;font-style:normal;overflow:hidden}}
+#g i img{{width:32px;height:32px;object-fit:contain}}
+#g i span{{font-size:24px;font-weight:600;color:{ink3}}}
+#g b{{font-weight:500;font-size:12.5px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:{ink3}}}
 </style>
 <div id=t></div><div id=d></div>
 <form id=f><input id=q placeholder="Search or enter an address" autofocus autocomplete=off></form>
+{tiles_html}
 <script>
 function tick(){{var n=new Date();document.getElementById('t').textContent=n.toLocaleTimeString([],{{hour:'2-digit',minute:'2-digit'}});
 document.getElementById('d').textContent=n.toLocaleDateString([],{{weekday:'long',month:'long',day:'numeric'}});}}
