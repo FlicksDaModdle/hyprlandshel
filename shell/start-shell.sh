@@ -59,6 +59,12 @@ LOCKD=${XDG_RUNTIME_DIR:-/tmp}/hyprshell-start.d
 # --restart: the running shell goes first, and the copy of this that
 # was looking after it.
 if [ "${1:-}" = "--restart" ]; then
+    # Not while the screen is locked: the lock belongs to the running shell, and Hyprland would be
+    # left showing "the lockscreen app died". `--restart --force` does it anyway.
+    if [ -e "${XDG_RUNTIME_DIR:-/tmp}/hyprshell-locked" ] && [ "${2:-}" != "--force" ]; then
+        echo "The screen is locked: not restarting the shell. Unlock it first (or use --restart --force)." >&2
+        exit 1
+    fi
     old=$(cat "$LOCKD/pid" 2>/dev/null)
     if [ -n "$old" ] && [ "$old" != "$$" ] && [ -r "/proc/$old/cmdline" ] && tr '\0' ' ' <"/proc/$old/cmdline" 2>/dev/null | grep -q 'start-shell\.sh'; then
         kill "$old" 2>/dev/null

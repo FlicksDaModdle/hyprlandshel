@@ -1015,8 +1015,25 @@ fn escape_id(id: &str) -> String {
 /// Tells logind whether the session is locked (LockedHint), as a locker
 /// should, for what else watches it.
 pub fn locked_hint(on: bool) {
+    // Remembered beside logind's flag: a shell that comes up and finds this knows the screen was
+    // locked when the last one went, and locks it again (see `was_locked`).
+    let marker = lock_marker();
+    if on {
+        let _ = std::fs::write(&marker, b"locked");
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
     std::thread::spawn(move || {
         let Ok(conn) = zbus::blocking::Connection::system() else { return };
         let _ = conn.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1/session/auto", Some("org.freedesktop.login1.Session"), "SetLockedHint", &(on));
     });
+}
+
+fn lock_marker() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join("hyprshell-locked")
+}
+
+/// The screen was locked when the previous shell ended (it crashed or was restarted): lock it again.
+pub fn was_locked() -> bool {
+    lock_marker().exists()
 }

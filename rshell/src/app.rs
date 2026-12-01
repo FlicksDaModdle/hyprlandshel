@@ -1344,7 +1344,8 @@ impl App {
             corners: Vec::new(),
             launched: HashMap::new(),
             corners_for: None,
-            lock_wanted: false,
+            // A shell that starts into a locked session (the last one ended while it was locked) locks again.
+            lock_wanted: crate::lock::was_locked(),
             logind: crate::lock::watch_logind(&wake),
             battery_now: None,
             capture: crate::capture::Capture::new(&wake),
@@ -3058,6 +3059,10 @@ impl App {
 
     /// Asks the supervisor for a fresh shell (Session.reloadShell).
     fn reload_shell(&self) {
+        // Not while the screen is locked: the lock is this program's, and would be left without one.
+        if self.lock.active {
+            return;
+        }
         let script = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/hyprshell/start-shell.sh"));
         if let Some(sc) = script.filter(|p| p.exists()) {
             extras::spawn(&[&sc.to_string_lossy(), "--restart"]);
@@ -3205,7 +3210,10 @@ impl App {
                 layers[name]["levels"].as_object().is_some_and(|lv| lv.values().filter_map(|v| v.as_array()).flatten().any(|l| l["namespace"] == "hyprshell:bar"))
             };
             let missing = mons.as_array().is_some_and(|a| a.iter().any(|m| m["name"].as_str().is_some_and(|n| !has_bar(n))));
-            if missing && self.started.elapsed() > Duration::from_secs(20) {
+            if missing && self.lock.active {
+                // Looked at again once it is unlocked.
+                self.bars_at = Some(Instant::now() + Duration::from_secs(5));
+            } else if missing && self.started.elapsed() > Duration::from_secs(20) {
                 self.reload_shell();
             }
         }
