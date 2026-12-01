@@ -57,7 +57,7 @@ pub enum Cmd {
     /// The answer to an alert, confirm or prompt.
     DialogAnswer { id: u64, ok: bool, text: String },
     /// Colours for the pages the browser writes itself (errors): ground, ink, quiet ink, accent.
-    Theme { ground: String, ink: String, ink3: String, accent: String },
+    Theme { ground: String, ink: String, ink3: String, accent: String, dark: bool },
     /// Find in the page: search for text (empty ends the search), next, previous.
     Find { id: u64, text: String },
     FindStep { id: u64, forward: bool },
@@ -281,18 +281,20 @@ fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>) -> wk::WebView {
     if let Some(r) = related {
         b = b.property("related-view", r);
     }
-    let view = b.build();
     if !media_ok() {
-        if let Some(st) = view.settings() {
-            st.set_enable_media(false);
-            st.set_enable_webaudio(false);
-            st.set_enable_mediasource(false);
-            st.set_enable_media_stream(false);
-            st.set_enable_encrypted_media(false);
-            st.set_enable_media_capabilities(false);
-        }
+        // Before the page exists: with the plugins missing, the web process dies as soon as
+        // anything looks at media, so it must never be allowed to.
+        let st = wk::Settings::new();
+        st.set_enable_media(false);
+        st.set_enable_webaudio(false);
+        st.set_enable_mediasource(false);
+        st.set_enable_media_stream(false);
+        st.set_enable_encrypted_media(false);
+        st.set_enable_media_capabilities(false);
+        b = b.property("settings", &st);
         let _ = host.ev.unbounded_send(Ev::MediaOff);
     }
+    let view = b.build();
     view
 }
 
@@ -692,7 +694,11 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 d.close();
             }
         }
-        Cmd::Theme { ground, ink, ink3, accent } => {
+        Cmd::Theme { ground, ink, ink3, accent, dark } => {
+            // Pages see prefers-color-scheme follow the shell's light or dark.
+            if let Some(st) = host.display.settings() {
+                let _ = st.set_boolean("/wpe-platform/dark-mode", dark, wp::SettingsSource::Application);
+            }
             *host.theme.borrow_mut() = (ground, ink, ink3, accent);
         }
         Cmd::Find { id, text } => {

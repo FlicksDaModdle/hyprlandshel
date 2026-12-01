@@ -245,7 +245,7 @@ impl Browser {
     fn send_theme(&self) {
         let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
         let t = &self.theme;
-        self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent) });
+        self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent), dark: (0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b) < 0.5 });
     }
 
     /// Open find in page, or search again for what is in the box.
