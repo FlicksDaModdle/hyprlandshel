@@ -201,8 +201,9 @@ if [ "$mode" = serve ]; then
     done
     printf '\037READY\n'
     while IFS=$'\t' read -r -t 300 -a args; do
-        [ ${#args[@]} -gt 0 ] || continue
-        [ "${args[0]}" = --serve ] && { printf 'howdy-setup.sh: already serving\n\037EXIT 1\n'; continue; }
+        # No arguments is a request too ("turn face unlock on", as run by hand): it is answered, not skipped,
+        # or Settings waits for a reply that never comes.
+        [ "${args[0]:-}" = --serve ] && { printf 'howdy-setup.sh: already serving\n\037EXIT 1\n'; continue; }
         rc=0
         bash "$dir/howdy-setup.sh" "${args[@]}" 2>&1 || rc=$?
         printf '\037EXIT %d\n' "$rc"
