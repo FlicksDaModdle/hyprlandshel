@@ -105,7 +105,7 @@ pub fn lid_policy(closed: bool, enabled: bool) -> bool {
             eval_lua(&format!("hl.monitor({{ output = {}, disabled = true }})", lua_str(&n)));
             changed = true;
         } else if !want_off && !on(m) {
-            eval_lua(&format!("hl.monitor({{ output = {}, disabled = false, mode = \"preferred\", position = \"auto\", scale = \"auto\" }})", lua_str(&n)));
+            eval_lua(&format!("hl.monitor({{ output = {}, mode = \"preferred\", position = \"auto\", scale = \"auto\" }})", lua_str(&n)));
             changed = true;
         }
     }
