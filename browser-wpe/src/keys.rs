@@ -53,6 +53,7 @@ pub const ACTS: &[Act] = &[
     a("bookmark", "Bookmark this page", "Browser", &["ctrl+d"]),
     a("bookmarks_bar", "Show or hide the bookmarks bar", "Browser", &[]),
     a("history", "History", "Browser", &["ctrl+h"]),
+    a("bookmarks", "Bookmarks", "Browser", &["ctrl+shift+o"]),
     a("downloads", "Downloads", "Browser", &["ctrl+j"]),
     a("site_info", "Site information", "Browser", &[]),
     a("menu", "Main menu", "Browser", &[]),

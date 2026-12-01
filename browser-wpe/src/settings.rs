@@ -3,7 +3,7 @@
 use crate::engine::Cmd;
 use crate::prefs::{Prefs, AGENTS, ENGINES};
 use crate::keys::{self, ACTS};
-use crate::{theme, Browser, Layout};
+use crate::{theme, Browser, Layout, Style};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, SharedString};
 
 type Els = Vec<gpui::AnyElement>;
@@ -112,7 +112,74 @@ impl Browser {
         div().w(px(300.0)).max_w_full().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(input.clone()).into_any_element()
     }
 
+
+    /// A small drawing of one browser style, for choosing between them.
+    fn style_preview(&self, st: Style) -> gpui::AnyElement {
+        let t = self.theme;
+        let line = |w: f32| div().h(px(5.0)).w(px(w)).rounded(px(2.5)).bg(t.ink3);
+        let dot = || div().size(px(5.0)).rounded_full().bg(t.ink3);
+        let pill = || div().flex_1().h(px(9.0)).rounded(px(4.5)).bg(t.sel);
+        let tab = |on: bool| div().flex_1().h(px(11.0)).rounded(px(3.0)).bg(if on { t.sel } else { gpui::rgba(0) }).flex().items_end().justify_center().children(on.then(|| div().w_3_4().h(px(1.5)).mb(px(0.5)).rounded(px(1.0)).bg(t.accent)));
+        let page = || div().flex_1().min_h_0().bg(t.ground).flex().flex_col().gap(px(5.0)).p(px(8.0)).child(line(60.0)).child(line(90.0)).child(line(40.0));
+        let body = match st {
+            Style::Safari => div().size_full().flex().flex_col()
+                .child(div().h(px(16.0)).px(px(6.0)).flex().items_center().gap(px(4.0)).child(div().w(px(2.0)).h(px(8.0)).rounded(px(1.0)).bg(t.accent)).child(dot()).child(dot()).child(div().w(px(8.0))).child(pill()).child(div().w(px(8.0))).child(dot()).child(dot()))
+                .child(div().h(px(15.0)).px(px(6.0)).pb(px(2.0)).flex().items_center().gap(px(3.0)).child(tab(true)).child(tab(false)).child(tab(false)))
+                .child(page()),
+            Style::Classic => div().size_full().flex().flex_col()
+                .child(div().h(px(16.0)).px(px(6.0)).pt(px(5.0)).flex().items_end().gap(px(3.0)).child(div().w(px(3.0)).h(px(8.0)).mb(px(2.0)).rounded(px(1.0)).bg(t.accent)).child(tab(true)).child(tab(false)).child(tab(false)).child(div().w(px(20.0))).child(dot()).child(dot()))
+                .child(div().h(px(16.0)).px(px(6.0)).bg(t.sel).flex().items_center().gap(px(4.0)).child(dot()).child(dot()).child(dot()).child(div().w(px(2.0))).child(pill()).child(dot()))
+                .child(page()),
+            Style::Arc => div().size_full().flex().child(
+                    div().w(px(40.0)).h_full().p(px(5.0)).flex().flex_col().gap(px(4.0))
+                        .child(div().flex().items_center().gap(px(3.0)).child(div().w(px(2.0)).h(px(8.0)).rounded(px(1.0)).bg(t.accent)).child(div().flex_1()).child(dot()))
+                        .child(div().h(px(9.0)).rounded(px(4.5)).bg(t.sel))
+                        .child(div().h(px(8.0)).rounded(px(3.0)).bg(t.sel))
+                        .child(div().h(px(8.0)).rounded(px(3.0)))
+                        .child(div().h(px(8.0)).rounded(px(3.0))),
+                )
+                .child(div().flex_1().h_full().py(px(5.0)).pr(px(5.0)).child(div().size_full().rounded(px(5.0)).bg(t.ground).border_1().border_color(t.rule).flex().flex_col().gap(px(5.0)).p(px(7.0)).child(line(50.0)).child(line(80.0)).child(line(34.0)))),
+        };
+        div().w_full().h(px(108.0)).rounded(px(t.r_sm)).overflow_hidden().bg(t.dialog).child(body).into_any_element()
+    }
+
+    fn style_cards(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let cur = self.style;
+        let mut row = div().p(px(14.0)).flex().gap(px(12.0));
+        let all = [
+            (Style::Safari, "Safari", "Toolbar on top, tabs in a bar under it"),
+            (Style::Classic, "Firefox and Chrome", "Tabs along the top, address bar below"),
+            (Style::Arc, "Arc and Zen", "Everything in a sidebar, the page as a card"),
+        ];
+        for (i, (st, name, note)) in all.into_iter().enumerate() {
+            let on = cur == st;
+            let hid: SharedString = format!("st{i}").into();
+            let hid2 = hid.clone();
+            let over = self.hov(&hid);
+            let preview = self.style_preview(st);
+            row = row.child(
+                div().id(hid).flex_1().min_w(px(150.0)).p(px(8.0)).rounded(px(t.r_sm + 2.0)).flex().flex_col().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .bg(if over && !on { t.sel } else { gpui::rgba(0) })
+                    .border_2().border_color(if on { t.accent } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.set_style(st, cx)))
+                    .child(preview)
+                    .child(
+                        div().px(px(2.0)).flex().flex_col().gap(px(2.0))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(if on { t.accent } else { t.ink }).child(name))
+                            .child(div().text_size(px(11.5)).text_color(t.ink3).child(note)),
+                    ),
+            );
+        }
+        row.into_any_element()
+    }
+
     /// Close the Settings tab.
+
     pub fn done(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.tabs.iter().find(|t| t.internal).map(|t| t.id) {
             self.close_tab(id, cx);
@@ -130,6 +197,10 @@ impl Browser {
         let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
         let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0))
             .child(div().flex().items_center().child(div().flex_1().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Settings")).child(done));
+
+        // Browser style.
+        let cards = self.style_cards(cx);
+        page = page.child(self.s_section("Browser style", vec![cards]));
 
         // General.
         let start = self.s_choice("g_start", &pills(&["Last session", "Home page", "New tab"], p.on_start as usize), cx, |p, i| p.on_start = i as u8);

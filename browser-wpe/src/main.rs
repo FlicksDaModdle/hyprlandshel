@@ -4,6 +4,7 @@
 mod engine;
 mod adblock;
 mod bookmarks;
+mod bookmarks_ui;
 mod devtools;
 mod downloads;
 mod dt;
@@ -94,8 +95,16 @@ const SIDE_W: f32 = 232.0;
 /// The width of each end of the toolbar (equal, so the address field sits in the middle).
 pub const CLUSTER: f32 = 186.0;
 
+/// The browser's whole look: Safari's, Firefox and Chrome's, or Arc and Zen's.
 #[derive(Clone, Copy, PartialEq)]
-enum Layout {
+pub enum Style {
+    Safari,
+    Classic,
+    Arc,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Layout {
     /// Safari's usual look: a tab bar under the toolbar.
     Bar,
     /// Tabs in a sidebar.
@@ -171,6 +180,7 @@ struct Browser {
     editing: bool,
     sel: usize,
     layout: Layout,
+    pub style: Style,
     history: Vec<(String, String, u64)>,
     history_open: bool,
     h_search: Entity<TextInput>,
@@ -227,7 +237,16 @@ struct Browser {
     dl_open: bool,
     bookmarks: bookmarks::Bookmarks,
     /// A bookmark's right-click menu: which, and where.
-    bk_menu: Option<(usize, gpui::Point<Pixels>)>,
+    bk_menu: Option<(String, gpui::Point<Pixels>)>,
+    bm_pop: Option<bookmarks_ui::BmPop>,
+    bm_edit: Option<bookmarks_ui::BmEdit>,
+    bm_open: bool,
+    bm_search: Entity<TextInput>,
+    bm_new_folder: Entity<TextInput>,
+    bm_creating: bool,
+    bm_renaming: Option<String>,
+    bm_folder: Option<String>,
+    want_bm_focus: bool,
     /// Site icons by host (None: looked for on disk and not there).
     icons: std::collections::HashMap<String, Option<Arc<RenderImage>>>,
     site_cert: Option<(String, String, bool, bool)>,
@@ -280,9 +299,23 @@ fn load_settings() -> (String, bool) {
     (v["layout"].as_str().unwrap_or("bar").to_string(), v["folded"].as_bool().unwrap_or(false))
 }
 
-fn save_settings(layout: Layout, folded: bool) {
+fn load_style() -> Style {
+    let v: Option<serde_json::Value> = std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    match v.unwrap_or_default()["style"].as_str() {
+        Some("classic") => Style::Classic,
+        Some("arc") => Style::Arc,
+        _ => Style::Safari,
+    }
+}
+
+fn save_settings(layout: Layout, folded: bool, style: Style) {
     let _ = std::fs::create_dir_all(config_dir());
-    let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded }).to_string());
+    let style = match style {
+        Style::Safari => "safari",
+        Style::Classic => "classic",
+        Style::Arc => "arc",
+    };
+    let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded, "style": style }).to_string());
 }
 
 /// (address, title, when it was last visited: seconds since 1970, 0 if not known)
@@ -317,6 +350,8 @@ impl Browser {
         engine::set_downloads_dir(&prefs.downloads_dir());
         let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
         let (s_home, s_dir, s_custom) = (mk(cx, "https://example.com"), mk(cx, "~/Downloads"), mk(cx, "https://example.com/?q=%s"));
+        let bm_search = mk(cx, "Search bookmarks");
+        let bm_new_folder = mk(cx, "Folder name");
         let (engine, rx) = engine::start();
         let me = Browser {
             prefs,
@@ -342,6 +377,15 @@ impl Browser {
             dl_open: false,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
+            bm_pop: None,
+            bm_edit: None,
+            bm_open: false,
+            bm_search,
+            bm_new_folder,
+            bm_creating: false,
+            bm_renaming: None,
+            bm_folder: None,
+            want_bm_focus: false,
             icons: std::collections::HashMap::new(),
             site_cert: None,
             site_cookies: None,
@@ -361,7 +405,8 @@ impl Browser {
             address,
             editing: false,
             sel: 0,
-            layout: if load_settings().0 == "side" { Layout::Side } else { Layout::Bar },
+            layout: if load_style() == Style::Arc || load_settings().0 == "side" { Layout::Side } else { Layout::Bar },
+            style: load_style(),
             history: load_history(),
             history_open: false,
             h_search,
@@ -492,6 +537,7 @@ impl Browser {
             })
             .detach();
         }
+        cx.subscribe(&self.bm_search, |_b: &mut Browser, _i, _ev: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&self.h_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 cx.notify();
@@ -1013,7 +1059,7 @@ impl Browser {
             }
         }
         if !ql.is_empty() && self.prefs.suggestions {
-            for (u, title) in self.bookmarks.list.iter().filter(|(u, title)| u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql)).take(3) {
+            for (u, title) in self.bookmarks.all().iter().filter(|(u, title)| u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql)).take(3) {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
             }
             let mut n = 0;
@@ -1126,16 +1172,30 @@ impl Browser {
         cx.notify();
     }
 
-    fn set_layout(&mut self, l: Layout, cx: &mut Context<Self>) {
-        self.layout = l;
+    pub fn set_style(&mut self, st: Style, cx: &mut Context<Self>) {
+        let was = self.style;
+        self.style = st;
+        if st == Style::Arc {
+            self.layout = Layout::Side;
+        } else if was == Style::Arc {
+            self.layout = Layout::Bar;
+        }
         self.gear = false;
-        save_settings(self.layout, self.rail_small);
+        save_settings(self.layout, self.rail_small, self.style);
+        cx.notify();
+    }
+
+    fn set_layout(&mut self, l: Layout, cx: &mut Context<Self>) {
+        // The Arc style is always a sidebar.
+        self.layout = if self.style == Style::Arc { Layout::Side } else { l };
+        self.gear = false;
+        save_settings(self.layout, self.rail_small, self.style);
         cx.notify();
     }
 
     fn fold(&mut self, cx: &mut Context<Self>) {
         self.rail_small = !self.rail_small;
-        save_settings(self.layout, self.rail_small);
+        save_settings(self.layout, self.rail_small, self.style);
         cx.notify();
     }
 
@@ -1156,9 +1216,12 @@ impl Browser {
             return;
         }
         let title = if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() };
-        let now = self.bookmarks.toggle(&t.uri.clone(), &title);
-        self.say(if now { "Bookmarked" } else { "Bookmark removed" }, cx);
-        cx.notify();
+        let uri = t.uri.clone();
+        // Saved at once (in Favorites); the popover is for naming it and choosing where it goes.
+        if !self.bookmarks.has(&uri) {
+            self.bookmarks.add(&uri, &title, bookmarks::FAVORITES);
+        }
+        self.open_bookmark_pop(&uri, cx);
     }
 
     /// The frame round an inspector: a handle to resize it, a title bar with the switch and close,
@@ -1233,8 +1296,10 @@ impl Browser {
             let name = if title.trim().is_empty() || title.len() > 40 { host.clone() } else { title.split(['|', '–', '—', '-']).next().unwrap_or(title).trim().to_string() };
             tiles.push(web::Tile { title: if name.is_empty() { host.clone() } else { name }, url: url.to_string(), icon: data_icon(&host) });
         };
-        for (u, t) in &self.bookmarks.list {
-            add(t, u, &mut tiles);
+        let mut ordered = self.bookmarks.favorites();
+        ordered.extend(self.bookmarks.items.iter().filter(|i| i.folder != bookmarks::FAVORITES).cloned());
+        for i in &ordered {
+            add(&i.title, &i.url, &mut tiles);
         }
         for (u, t, _) in &self.history {
             add(t, u, &mut tiles);
@@ -1587,6 +1652,7 @@ impl Browser {
         let secure = uri.starts_with("https://");
         let over = self.hov("addr");
         let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
+        let style = self.style;
         let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
         let reload_over = self.hov("addr_reload");
         // The page's zoom, shown while it is not 100%; a click puts it back.
@@ -1607,7 +1673,7 @@ impl Browser {
                     .into_any_element()
             })
             .children((zoom_pct != 100).then(|| {
-                div().id("addr_zoom").absolute().right(px(90.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_zoom").absolute().right(px(if style == Style::Safari { 90.0 } else { 62.0 })).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -1630,9 +1696,9 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
                     .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, false, false))
             }))
-            .children((!host.is_empty() && uri.starts_with("http")).then(|| {
+            .children((!host.is_empty() && uri.starts_with("http") && style != Style::Arc).then(|| {
                 let over = self.hov("addr_reader");
-                div().id("addr_reader").absolute().right(px(60.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_reader").absolute().right(px(if style == Style::Safari { 60.0 } else { 32.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -1645,7 +1711,7 @@ impl Browser {
             .children((!host.is_empty()).then(|| {
                 let marked = self.bookmarks.has(&uri);
                 let over = self.hov("addr_star");
-                div().id("addr_star").absolute().right(px(32.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_star").absolute().right(px(if style == Style::Safari { 32.0 } else { 4.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -1655,7 +1721,8 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_bookmark(cx)))
                     .child(icons::icon("star", 14.0, if marked { t.accent } else { t.ink2 }, t.accent, false, false))
             }))
-            .child(
+            // Firefox, Chrome and Arc keep reload outside the field.
+            .children((style == Style::Safari).then(||
                 div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if reload_over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
@@ -1667,49 +1734,72 @@ impl Browser {
                         b.engine.send(Cmd::Reload(cid));
                         cx.notify();
                     }))
-                    .child(icons::icon(if loading { "x" } else { "rotateCw" }, 14.0, t.ink2, t.accent, false, false)),
-            );
-        div().id("bar").h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
-            .on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
+                    .child(icons::icon(if loading { "x" } else { "rotateCw" }, 14.0, t.ink2, t.accent, false, false))));
+        let field = match style {
+            Style::Safari => field,
+            Style::Classic => field.w_full().justify_start().pl(px(34.0)),
+            Style::Arc => field.w_full(),
+        };
+        let bead = div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }).into_any_element();
+        let tg_side = self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }).into_any_element();
+        let back = self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))).into_any_element();
+        let fwd = self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))).into_any_element();
+        let reload = self.tool("t_reload", "rotateCw", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Reload(cid))).into_any_element();
+        let dl = (!self.downloads.is_empty()).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx)).into_any_element());
+        let gear = self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
+            if b.scrim_closed.elapsed() > Duration::from_millis(300) {
+                b.gear = !b.gear;
+            }
+            b.menu = None;
+            cx.notify();
+        }).into_any_element();
+        let drag = |d: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
+            d.on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
                 if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
             }))
-            .child(
-                div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0))
-                    // The shell's bead, top left: accent while the window is in front, quiet when it is not.
-                    .child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
-                    .child(self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }))
-                    .child(div().w(px(6.0)))
-                    .child(self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))))
-                    .child(self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid)))),
-            )
-            .child(div().flex_1().flex().justify_center().child(field))
-            .child(
-                div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
-                    .children((!self.downloads.is_empty()).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx))))
-                    .child(self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
-                        if b.scrim_closed.elapsed() > Duration::from_millis(300) {
-                            b.gear = !b.gear;
-                        }
-                        b.menu = None;
-                        cx.notify();
-                    }))
-                    .child(div().w(px(6.0)))
-                    .child(wb),
-            )
-            .into_any_element()
+        };
+        match style {
+            Style::Safari => drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
+                .child(div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0)).child(bead).child(tg_side).child(div().w(px(6.0))).child(back).child(fwd))
+                .child(div().flex_1().flex().justify_center().child(field))
+                .child(div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0)).children(dl).child(gear).child(div().w(px(6.0))).child(wb))
+                .into_any_element(),
+            Style::Classic => {
+                // With a tab bar the window's buttons and the bead are in the strip of tabs above.
+                let strip = !side;
+                drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).bg(t.sel).border_b_1().border_color(t.rule)
+                    .children((!strip).then(|| bead))
+                    .child(tg_side).child(back).child(fwd).child(reload)
+                    .child(div().flex_1().min_w_0().px(px(8.0)).child(field))
+                    .children(dl).child(gear)
+                    .children((!strip).then(|| div().flex().items_center().child(div().w(px(6.0))).child(wb)))
+                    .into_any_element()
+            }
+            Style::Arc => {
+                let row = |h: f32| div().h(px(h)).flex().items_center().gap(px(2.0));
+                div().flex().flex_col().px(px(8.0)).pb(px(8.0))
+                    .child(drag(row(40.0).id("bar"), cx).child(bead).child(div().flex_1()).child(wb))
+                    .child(row(36.0).child(back).child(fwd).child(reload).child(div().flex_1()).children(dl).child(gear))
+                    .child(div().pt(px(4.0)).child(field))
+                    .into_any_element()
+            }
+        }
     }
 
     /// Safari's tab bar: flat, equal-width tabs under the toolbar; pinned ones compact at the left.
     /// Bookmarks as a row under the tabs.
     fn bookmarks_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let want = self.prefs.bookmarks_bar && !self.bookmarks.list.is_empty();
+        let favs = self.bookmarks.favorites();
+        let want = self.prefs.bookmarks_bar && !favs.is_empty();
         let h = self.springs.get("bkbar_h", if want { 30.0 } else { 0.0 }, 200.0, 0.5) as f32;
         if h < 1.0 {
             return div().into_any_element();
         }
         let mut row = div().h(px(30.0)).flex().items_center().gap(px(2.0)).px(px(8.0));
-        for (i, (url, title)) in self.bookmarks.list.clone().into_iter().enumerate() {
+        for (i, item) in favs.into_iter().enumerate() {
+            let (url, title) = (item.url, item.title);
+            let u3 = url.clone();
             let hid: SharedString = format!("bk{i}").into();
             let hid2 = hid.clone();
             let over = self.hov(&hid);
@@ -1732,7 +1822,7 @@ impl Browser {
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                        b.bk_menu = Some((i, e.position));
+                        b.bk_menu = Some((u3.clone(), e.position));
                         cx.notify();
                     }))
                     .child(self.site_icon(&url, 14.0, 4.0, initial, 8.5, false))
@@ -1742,8 +1832,9 @@ impl Browser {
         div().h(px(h)).overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
     }
 
-    fn tabbar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn tabbar(&mut self, active_win: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
+        let classic = self.style == Style::Classic;
         let want = self.layout == Layout::Bar;
         let h = self.springs.get("tabbar_h", if want { TABS_H as f64 } else { 0.0 }, 200.0, 0.5) as f32;
         if h < 1.0 {
@@ -1751,6 +1842,9 @@ impl Browser {
         }
         let ids: Vec<(u64, bool)> = self.tabs.iter().map(|x| (x.id, x.pinned)).collect();
         let mut row = div().h(px(TABS_H)).flex().items_center().gap(px(3.0)).px(px(8.0));
+        if classic {
+            row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active_win { t.accent } else { t.ink3 }));
+        }
         for (id, pinned) in ids {
             let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { continue };
             let title = Self::label_of(tab);
@@ -1768,7 +1862,7 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            let mut el = div().id(SharedString::from(hid)).relative().h(px(31.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 4.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
                 .children((act > 0.02).then(|| div().absolute().left(px(if pinned { 12.0 } else { 33.0 })).right(px(if pinned { 12.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
@@ -1809,11 +1903,20 @@ impl Browser {
         // New tab: right after the last tab, and not pushed along as tabs share the row.
         let plus = self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); });
         row = row.child(plus);
+        if classic {
+            let wb = self.window_buttons(cx);
+            row = row
+                .child(div().id("strip_drag").flex_1().h_full().on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
+                    if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
+                })))
+                .child(wb);
+            return div().h(px(h)).flex_none().overflow_hidden().child(row).into_any_element();
+        }
         div().h(px(h)).flex_none().overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
     }
 
     /// The tab sidebar (Safari's sidebar): pinned tiles, the tabs, a "+ New tab" row.
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn sidebar(&mut self, header: Option<gpui::AnyElement>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let want = self.layout == Layout::Side;
         let w = self.springs.get("side_w", if want { SIDE_W as f64 } else { 0.0 }, 200.0, 0.55) as f32;
@@ -1849,6 +1952,7 @@ impl Browser {
         );
         div().w(px(w)).h_full().flex_none().overflow_hidden().border_r_1().border_color(t.rule).child(
             div().w(px(SIDE_W)).h_full().p(px(8.0)).flex().flex_col()
+                .children(header.map(|h| div().mx(px(-8.0)).mt(px(-8.0)).child(h)))
                 .children((!pins.is_empty()).then(|| pin_row))
                 .child(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list)),
         )
@@ -1918,6 +2022,7 @@ impl Browser {
             It::Row("New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
             It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
             It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
             It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
@@ -2082,6 +2187,7 @@ impl Browser {
                 self.set_prefs(|p| p.bookmarks_bar = on, cx);
             }
             "history" => self.toggle_history(window, cx),
+            "bookmarks" => { self.bm_open = !self.bm_open; self.want_bm_focus = self.bm_open; self.want_page = !self.bm_open; }
             "downloads" => self.toggle_downloads(cx),
             "site_info" => self.toggle_site_info(cx),
             "menu" => {
@@ -2146,6 +2252,15 @@ impl Browser {
             cx.notify();
             return;
         }
+        if key == "escape" && self.bm_pop.is_some() {
+            self.close_bookmark_pop(true, cx);
+            return;
+        }
+        if key == "escape" && self.bm_open {
+            if self.bm_edit.is_some() { self.bm_edit = None; } else if self.bm_creating { self.bm_creating = false; self.bm_renaming = None; } else { self.bm_open = false; self.want_page = true; }
+            cx.notify();
+            return;
+        }
         if key == "escape" && self.history_open {
             self.history_open = false;
             self.want_page = true;
@@ -2205,7 +2320,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.bm_open || self.bm_pop.is_some() {
             return;
         }
         if ctrl && !alt {
@@ -2244,6 +2359,21 @@ impl Render for Browser {
                 window.focus(&self.dialog_input.read(cx).focus_handle.clone());
             } else {
                 window.focus(&self.focus);
+            }
+        }
+        if self.want_bm_focus {
+            self.want_bm_focus = false;
+            let h = if let Some(p) = &self.bm_pop {
+                Some(if p.creating { p.new_folder.read(cx).focus_handle.clone() } else { p.name.read(cx).focus_handle.clone() })
+            } else if self.bm_creating {
+                Some(self.bm_new_folder.read(cx).focus_handle.clone())
+            } else if self.bm_open {
+                Some(self.bm_search.read(cx).focus_handle.clone())
+            } else {
+                None
+            };
+            if let Some(h) = h {
+                window.focus(&h);
             }
         }
         if self.want_history_focus {
@@ -2374,6 +2504,9 @@ impl Render for Browser {
         }
         if self.history_open {
             page_overlays.push(self.history_view(cx));
+        }
+        if self.bm_open {
+            page_overlays.push(self.bookmarks_view(cx));
         }
         if self.finding {
             let input = self.find_input.clone();
@@ -2530,14 +2663,21 @@ impl Render for Browser {
             )
         });
 
-        let toolbar = self.toolbar(ww, window.is_window_active(), cx);
-        let tabbar = self.tabbar(cx);
+        let arc = self.style == Style::Arc;
+        let bar = self.toolbar(ww, window.is_window_active(), cx);
+        let tabbar = self.tabbar(window.is_window_active(), cx);
         let bkbar = self.bookmarks_bar(cx);
-        let side = self.sidebar(cx);
+        let (toolbar, header) = if arc { (div().into_any_element(), Some(bar)) } else { (bar, None) };
+        let side = self.sidebar(header, cx);
+        let page_box = if arc { div().flex_1().min_w_0().h_full().flex().p(px(8.0)).pl(px(0.0)).child(page_box.rounded(px(10.0)).border_1().border_color(t.rule)).into_any_element() } else { page_box.into_any_element() };
         let body = if self.fullscreen {
             div().flex_1().min_h_0().flex().child(page_box).into_any_element()
         } else {
-            div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+            if self.style == Style::Classic {
+                div().flex_1().min_h_0().flex().flex_col().child(tabbar).child(toolbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+            } else {
+                div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+            }
         };
 
         // Menus: a tab's, the settings'.
@@ -2552,8 +2692,10 @@ impl Render for Browser {
             ];
             overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));
         }
-        if let Some((i, pos)) = self.bk_menu {
-            let url = self.bookmarks.list.get(i).map(|x| x.0.clone()).unwrap_or_default();
+        if self.bm_pop.is_some() {
+            overlays.push(self.bookmark_pop_view(ww, cx));
+        }
+        if let Some((url, pos)) = self.bk_menu.clone() {
             let (u1, u2) = (url.clone(), url);
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
                 ("Open in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))),
