@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Hyprshell Browser (WebKit)
+GenericName=Web Browser
+Comment=Browse the web
+Exec=hyprshell-browser-wpe %U
+Icon=hyprshell-browser
+Terminal=false
+StartupNotify=true
+StartupWMClass=hyprshell-browser-wpe
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Actions=new-tab;private-tab;
+
+[Desktop Action new-tab]
+Name=New Tab
+Exec=hyprshell-browser-wpe --new-tab
+
+[Desktop Action private-tab]
+Name=New Private Tab
+Exec=hyprshell-browser-wpe --private-window
