@@ -823,7 +823,7 @@ impl Browser {
 
     /// Safari's toolbar: sidebar, back and forward on the left; the address field in the middle,
     /// host centred with a lock, reload inside it; new tab, settings and the window's buttons at the right.
-    fn toolbar(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn toolbar(&mut self, ww: f32, active: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let (can_back, can_fwd, loading, uri, crashed) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.back, x.fwd, x.loading, x.uri.clone(), x.crashed)).unwrap_or((false, false, false, String::new(), false));
         let _ = crashed;
@@ -881,7 +881,8 @@ impl Browser {
                 div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
                     .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
                     .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }))
-                    .child(div().w(px(6.0)))
+                    // The shell's bead: accent while the window is in front, quiet when it is not.
+                    .child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(8.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
                     .child(wb),
             )
             .into_any_element()
@@ -912,6 +913,7 @@ impl Browser {
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
             let mut el = div().id(SharedString::from(hid)).relative().h(px(26.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
+                .children((act > 0.02).then(|| div().absolute().left(px(12.0)).right(px(12.0)).bottom(px(-3.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                     cx.notify();
@@ -1295,7 +1297,7 @@ impl Render for Browser {
             )
         });
 
-        let toolbar = self.toolbar(ww, cx);
+        let toolbar = self.toolbar(ww, window.is_window_active(), cx);
         let tabbar = self.tabbar(cx);
         let side = self.sidebar(cx);
         let body = div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element();
