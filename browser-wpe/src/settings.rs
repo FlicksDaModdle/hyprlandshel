@@ -181,7 +181,7 @@ impl Browser {
     /// Close the Settings tab.
 
     pub fn done(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.iter().find(|t| t.internal).map(|t| t.id) {
+        if let Some(id) = self.tabs.iter().find(|t| t.internal && !t.pdf).map(|t| t.id) {
             self.close_tab(id, cx);
         }
         self.settings_open = false;

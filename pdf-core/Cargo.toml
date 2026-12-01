@@ -1,0 +1,8 @@
+[package]
+name = "pdf-core"
+version = "0.1.0"
+edition = "2021"
+description = "PDF worker shared by Documents and the browser, on PdfCraft's renderer"
+
+[dependencies]
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", rev = "4cf59f81c27132d1a270ca107d26c726b0323459" }

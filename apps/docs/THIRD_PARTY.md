@@ -7,3 +7,6 @@ hayro (https://github.com/storytold/craft-libs) and on patched copies of lopdf, 
 vello_cpu, which are kept unchanged in `apps/vendor/` with their licences.
 
 The ArtCraft and PdfCraft names and logos are not used here.
+
+The same renderer, through the shared `pdf-core` crate, draws PDFs in the browser's own viewer
+(`browser-wpe/src/pdf.rs`).

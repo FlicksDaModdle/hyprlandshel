@@ -17,7 +17,19 @@ smallvec = "1"
 serde_json = "1"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 ureq = "2"
+pdf-core = { path = "../pdf-core" }
 
 [patch.crates-io]
 xattr = { path = "../kit-gpui/vendor/xattr" }
 gpui = { path = "../kit-gpui/vendor/gpui" }
+
+# PDFs are drawn by PdfCraft's renderer (through pdf-core), which builds on these forks and patched copies.
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+lopdf = { path = "../apps/vendor/lopdf" }
+vello_common = { path = "../apps/vendor/vello_common" }
+vello_cpu = { path = "../apps/vendor/vello_cpu" }

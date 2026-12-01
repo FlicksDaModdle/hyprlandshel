@@ -202,6 +202,8 @@ pub enum Ev {
     Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
     /// A download: it began (name, where it is saved), how far it is, how it ended.
     DlStart { id: u64, name: String, path: String },
+    /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
+    PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
     DlEnd { id: u64, ok: bool, why: String },
     /// Text a page copied: for the system clipboard.
@@ -462,11 +464,51 @@ fn media_ok() -> bool {
 }
 
 /// Downloads started in this session: where they go, and the events the list in the window follows.
+/// Set just before a PDF response is turned into a download: the tab and address it belongs to.
+static PDF_NEXT: Mutex<Option<(u64, String)>> = Mutex::new(None);
+
+fn pdf_cache_dir() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::Path::new(&home).join(".cache/hyprshell/pdf")
+}
+
 fn attach_downloads(session: &wk::NetworkSession, ev: UnboundedSender<Ev>, dls: Rc<RefCell<HashMap<u64, wk::Download>>>, counter: Rc<std::cell::Cell<u64>>) {
     session.connect_download_started(move |_s, download| {
         counter.set(counter.get() + 1);
         let did = counter.get();
         dls.borrow_mut().insert(did, download.clone());
+        // A PDF for the viewer goes to the cache, not to Downloads, and is not listed.
+        if let Some((origin, uri)) = PDF_NEXT.lock().unwrap().take() {
+            let path = Rc::new(RefCell::new(String::new()));
+            let p1 = path.clone();
+            download.connect_decide_destination(move |d, suggested| {
+                let dir = pdf_cache_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                // Old ones go: a week is plenty.
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(7 * 86400)) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                }
+                let name = if suggested.is_empty() { "document.pdf".to_string() } else { suggested.replace('/', "_") };
+                let dest = dir.join(format!("{did}-{name}"));
+                *p1.borrow_mut() = dest.to_string_lossy().to_string();
+                d.set_destination(&dest.to_string_lossy());
+                true
+            });
+            let (e, dls2) = (ev.clone(), dls.clone());
+            download.connect_finished(move |_d| {
+                dls2.borrow_mut().remove(&did);
+                let _ = e.unbounded_send(Ev::PdfReady { origin, path: path.borrow().clone(), uri: uri.clone() });
+            });
+            let dls3 = dls.clone();
+            download.connect_failed(move |_d, _err| {
+                dls3.borrow_mut().remove(&did);
+            });
+            return;
+        }
         download.connect_decide_destination(|d, suggested| {
             let dir = {
                 let d = DOWNLOADS.read().unwrap().clone();
@@ -682,7 +724,7 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             });
         }
         // A file the engine cannot show, or one the site marks as an attachment, is a download.
-        view.connect_decide_policy(|_v, decision, kind| {
+        view.connect_decide_policy(move |_v, decision, kind| {
             use wpe_webkit::PolicyDecisionType as K;
             if kind != K::Response {
                 return false;
@@ -693,6 +735,14 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 .and_then(|r| r.http_headers())
                 .and_then(|h| h.one("Content-Disposition").map(|v| v.to_ascii_lowercase()))
                 .is_some_and(|v| v.trim_start().starts_with("attachment"));
+            let is_pdf = resp.response().and_then(|r| r.mime_type()).is_some_and(|m| matches!(m.to_ascii_lowercase().as_str(), "application/pdf" | "application/x-pdf"));
+            if is_pdf && !attachment {
+                // Shown in the browser's own viewer, once it is here.
+                let uri = resp.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+                *PDF_NEXT.lock().unwrap() = Some((id, uri));
+                decision.download();
+                return true;
+            }
             if attachment || !resp.is_mime_type_supported() {
                 decision.download();
                 return true;

@@ -2409,6 +2409,7 @@ version = "0.1.0"
 dependencies = [
  "hyprshell-kit",
  "image",
+ "pdf-core",
  "pdfcraft-render",
  "quick-xml 0.37.5",
  "serde",
@@ -4346,6 +4347,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "pdf-core"
+version = "0.1.0"
+dependencies = [
+ "pdfcraft-render",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ mod downloads;
 mod dt;
 mod history;
 mod keys;
+mod pdf;
 mod prefs;
 mod settings;
 mod siteinfo;
@@ -30,6 +31,7 @@ use hyprshell_gpui_kit::{
     theme::{self, with_alpha, Theme},
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -141,8 +143,10 @@ struct DialogState {
 }
 
 struct Tab {
-    /// A page the browser draws itself (Settings), with no web view behind it.
+    /// A page the browser draws itself (Settings, a PDF), with no web view behind it.
     internal: bool,
+    /// An internal page that is a PDF.
+    pdf: bool,
     /// A private tab: nothing of it is kept (no history, no saved session, cookies gone with it).
     private: bool,
     id: u64,
@@ -238,6 +242,8 @@ struct Browser {
     bookmarks: bookmarks::Bookmarks,
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
+    pdfs: HashMap<u64, pdf::PdfView>,
+    want_pdf_focus: bool,
     bm_pop: Option<bookmarks_ui::BmPop>,
     bm_edit: Option<bookmarks_ui::BmEdit>,
     bm_open: bool,
@@ -377,6 +383,8 @@ impl Browser {
             dl_open: false,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
+            pdfs: HashMap::new(),
+            want_pdf_focus: false,
             bm_pop: None,
             bm_edit: None,
             bm_open: false,
@@ -603,7 +611,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
     }
 
     /// Start a tab that was waiting.
@@ -628,14 +636,14 @@ impl Browser {
     /// Settings, in a tab of its own: the one that is open, or a new one.
     fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
         self.gear = false;
-        if let Some(t) = self.tabs.iter().find(|t| t.internal) {
+        if let Some(t) = self.tabs.iter().find(|t| t.internal && !t.pdf) {
             let id = t.id;
             self.select(id, cx);
             return;
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
         self.select(id, cx);
     }
 
@@ -663,7 +671,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -679,7 +687,7 @@ impl Browser {
             self.engine.send(Cmd::Visible(old, false));
         }
         self.current = id;
-        self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal);
+        self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal && !t.pdf);
         self.engine.send(Cmd::Visible(id, true));
         self.engine.send(Cmd::Focus(id, true));
         self.editing = false;
@@ -692,7 +700,7 @@ impl Browser {
         let t = self.tabs.remove(ix);
         if t.internal {
             // Nothing was running for it.
-            self.settings_open = false;
+            self.close_pdf(id, cx);
             if self.tabs.is_empty() {
                 self.new_tab(None, cx);
             }
@@ -750,7 +758,7 @@ impl Browser {
     }
 
     fn save(&self) {
-        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
+        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !t.internal && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
         let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
         if let Some(d) = session_path().parent() {
             let _ = std::fs::create_dir_all(d);
@@ -853,6 +861,11 @@ impl Browser {
                     tab.selection = selection;
                 }
             }
+            Ev::PdfReady { origin, path, uri } => {
+                if !path.is_empty() {
+                    self.open_pdf_tab(origin, path, uri, cx);
+                }
+            }
             Ev::DlStart { id, name, path } => {
                 self.downloads.push(downloads::Dl { id, name, path, got: 0, total: 0, state: 0, why: String::new() });
                 // The list opens, as Safari's does, so the start is seen.
@@ -896,7 +909,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1080,6 +1093,16 @@ impl Browser {
         out
     }
 
+    /// Load an address in the tab in view; a page of the browser's own (Settings, a PDF) has no web view to
+    /// load it into, so it opens in a new tab.
+    fn go_current(&mut self, u: String, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|t| t.id == self.current && t.internal) {
+            self.new_tab(Some(u), cx);
+        } else {
+            self.engine.send(Cmd::Load(self.current, u));
+        }
+    }
+
     fn pick(&mut self, cx: &mut Context<Self>) {
         let rows = self.suggestions(cx);
         let Some(row) = rows.get(self.sel.min(rows.len().saturating_sub(1))) else {
@@ -1089,7 +1112,7 @@ impl Browser {
         match row.act.clone() {
             Act::Go(u) => {
                 if !u.is_empty() {
-                    self.engine.send(Cmd::Load(self.current, u));
+                    self.go_current(u, cx);
                 }
             }
             Act::Tab(id) => self.select(id, cx),
@@ -1503,8 +1526,9 @@ impl Browser {
     fn tab_icon(&mut self, private: bool, internal: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
         if internal {
             let t = self.theme;
+            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else { "settings" };
             return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
-                .child(icons::icon("settings", size * 0.66, t.ink2, t.accent, false, false))
+                .child(icons::icon(glyph, size * 0.66, t.ink2, t.accent, false, false))
                 .into_any_element();
         }
         if private {
@@ -1816,7 +1840,7 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         let id = b.current;
                         if b.tabs.iter().any(|x| x.id == id) {
-                            b.engine.send(Cmd::Load(id, u1.clone()));
+                            b.go_current(u1.clone(), cx);
                         }
                         cx.notify();
                     }))
@@ -2163,6 +2187,10 @@ impl Browser {
             "back" => self.engine.send(Cmd::Back(id)),
             "forward" => self.engine.send(Cmd::Forward(id)),
             "reload" => self.engine.send(Cmd::Reload(id)),
+            "find" if self.pdf_current() => self.pdf_open_find(cx),
+            "zoom_in" if self.pdf_current() => self.pdf_zoom(1.15, cx),
+            "zoom_out" if self.pdf_current() => self.pdf_zoom(1.0 / 1.15, cx),
+            "zoom_reset" if self.pdf_current() => self.pdf_zoom(0.0, cx),
             "find" if !self.settings_open => self.open_find(window, cx),
             "find_next" => self.engine.send(Cmd::FindStep { id, forward: true }),
             "find_prev" => self.engine.send(Cmd::FindStep { id, forward: false }),
@@ -2241,6 +2269,14 @@ impl Browser {
             }
             cx.notify();
             return;
+        }
+        if self.pdf_current() && !self.editing && self.dialog.is_none() && !self.bm_open && !self.history_open && self.bm_pop.is_none() && !self.dl_open && !self.site_open {
+            let find_focused = self.pdfs.get(&id).is_some_and(|p| p.find_open);
+            if (find_focused && key == "escape") || self.focus.is_focused(window) {
+                if self.pdf_key(key, ctrl, shift, window, cx) {
+                    return;
+                }
+            }
         }
         if key == "escape" && self.dl_open {
             self.dl_open = false;
@@ -2359,6 +2395,13 @@ impl Render for Browser {
                 window.focus(&self.dialog_input.read(cx).focus_handle.clone());
             } else {
                 window.focus(&self.focus);
+            }
+        }
+        if self.want_pdf_focus {
+            self.want_pdf_focus = false;
+            let h = self.pdfs.get(&self.current).and_then(|p| p.focus_target(cx));
+            if let Some(h) = h {
+                window.focus(&h);
             }
         }
         if self.want_bm_focus {
@@ -2501,6 +2544,9 @@ impl Render for Browser {
         let mut page_overlays: Vec<gpui::AnyElement> = vec![];
         if self.settings_open {
             page_overlays.push(self.settings_view(cx));
+        }
+        if self.pdf_current() {
+            page_overlays.push(self.pdf_view(window, cx));
         }
         if self.history_open {
             page_overlays.push(self.history_view(cx));
