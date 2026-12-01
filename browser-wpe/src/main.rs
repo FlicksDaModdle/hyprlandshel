@@ -10,6 +10,7 @@ mod downloads;
 mod dt;
 mod history;
 mod keys;
+mod pagepdf;
 mod pdf;
 mod prefs;
 mod settings;
@@ -861,6 +862,8 @@ impl Browser {
                     tab.selection = selection;
                 }
             }
+            Ev::CaptureFailed { .. } => self.say("Couldn't make a PDF of this page", cx),
+            Ev::Capture { id, w, h, stride, bgra, json } => self.finish_capture(id, w, h, stride, bgra, json, cx),
             Ev::PdfReady { origin, path, uri } => {
                 if !path.is_empty() {
                     self.open_pdf_tab(origin, path, uri, cx);
@@ -1095,6 +1098,53 @@ impl Browser {
 
     /// Load an address in the tab in view; a page of the browser's own (Settings, a PDF) has no web view to
     /// load it into, so it opens in a new tab.
+    /// The page is captured: make the PDF off the main thread, save it in Downloads and open it in the viewer.
+    fn finish_capture(&mut self, id: u64, w: i32, h: i32, stride: usize, bgra: Vec<u8>, json: String, cx: &mut Context<Self>) {
+        let uri = self.tabs.iter().find(|t| t.id == id).map(|t| t.uri.clone()).unwrap_or_default();
+        let dir = std::path::PathBuf::from(self.prefs.downloads_dir());
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            let made = pagepdf::build(w, h, stride, &bgra, &json).and_then(|(title, pdf)| {
+                let _ = std::fs::create_dir_all(&dir);
+                let stem: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+                let stem = if stem.is_empty() { "page".to_string() } else { stem.chars().take(80).collect() };
+                let mut path = dir.join(format!("{stem}.pdf"));
+                let mut n = 1;
+                while path.exists() {
+                    path = dir.join(format!("{stem} ({n}).pdf"));
+                    n += 1;
+                }
+                std::fs::write(&path, pdf).ok()?;
+                Some(path.to_string_lossy().to_string())
+            });
+            let _ = tx.send(made);
+        });
+        cx.spawn(async move |this, cx| {
+            let path = rx.await.ok().flatten();
+            let _ = this.update(cx, |b: &mut Browser, cx| match path {
+                Some(p) => {
+                    b.say(&format!("Saved to {p}"), cx);
+                    b.open_pdf_tab(id, p, uri, cx);
+                }
+                None => b.say("Couldn't make a PDF of this page", cx),
+            });
+        })
+        .detach();
+    }
+
+    fn print_page(&mut self, cx: &mut Context<Self>) {
+        if self.pdf_current() {
+            self.pdf_print(cx);
+            return;
+        }
+        let id = self.current;
+        if self.tabs.iter().any(|t| t.id == id && t.internal) || self.tabs.iter().any(|t| t.id == id && web::is_newtab(&t.uri)) {
+            return;
+        }
+        self.say("Making a PDF of this page…", cx);
+        self.engine.send(Cmd::Capture(id));
+    }
+
     fn go_current(&mut self, u: String, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|t| t.id == self.current && t.internal) {
             self.new_tab(Some(u), cx);
@@ -2056,6 +2106,7 @@ impl Browser {
             It::Zoom,
             It::Row("Reader view".into(), self.keymap.hint("reader"), Box::new(|b, cx| b.start_reader(cx))),
             It::Row("Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
+            It::Row("Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
             It::Row("Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
             It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
@@ -2189,6 +2240,7 @@ impl Browser {
             "back" => self.engine.send(Cmd::Back(id)),
             "forward" => self.engine.send(Cmd::Forward(id)),
             "reload" => self.engine.send(Cmd::Reload(id)),
+            "print" => self.print_page(cx),
             "find" if self.pdf_current() => self.pdf_open_find(cx),
             "zoom_in" if self.pdf_current() => self.pdf_zoom(1.15, cx),
             "zoom_out" if self.pdf_current() => self.pdf_zoom(1.0 / 1.15, cx),

@@ -173,7 +173,7 @@ impl Browser {
         let id = self.next_id;
         self.next_id += 1;
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let name = name.split_once('-').map(|(_, n)| n.to_string()).unwrap_or(name);
+        let name = match name.split_once('-') { Some((d, n)) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => n.to_string(), _ => name };
         let at = self.tabs.iter().position(|x| x.id == origin).map(|i| i + 1).unwrap_or(self.tabs.len());
         self.tabs.insert(at, Tab { pdf: true, private: false, internal: true, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: name, uri: uri.clone(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(std::cell::Cell::new((0, 0, 0))) });
         let (tx, rx) = std::sync::mpsc::channel();
@@ -432,10 +432,20 @@ impl Browser {
         cx.notify();
     }
 
+    /// Send the file to the printer system (CUPS), when there is one.
+    pub fn pdf_print(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.pdfs.get(&self.current) else { return };
+        match std::process::Command::new("lp").arg(&p.path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+            Ok(st) if st.success() => self.say("Sent to the printer", cx),
+            Ok(_) => self.say("The printer system didn't take it. Is a printer set up?", cx),
+            Err(_) => self.say("No print system found (install CUPS to print)", cx),
+        }
+    }
+
     fn pdf_save(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.pdfs.get(&self.current) else { return };
         let name = std::path::Path::new(&p.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let name = name.split_once('-').map(|(_, n)| n.to_string()).unwrap_or(name);
+        let name = match name.split_once('-') { Some((d, n)) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => n.to_string(), _ => name };
         let dir = {
             let d = self.prefs.downloads_dir();
             std::path::PathBuf::from(d)
@@ -785,13 +795,14 @@ impl Browser {
         let copy_btn = self.tool("pdf_t_copy", "clipboard", has_sel, false, false, cx, |b, _w, cx| b.pdf_copy(cx)).into_any_element();
         let look_btn = self.tool("pdf_t_look", match look { Look::Light => "sun", Look::Dark => "moon", Look::Sepia => "sunMoon" }, true, false, look != Look::Light, cx, |b, _w, cx| b.pdf_look(cx)).into_any_element();
         let save_btn = self.tool("pdf_t_save", "download", true, false, false, cx, |b, _w, cx| b.pdf_save(cx)).into_any_element();
+        let print_btn = self.tool("pdf_t_print", "file", true, false, false, cx, |b, _w, cx| b.pdf_print(cx)).into_any_element();
         let strip = div().h(px(TOOLBAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).border_b_1().border_color(t.rule)
             .child(tg).child(div().w(px(8.0))).child(prev)
             .child(div().min_w(px(64.0)).flex().justify_center().text_size(px(12.5)).text_color(t.ink2).child(if ready { format!("{} / {}", current + 1, n_pages) } else { "…".into() }))
             .child(next).child(div().w(px(10.0))).child(zout)
             .child(div().min_w(px(46.0)).flex().justify_center().text_size(px(12.0)).text_color(t.ink2).child(format!("{}%", (zoom * 100.0).round() as i32)))
             .child(zin).child(div().w(px(8.0))).child(wfit).child(pfit)
-            .child(div().flex_1()).child(find_btn).child(copy_btn).child(look_btn).child(save_btn);
+            .child(div().flex_1()).child(find_btn).child(copy_btn).child(look_btn).child(print_btn).child(save_btn);
 
         // Find, at the top right of the pages.
         let finder = find_open.then(|| {

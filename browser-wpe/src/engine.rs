@@ -72,6 +72,8 @@ pub enum Cmd {
     BlockerOff,
     /// Pull the article out of the page (answered with `Reader`).
     Reader(u64),
+    /// The whole page as a picture and its words with their places, for making a PDF of it.
+    Capture(u64),
     /// Show this HTML in the tab, as if it were the page at `base`.
     LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
@@ -202,6 +204,9 @@ pub enum Ev {
     Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
     /// A download: it began (name, where it is saved), how far it is, how it ended.
     DlStart { id: u64, name: String, path: String },
+    /// A picture of the whole page (width, height, bytes per row, pixels blue first), and its words as JSON.
+    Capture { id: u64, w: i32, h: i32, stride: usize, bgra: Vec<u8>, json: String },
+    CaptureFailed { id: u64 },
     /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
     PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
@@ -824,7 +829,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1090,6 +1095,32 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
         }
         Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::Capture(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    // Every word that shows, where it is on the page.
+                    const JS: &str = r#"(function(){try{var d=document.documentElement,b=document.body;var W=Math.max(d.scrollWidth,b?b.scrollWidth:0),H=Math.max(d.scrollHeight,b?b.scrollHeight:0);var out=[],n,count=0,sx=window.scrollX,sy=window.scrollY;var w=document.createTreeWalker(b||d,NodeFilter.SHOW_TEXT);var r=document.createRange();while((n=w.nextNode())&&count<40000){var t=n.nodeValue;if(!t||!t.trim())continue;var el=n.parentElement;if(!el)continue;var cs=getComputedStyle(el);if(cs.visibility==='hidden'||cs.display==='none'||cs.opacity==='0'||el.closest('script,style,noscript'))continue;var re=/\S+/g,m;while((m=re.exec(t))){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);var q=r.getBoundingClientRect();if(q.width<1||q.height<1)continue;var x=q.left+sx,y=q.top+sy;if(x<0||y<0||x>W||y>H)continue;out.push([m[0],x,y,q.width,q.height]);count++;}}return JSON.stringify({w:W,h:H,title:document.title||'',runs:out});}catch(e){return '';}})()"#;
+                    let json = match v.evaluate_javascript_future(JS, None, None).await {
+                        Ok(val) => val.to_str().to_string(),
+                        Err(_) => String::new(),
+                    };
+                    match v.snapshot_future(wk::SnapshotRegion::FullDocument, wk::SnapshotOptions::empty()).await {
+                        Ok(img) => {
+                            let bytes = img.as_bytes().map(|b| b.to_vec()).unwrap_or_default();
+                            if bytes.is_empty() || json.is_empty() {
+                                let _ = tx.unbounded_send(Ev::CaptureFailed { id });
+                            } else {
+                                let _ = tx.unbounded_send(Ev::Capture { id, w: img.width(), h: img.height(), stride: img.stride() as usize, bgra: bytes, json });
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.unbounded_send(Ev::CaptureFailed { id });
+                        }
+                    }
+                });
+            }
+        }
         Cmd::Reader(id) => {
             if let Some((v, _, _)) = tab(id) {
                 let tx = host.ev.clone();
