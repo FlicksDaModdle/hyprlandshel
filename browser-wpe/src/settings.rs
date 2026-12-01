@@ -2,6 +2,7 @@
 
 use crate::engine::Cmd;
 use crate::prefs::{Prefs, AGENTS, ENGINES};
+use crate::keys::{self, ACTS};
 use crate::{theme, Browser, Layout};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, SharedString};
 
@@ -211,6 +212,81 @@ impl Browser {
             self.s_row("Block pop-up windows", "Pages can only open a window when you click", pop),
             self.s_row("Play videos and sound by themselves", "Off: a page has to wait for you to press play", auto),
         ]));
+
+        // Keyboard shortcuts: every one of them, each with as many keys as wanted.
+        let reset_all = self.s_button("k_reset_all", "Reset all shortcuts", cx, |b, cx| { b.keymap.reset_all(); b.capture = None; cx.notify(); });
+        page = page.child(self.s_section("Keyboard shortcuts", vec![self.s_row("Shortcuts", "Press Add, then the keys you want. Esc cancels. A key that already does something is moved to the new action.", reset_all)]));
+        let mut group = "";
+        let mut rows: Els = vec![];
+        for act in ACTS {
+            if act.group != group {
+                if !rows.is_empty() {
+                    page = page.child(self.s_section(group, std::mem::take(&mut rows)));
+                }
+                group = act.group;
+            }
+            let id = act.id;
+            let capturing = self.capture == Some(id);
+            let mut ctl = div().flex().flex_wrap().items_center().justify_end().gap(px(6.0)).max_w(px(420.0));
+            for (ci, c) in self.keymap.chords(id).into_iter().enumerate() {
+                let cc = c.clone();
+                let xid: SharedString = format!("kx_{id}_{ci}").into();
+                let xover = self.hov(&xid);
+                let xid2 = xid.clone();
+                ctl = ctl.child(
+                    div().h(px(28.0)).pl(px(12.0)).pr(px(4.0)).rounded_full().bg(t.ground).border_1().border_color(t.edge).flex().items_center().gap(px(4.0))
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(keys::pretty(&c)))
+                        .child(
+                            div().id(xid).size(px(20.0)).rounded_full().flex().items_center().justify_center().text_size(px(13.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                                .bg(if xover { t.sel } else { gpui::rgba(0) })
+                                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                                    if *h { b.hovered = Some(xid2.to_string()) } else if b.hovered.as_deref() == Some(xid2.as_ref()) { b.hovered = None }
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { b.keymap.remove(id, &cc); cx.notify(); }))
+                                .child("×"),
+                        ),
+                );
+            }
+            let aid: SharedString = format!("ka_{id}").into();
+            let aover = self.hov(&aid);
+            let aid2 = aid.clone();
+            ctl = ctl.child(
+                div().id(aid).h(px(28.0)).px(px(13.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                    .bg(if capturing { t.accent } else if aover { t.sel } else { t.hover })
+                    .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if capturing { t.on_accent } else { t.ink })
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(aid2.to_string()) } else if b.hovered.as_deref() == Some(aid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, w, cx| {
+                        b.capture = if b.capture == Some(id) { None } else { Some(id) };
+                        // The key press has to reach the window, not a text box.
+                        w.focus(&b.focus);
+                        cx.notify();
+                    }))
+                    .child(if capturing { "Press the keys…" } else { "Add" }),
+            );
+            if self.keymap.is_custom(id) {
+                let rid: SharedString = format!("kr_{id}").into();
+                let rover = self.hov(&rid);
+                let rid2 = rid.clone();
+                ctl = ctl.child(
+                    div().id(rid).h(px(28.0)).px(px(11.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                        .bg(if rover { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).text_color(t.ink3)
+                        .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                            if *h { b.hovered = Some(rid2.to_string()) } else if b.hovered.as_deref() == Some(rid2.as_ref()) { b.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { b.keymap.reset(id); cx.notify(); }))
+                        .child("Reset"),
+                );
+            }
+            rows.push(self.s_row(act.name, "", ctl.into_any_element()));
+        }
+        if !rows.is_empty() {
+            page = page.child(self.s_section(group, rows));
+        }
 
         // Advanced.
         let agents: Vec<(String, bool)> = AGENTS.iter().enumerate().map(|(i, a)| (a.0.to_string(), i == p.agent as usize)).collect();

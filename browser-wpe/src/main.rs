@@ -5,6 +5,7 @@ mod engine;
 mod bookmarks;
 mod downloads;
 mod history;
+mod keys;
 mod prefs;
 mod settings;
 mod siteinfo;
@@ -148,6 +149,9 @@ struct Browser {
     want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    keymap: keys::Keymap,
+    /// Settings is waiting for the next key press, to give it to this action.
+    capture: Option<&'static str>,
     downloads: Vec<downloads::Dl>,
     dl_open: bool,
     bookmarks: bookmarks::Bookmarks,
@@ -244,6 +248,8 @@ impl Browser {
             want_open_palette: false,
             want_history_focus: false,
             site_open: false,
+            keymap: keys::Keymap::load(),
+            capture: None,
             downloads: vec![],
             dl_open: false,
             bookmarks: bookmarks::Bookmarks::load(),
@@ -1419,23 +1425,23 @@ impl Browser {
         let zoom = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         type Act = Box<dyn Fn(&mut Browser, &mut Context<Browser>)>;
         enum It {
-            Row(String, &'static str, Act),
+            Row(String, String, Act),
             Sep,
             Zoom,
         }
         let items: Vec<It> = vec![
-            It::Row("New tab".into(), "Ctrl T", Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
-            It::Row("Reopen closed tab".into(), "Ctrl Shift T", Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
-            It::Row("History".into(), "Ctrl H", Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
-            It::Row("Bookmark this page".into(), "Ctrl D", Box::new(|b, cx| b.toggle_bookmark(cx))),
-            It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, "", Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
+            It::Row("New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
+            It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
+            It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
             It::Zoom,
-            It::Row("Find in page…".into(), "Ctrl F", Box::new(|b, _cx| b.want_find = true)),
+            It::Row("Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
-            It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, "Ctrl B", Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
+            It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
             It::Sep,
-            It::Row("Settings…".into(), "Ctrl ,", Box::new(|b, cx| { b.settings_open = true; cx.notify(); })),
+            It::Row("Settings…".into(), self.keymap.hint("settings"), Box::new(|b, cx| { b.settings_open = true; cx.notify(); })),
         ];
         let mut m = div().absolute().left(px(ww - 288.0)).top(px(BAR_H - 4.0 + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, it) in items.into_iter().enumerate() {
@@ -1538,6 +1544,82 @@ impl Browser {
             .into_any_element()
     }
 
+    /// What each named shortcut does.
+    fn run_action(&mut self, act: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.current;
+        match act {
+            "new_tab" => {
+                self.new_tab(None, cx);
+                self.open_palette("", window, cx);
+            }
+            "reopen_tab" => {
+                if let Some(u) = self.closed.pop() {
+                    self.new_tab(Some(u), cx);
+                }
+            }
+            "close_tab" => self.close_tab(id, cx),
+            "next_tab" => self.step(1, cx),
+            "prev_tab" => self.step(-1, cx),
+            "pin_tab" => self.toggle_pin(id, cx),
+            "duplicate_tab" => self.duplicate(id, cx),
+            "address" => self.open_current_address(window, cx),
+            "back" => self.engine.send(Cmd::Back(id)),
+            "forward" => self.engine.send(Cmd::Forward(id)),
+            "reload" => self.engine.send(Cmd::Reload(id)),
+            "find" if !self.settings_open => self.open_find(window, cx),
+            "find_next" => self.engine.send(Cmd::FindStep { id, forward: true }),
+            "find_prev" => self.engine.send(Cmd::FindStep { id, forward: false }),
+            "zoom_in" => self.zoom(0.1),
+            "zoom_out" => self.zoom(-0.1),
+            "zoom_reset" => self.zoom(0.0),
+            "copy_address" => {
+                if let Some(t) = self.tabs.iter().find(|x| x.id == id) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.uri.clone()));
+                }
+            }
+            "view_source" => self.engine.send(Cmd::ViewSource(id)),
+            "inspect" => {
+                if self.prefs.inspector {
+                    self.new_tab(Some(format!("http://127.0.0.1:{INSPECTOR_PORT}")), cx);
+                } else {
+                    self.say("Developer tools are off: turn them on in Settings, then restart", cx);
+                }
+            }
+            "bookmark" => self.toggle_bookmark(cx),
+            "bookmarks_bar" => {
+                let on = !self.prefs.bookmarks_bar;
+                self.set_prefs(|p| p.bookmarks_bar = on, cx);
+            }
+            "history" => self.toggle_history(window, cx),
+            "downloads" => self.toggle_downloads(cx),
+            "site_info" => self.toggle_site_info(cx),
+            "menu" => {
+                self.gear = !self.gear;
+                cx.notify();
+            }
+            "sidebar" => {
+                let l = if self.layout == Layout::Side { Layout::Bar } else { Layout::Side };
+                self.set_layout(l, cx);
+            }
+            "fullscreen" => window.toggle_fullscreen(),
+            "settings" => {
+                self.settings_open = !self.settings_open;
+                self.gear = false;
+            }
+            d if d.starts_with("tab_") => {
+                let n = d[4..].parse::<usize>().unwrap_or(1).saturating_sub(1);
+                // 9 is the last tab, as in other browsers.
+                let n = if n == 8 { self.tabs.len().saturating_sub(1) } else { n };
+                if let Some(t) = self.tabs.get(n.min(self.tabs.len().saturating_sub(1))) {
+                    let tid = t.id;
+                    self.select(tid, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let ctrl = k.modifiers.control;
@@ -1547,6 +1629,18 @@ impl Browser {
         let id = self.current;
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
+        }
+        // Settings asked for a shortcut: this key press is it (Esc cancels).
+        if let Some(act) = self.capture {
+            if key == "escape" {
+                self.capture = None;
+            } else {
+                let c = keys::chord(k);
+                self.keymap.add(act, &c);
+                self.capture = None;
+            }
+            cx.notify();
+            return;
         }
         if key == "escape" && self.dl_open {
             self.dl_open = false;
@@ -1608,47 +1702,8 @@ impl Browser {
             return;
         }
         let mut handled = true;
-        match (ctrl, shift, alt, key) {
-            (true, false, false, "t") => {
-                self.new_tab(None, cx);
-                self.open_palette("", window, cx);
-            }
-            (true, true, false, "t") => {
-                if let Some(u) = self.closed.pop() {
-                    self.new_tab(Some(u), cx);
-                }
-            }
-            (true, false, false, "w") => self.close_tab(id, cx),
-            (true, false, false, "l") | (false, false, true, "d") | (false, false, false, "f6") | (true, false, false, "k") => self.open_current_address(window, cx),
-            (true, false, false, ",") => {
-                self.settings_open = !self.settings_open;
-                self.gear = false;
-                cx.notify();
-            }
-            (true, false, false, "h") => self.toggle_history(window, cx),
-            (true, false, false, "d") => self.toggle_bookmark(cx),
-            (true, false, false, "f") if !self.settings_open => self.open_find(window, cx),
-            (true, false, false, "g") => self.engine.send(Cmd::FindStep { id, forward: true }),
-            (true, true, false, "g") => self.engine.send(Cmd::FindStep { id, forward: false }),
-            (true, false, false, "r") | (false, false, false, "f5") => self.engine.send(Cmd::Reload(id)),
-            (false, false, true, "left") => self.engine.send(Cmd::Back(id)),
-            (false, false, true, "right") => self.engine.send(Cmd::Forward(id)),
-            (true, false, false, "tab") | (true, false, false, "pagedown") => self.step(1, cx),
-            (true, true, false, "tab") | (true, false, false, "pageup") => self.step(-1, cx),
-            (true, false, false, "b") | (true, true, false, "s") => {
-                let l = if self.layout == Layout::Side { Layout::Bar } else { Layout::Side };
-                self.set_layout(l, cx);
-            }
-            (true, _, false, "=") | (true, _, false, "+") => self.zoom(0.1),
-            (true, false, false, "-") => self.zoom(-0.1),
-            (true, false, false, "0") => self.zoom(0.0),
-            (true, false, false, d) if d.len() == 1 && d.chars().all(|c| ('1'..='9').contains(&c)) && !self.editing => {
-                let n = d.parse::<usize>().unwrap_or(1) - 1;
-                if let Some(t) = self.tabs.get(n.min(self.tabs.len().saturating_sub(1))) {
-                    let tid = t.id;
-                    self.select(tid, cx);
-                }
-            }
+        match self.keymap.action_for(&keys::chord(k)) {
+            Some(act) if !(self.editing && act.starts_with("tab_")) => self.run_action(act, window, cx),
             _ => handled = false,
         }
         if handled {
