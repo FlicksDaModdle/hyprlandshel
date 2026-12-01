@@ -1,0 +1,116 @@
+/* The Web Inspector, redone to match the browser: soft, rounded, quiet.
+   Colours come from the --hs-* variables the browser sets from the shell's palette. */
+
+:root:root {
+    --tab-bar-height: 42px !important;
+    --navigation-bar-height: 30px !important;
+    /* Zebra rows and selections: a whisper of ink, not a grey band. */
+    --background-color-alternate: color-mix(in srgb, var(--hs-ink) 3.5%, transparent) !important;
+    --background-color-selected: color-mix(in srgb, var(--hs-ink) 9%, transparent) !important;
+    --odd-zebra-stripe-row-background-color: color-mix(in srgb, var(--hs-ink) 3.5%, transparent) !important;
+    --even-zebra-stripe-row-background-color: transparent !important;
+    --timeline-even-background-color: transparent !important;
+    --timeline-odd-background-color: transparent !important;
+}
+
+/* The tab row: pills on the ground, the current one lifted, with the accent line the browser's tabs have. */
+.tab-bar {
+    background: var(--hs-ground) !important;
+    --tab-bar-background: var(--hs-ground) !important;
+    border-bottom: 1px solid var(--hs-rule) !important;
+}
+.tab-bar > .border { display: none !important; }
+.tab-bar > .tabs { padding: 6px 8px !important; gap: 3px !important; box-sizing: border-box; }
+.tab-bar > .tabs > .item {
+    position: relative;
+    border: none !important;
+    border-radius: 10px !important;
+    background: transparent !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+}
+.tab-bar > .tabs > .item::before, .tab-bar > .tabs > .item::after { border: none !important; }
+.tab-bar > .tabs:not(.animating) > .item:not(.selected):hover { background: var(--hs-hover) !important; }
+.tab-bar > .tabs > .item:not(.disabled).selected { background: var(--hs-sel) !important; }
+.tab-bar > .tabs > .item:not(.disabled).selected > .name,
+.tab-bar > .tabs > .item:not(.disabled).selected > .icon { color: var(--hs-ink) !important; opacity: 1 !important; }
+.tab-bar > .tabs > .item:not(.selected) > .name,
+.tab-bar > .tabs > .item:not(.selected) > .icon { color: var(--hs-ink2) !important; }
+.tab-bar > .tabs > .item:not(.disabled).selected > .name::after {
+    content: ""; position: absolute; left: 14px; right: 14px; bottom: 3px; height: 2px;
+    border-radius: 1px; background: var(--hs-accent);
+}
+.tab-bar > .navigation-bar { background: transparent !important; }
+.tab-bar > .navigation-bar .item.divider { opacity: 0.4; }
+
+/* Sub-toolbars: no ruled lines, soft buttons. */
+.navigation-bar {
+    background: transparent !important;
+    border-color: var(--hs-rule) !important;
+}
+.navigation-bar .item.button { border-radius: 8px !important; color: var(--hs-ink2) !important; }
+.navigation-bar .item.button:hover:not(.disabled) { background: var(--hs-hover) !important; }
+.navigation-bar .item.button.selected, .navigation-bar .item.radio.selected { background: var(--hs-sel) !important; color: var(--hs-ink) !important; }
+.navigation-bar .item.radio { border-radius: 8px !important; }
+
+/* Fields and buttons. */
+input[type="search"], input[type="text"], input:not([type]), .filter-bar > input, .search-bar > input, textarea {
+    border-radius: 9px !important;
+    border: 1px solid var(--hs-edge) !important;
+    background: var(--hs-hover) !important;
+    color: var(--hs-ink) !important;
+    padding-inline: 8px !important;
+    min-height: 24px;
+}
+:is(.filter-bar, .search-bar) > input[type="search"] { height: 24px !important; }
+input:focus, textarea:focus { outline: none !important; border-color: var(--hs-accent) !important; }
+button, select {
+    border-radius: 9px !important;
+    border: 1px solid var(--hs-edge) !important;
+    background: var(--hs-hover) !important;
+    color: var(--hs-ink) !important;
+}
+button:hover { background: var(--hs-sel) !important; }
+
+/* Tree selection (Elements, Sources, Storage): rounded rows. */
+.tree-outline li.selected .selection-area,
+.tree-outline li .selection-area,
+.tree-outline li.selected > .selection-area { border-radius: 7px !important; }
+.tree-outline:focus-within li.selected .selection-area { border-radius: 7px !important; }
+
+/* Sidebars: sections as soft cards. */
+.details-section { border-radius: 12px; margin: 8px; background: var(--hs-dialog) !important; border: 1px solid var(--hs-rule) !important; overflow: hidden; }
+.details-section > .header { background: transparent !important; border: none !important; }
+.sidebar { background: var(--hs-ground) !important; }
+
+/* Console. */
+.console-message, .console-user-command { border-radius: 8px; }
+.console-message.console-error-level, .console-message.error { border-radius: 8px; }
+.console-prompt { border-top: 1px solid var(--hs-rule) !important; }
+
+/* Tables (Network, Storage...). */
+.data-grid { border: none !important; }
+.data-grid table { border-collapse: separate; }
+.data-grid th, .data-grid .header-cell, .timeline-ruler, .timeline-ruler .header { background: var(--hs-dialog) !important; border-color: var(--hs-rule) !important; font-weight: 600; }
+.data-grid tr.selected td, .data-grid tr.selected { border-radius: 6px; }
+
+/* Popovers and menus. */
+.popover, .popover > .container, .context-menu { border-radius: 14px !important; border: 1px solid var(--hs-edge) !important; background: var(--hs-dialog) !important; box-shadow: 0 10px 30px rgba(0,0,0,0.35) !important; }
+.popover .content { border-radius: 12px !important; }
+.tooltip { border-radius: 8px !important; background: var(--hs-dialog) !important; color: var(--hs-ink) !important; border: 1px solid var(--hs-edge) !important; }
+
+/* Resizers show as one quiet line. */
+.resizer, .split-view > .resizer { background: transparent !important; }
+
+/* Thin rounded scrollbars. */
+::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--hs-ink3) 45%, transparent);
+    border-radius: 8px; border: 3px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--hs-ink3) 75%, transparent); background-clip: padding-box; }
+
+html, body { font-family: 'Inter', system-ui, sans-serif !important; }
+::selection { background: color-mix(in srgb, var(--hs-accent) 40%, transparent); }

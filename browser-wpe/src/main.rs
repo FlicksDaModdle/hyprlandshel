@@ -397,10 +397,12 @@ impl Browser {
 --link-text-color:var(--hs-accent)!important;--breakpoint-color:var(--hs-accent)!important;--gray-background-color:var(--hs-ink3)!important;\
 --timeline-even-background-color:var(--hs-dialog)!important;\
 }\
-html,body{font-family:'Inter',system-ui,sans-serif!important;}\
-.navigation-bar .item.button,.tab-bar>.item{border-radius:6px;}\
-::selection{background:color-mix(in srgb,var(--hs-accent) 40%,transparent);}\
 ");
+        // The shapes: a stylesheet of its own. BROWSER_INSPECTOR_CSS=file reads it from disk instead, to try changes without rebuilding.
+        match std::env::var("BROWSER_INSPECTOR_CSS").ok().and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(f) => css.push_str(&f),
+            None => css.push_str(include_str!("inspector.css")),
+        }
         css
     }
 
