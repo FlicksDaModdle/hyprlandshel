@@ -5,7 +5,7 @@ fn main() {
     let url = std::env::args().nth(1).unwrap_or("https://example.com".into());
     let resize = std::env::args().nth(2).is_some();
     let (e, mut rx) = engine::start();
-    e.send(engine::Cmd::New { id: 1, url: Some(url), w: 1000, h: 700, scale: 1.0 });
+    e.send(engine::Cmd::New { id: 1, url: Some(url), w: 1000, h: 700, scale: 1.0, private: false });
     if resize {
         let e2 = e.clone();
         std::thread::spawn(move || {

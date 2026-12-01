@@ -118,6 +118,8 @@ struct DialogState {
 }
 
 struct Tab {
+    /// A private tab: nothing of it is kept (no history, no saved session, cookies gone with it).
+    private: bool,
     id: u64,
     pinned: bool,
     crashed: bool,
@@ -536,7 +538,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
     }
 
     /// Start a tab that was waiting.
@@ -550,31 +552,42 @@ impl Browser {
             url = Some(t.uri.clone());
         }
         if let Some(u) = url {
-            self.engine.send(Cmd::New { id, url: Some(u), w, h, scale: 1.0 });
+            self.engine.send(Cmd::New { id, url: Some(u), w, h, scale: 1.0, private: false });
         }
     }
 
     fn new_tab(&mut self, url: Option<String>, cx: &mut Context<Self>) {
+        self.new_tab_in(url, false, cx);
+    }
+
+    fn new_private_tab(&mut self, url: Option<String>, cx: &mut Context<Self>) {
+        self.new_tab_in(url, true, cx);
+    }
+
+    fn new_tab_in(&mut self, url: Option<String>, private: bool, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
         let b = self.page_bounds.get();
         let (w, h) = if f32::from(b.size.width) > 100.0 { (f32::from(b.size.width) as i32, f32::from(b.size.height) as i32) } else { (1000, 700) };
         // A new tab with no address: the home page if that is what Settings says, else the start page or nothing.
         let home = self.prefs.homepage.trim().to_string();
-        let url = if url.is_none() && self.prefs.new_tab == 1 && !home.is_empty() { Some(web::normalize(&home)) } else { url };
-        self.engine.send(Cmd::New { id, url: url.clone(), w, h, scale: 1.0 });
+        let url = if url.is_none() && self.prefs.new_tab == 1 && !home.is_empty() && !private { Some(web::normalize(&home)) } else { url };
+        self.engine.send(Cmd::New { id, url: url.clone(), w, h, scale: 1.0, private });
         if url.is_none() {
             let t = &self.theme;
             let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
-            let page = if self.prefs.new_tab == 2 {
+            let page = if self.prefs.new_tab == 2 && !private {
                 format!("<!doctype html><title>New tab</title><body style='background:{}'></body>", c(t.ground))
             } else {
-                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8), &self.start_tiles())
+                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8), &if private { vec![] } else { self.start_tiles() }, private)
             };
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        if let Some(t) = self.tabs.last_mut() {
+            t.private = private;
+        }
         self.select(id, cx);
         self.save();
     }
@@ -598,7 +611,9 @@ impl Browser {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
         let t = self.tabs.remove(ix);
         if !web::is_newtab(&t.uri) {
-            self.closed.push(t.uri.clone());
+            if !t.private {
+                self.closed.push(t.uri.clone());
+            }
         }
         if let Some((old, _, _)) = t.image {
             self.drop_image(old, cx);
@@ -642,7 +657,7 @@ impl Browser {
     }
 
     fn save(&self) {
-        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
+        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
         let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
         if let Some(d) = session_path().parent() {
             let _ = std::fs::create_dir_all(d);
@@ -698,21 +713,27 @@ impl Browser {
             }
             Ev::Title(id, t) => {
                 let mut uri = String::new();
+                let mut private = false;
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
                     tab.title = t.clone();
                     uri = tab.uri.clone();
+                    private = tab.private;
                 }
-                if !uri.is_empty() && !t.is_empty() {
+                if !private && !uri.is_empty() && !t.is_empty() {
                     self.remember(&uri, &t);
                 }
             }
             Ev::Uri(id, u) => {
                 let mut title = String::new();
+                let mut private = false;
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
                     tab.uri = u.clone();
                     title = tab.title.clone();
+                    private = tab.private;
                 }
-                self.remember(&u, &title);
+                if !private {
+                    self.remember(&u, &title);
+                }
                 self.save();
             }
             Ev::Loading { id, loading, progress } => {
@@ -782,7 +803,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1265,7 +1286,7 @@ impl Browser {
         self.next_id += 1;
         let b = self.page_bounds.get();
         let w = if f32::from(b.size.width) > 100.0 { f32::from(b.size.width) as i32 } else { 1000 };
-        self.engine.send(Cmd::New { id, url: Some(url), w, h: self.dock_h as i32, scale: 1.0 });
+        self.engine.send(Cmd::New { id, url: Some(url), w, h: self.dock_h as i32, scale: 1.0, private: false });
         self.dock = Some(Dock { id, image: None, sent: Rc::new(Cell::new((0, 0, 0))), bounds: Rc::new(Cell::new(Bounds::default())) });
         self.dock_focus = true;
         self.engine.send(Cmd::Focus(id, true));
@@ -1338,6 +1359,17 @@ impl Browser {
             .child(label.to_string())
     }
 
+    /// A tab's icon: the site's, or for a private tab a lock, so it can be told apart.
+    fn tab_icon(&mut self, private: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
+        if private {
+            let t = self.theme;
+            return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
+                .child(icons::icon("lock", size * 0.62, t.accent, t.accent, true, false))
+                .into_any_element();
+        }
+        self.site_icon(uri, size, radius, letter, text_px, loading)
+    }
+
     /// The site's icon at `size`, or its first letter in the same box.
     fn site_icon(&mut self, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
         let t = self.theme;
@@ -1374,6 +1406,7 @@ impl Browser {
         let label = Self::label_of(tab);
         let loading = tab.loading;
         let tab_uri = tab.uri.clone();
+        let tab_private = tab.private;
         let active = id == self.current;
         let hid = format!("pin{id}");
         let over = self.hov(&hid);
@@ -1395,7 +1428,7 @@ impl Browser {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
-            .child(self.site_icon(&tab_uri, 26.0, 7.0, initial, 14.0, loading))
+            .child(self.tab_icon(tab_private, &tab_uri, 26.0, 7.0, initial, 14.0, loading))
             .into_any_element()
     }
 
@@ -1406,6 +1439,7 @@ impl Browser {
         let title = Self::label_of(tab);
         let host = if web::is_newtab(&tab.uri) { String::new() } else { web::split_uri(&tab.uri).0 };
         let tab_uri = tab.uri.clone();
+        let tab_private = tab.private;
         let loading = tab.loading;
         let lazy = tab.lazy;
         let active = id == self.current;
@@ -1437,7 +1471,7 @@ impl Browser {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
             .children((act > 0.02).then(|| div().absolute().left(px(-8.0)).top(px(9.0 + 10.0 * (1.0 - act))).w(px(3.0)).h(px(20.0 * act.max(0.0))).rounded(px(2.0)).bg(t.accent)))
-            .child(self.site_icon(&tab_uri, 20.0, 6.0, initial, 11.0, loading))
+            .child(self.tab_icon(tab_private, &tab_uri, 20.0, 6.0, initial, 11.0, loading))
             .children((!small).then(|| {
                 div().flex_1().min_w_0().flex().flex_col().justify_center()
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
@@ -1627,6 +1661,7 @@ impl Browser {
             let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { continue };
             let title = Self::label_of(tab);
             let tab_uri = tab.uri.clone();
+        let tab_private = tab.private;
             let loading = tab.loading;
             let lazy = tab.lazy;
             let active = id == self.current;
@@ -1659,7 +1694,7 @@ impl Browser {
             let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
             el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
-            el = el.child(self.site_icon(&tab_uri, 16.0, 4.0, initial, 9.5, loading));
+            el = el.child(self.tab_icon(tab_private, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
             if !pinned {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
                     .children((over || active).then(|| {
@@ -1783,6 +1818,7 @@ impl Browser {
         }
         let items: Vec<It> = vec![
             It::Row("New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
             It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
             It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
@@ -1909,6 +1945,10 @@ impl Browser {
                 if let Some(u) = self.closed.pop() {
                     self.new_tab(Some(u), cx);
                 }
+            }
+            "new_private_tab" => {
+                self.new_private_tab(None, cx);
+                self.open_palette("", window, cx);
             }
             "close_tab" => self.close_tab(id, cx),
             "next_tab" => self.step(1, cx),
@@ -2446,6 +2486,8 @@ impl Render for Browser {
             if let Some(l) = link {
                 let (l2, l3) = (l.clone(), l.clone());
                 rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
+                let l5 = l2.clone();
+                rows.push(("Open link in a private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(l5.clone()), cx))));
                 rows.push(("Download linked file".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(l3.clone())))));
                 let l4 = l2.clone();
                 rows.push(("Open link in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&l4, cx))));

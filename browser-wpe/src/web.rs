@@ -81,7 +81,7 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str, tiles: &[Tile]) -> String {
+pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str, tiles: &[Tile], private: bool) -> String {
     let mut grid = String::new();
     for t in tiles {
         let letter = t.title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
@@ -91,7 +91,13 @@ pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: 
         };
         grid.push_str(&format!("<a href=\"{}\"><i>{}</i><b>{}</b></a>", esc(&t.url), icon, esc(&t.title)));
     }
-    let tiles_html = if grid.is_empty() { String::new() } else { format!("<div id=g>{grid}</div>") };
+    let tiles_html = if private {
+        "<div id=p><b>Private browsing</b><span>Pages you open in this tab are not kept: no history, no saved session, and its cookies and site data are deleted when you close the last private tab. Sites, your network and your employer or school can still see what you visit.</span></div>".to_string()
+    } else if grid.is_empty() {
+        String::new()
+    } else {
+        format!("<div id=g>{grid}</div>")
+    };
     let template_json = serde_json::to_string(template).unwrap_or_default();
     let font = crate::engine::system_fonts().0.replace('\'', "");
     format!(
@@ -111,6 +117,8 @@ input:focus{{border-color:{accent}}}
 #g i{{width:56px;height:56px;border-radius:15px;background:{hover};display:flex;align-items:center;justify-content:center;font-style:normal;overflow:hidden}}
 #g i img{{width:32px;height:32px;object-fit:contain}}
 #g i span{{font-size:24px;font-weight:600;color:{ink3}}}
+#p{{display:flex;flex-direction:column;gap:8px;align-items:center;text-align:center;max-width:520px;margin-top:6px;color:{ink3};font-size:13.5px;line-height:1.55}}
+#p b{{color:{accent};font-size:15px;font-weight:600}}
 #g b{{font-weight:500;font-size:12.5px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:{ink3}}}
 </style>
 <div id=t></div><div id=d></div>

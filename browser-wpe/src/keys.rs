@@ -19,6 +19,7 @@ const fn a(id: &'static str, name: &'static str, group: &'static str, defaults: 
 
 pub const ACTS: &[Act] = &[
     a("new_tab", "New tab", "Tabs", &["ctrl+t"]),
+    a("new_private_tab", "New private tab", "Tabs", &["ctrl+shift+n"]),
     a("reopen_tab", "Reopen closed tab", "Tabs", &["ctrl+shift+t"]),
     a("close_tab", "Close tab", "Tabs", &["ctrl+w"]),
     a("next_tab", "Next tab", "Tabs", &["ctrl+tab", "ctrl+pagedown"]),

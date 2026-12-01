@@ -30,7 +30,7 @@ pub struct Frame {
 pub type Slot = Arc<Mutex<Option<Frame>>>;
 
 pub enum Cmd {
-    New { id: u64, url: Option<String>, w: i32, h: i32, scale: f64 },
+    New { id: u64, url: Option<String>, w: i32, h: i32, scale: f64, private: bool },
     Close(u64),
     Load(u64, String),
     Html(u64, String),
@@ -247,9 +247,31 @@ impl Engine {
 }
 
 struct Tab {
+    private: bool,
     view: wk::WebView,
     wpe: wp::View,
     toplevel: Option<wp::Toplevel>,
+}
+
+impl Host {
+    fn private(&self) -> wk::NetworkSession {
+        if let Some(s) = self.private_session.borrow().as_ref() {
+            return s.clone();
+        }
+        let s = wk::NetworkSession::new_ephemeral();
+        let p = self.prefs.borrow().clone();
+        if let Some(cm) = s.cookie_manager() {
+            cm.set_accept_policy(match p.cookies {
+                0 => wk::CookieAcceptPolicy::Always,
+                2 => wk::CookieAcceptPolicy::Never,
+                _ => wk::CookieAcceptPolicy::NoThirdParty,
+            });
+        }
+        s.set_itp_enabled(p.tracking);
+        attach_downloads(&s, self.ev.clone(), self.downloads.clone(), self.dl_counter.clone());
+        *self.private_session.borrow_mut() = Some(s.clone());
+        s
+    }
 }
 
 struct Host {
@@ -269,6 +291,9 @@ struct Host {
     downloads: Rc<RefCell<HashMap<u64, wk::Download>>>,
     /// The inspector's stylesheet, and the content managers of the inspector views that use it.
     insp_css: RefCell<String>,
+    /// The session private tabs use: nothing of it is kept; made when the first is opened.
+    private_session: RefCell<Option<wk::NetworkSession>>,
+    dl_counter: Rc<std::cell::Cell<u64>>,
     /// The content manager every ordinary tab shares: where the blocker's rules are put.
     ucm: wk::UserContentManager,
     filters: wk::UserContentFilterStore,
@@ -309,56 +334,9 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let context = wk::WebContext::builder().memory_pressure_settings(&mp).build();
             context.set_cache_model(wk::CacheModel::DocumentViewer);
             let dls: Rc<RefCell<HashMap<u64, wk::Download>>> = Rc::new(RefCell::new(HashMap::new()));
-            {
-                let ev = ev_tx.clone();
-                let dls = dls.clone();
-                let counter = Rc::new(std::cell::Cell::new(0u64));
-                session.connect_download_started(move |_s, download| {
-                    counter.set(counter.get() + 1);
-                    let did = counter.get();
-                    dls.borrow_mut().insert(did, download.clone());
-                    download.connect_decide_destination(|d, suggested| {
-                        let dir = {
-                            let d = DOWNLOADS.read().unwrap().clone();
-                            if d.is_empty() { format!("{}/Downloads", std::env::var("HOME").unwrap_or_default()) } else { d }
-                        };
-                        let _ = std::fs::create_dir_all(&dir);
-                        let name = if suggested.is_empty() { "download".to_string() } else { suggested.replace('/', "_") };
-                        let mut path = std::path::PathBuf::from(&dir).join(&name);
-                        let mut n = 1;
-                        while path.exists() {
-                            let (stem, ext) = match name.rsplit_once('.') {
-                                Some((s, e)) => (s.to_string(), format!(".{e}")),
-                                None => (name.clone(), String::new()),
-                            };
-                            path = std::path::PathBuf::from(&dir).join(format!("{stem} ({n}){ext}"));
-                            n += 1;
-                        }
-                        d.set_destination(&path.to_string_lossy());
-                        true
-                    });
-                    let e1 = ev.clone();
-                    download.connect_created_destination(move |_d, dest| {
-                        let _ = e1.unbounded_send(Ev::DlStart { id: did, name: dest.rsplit('/').next().unwrap_or("").to_string(), path: dest.to_string() });
-                    });
-                    let e_p = ev.clone();
-                    download.connect_received_data(move |d, _len| {
-                        let total = d.response().map(|r| r.content_length()).unwrap_or(0);
-                        let _ = e_p.unbounded_send(Ev::DlProgress { id: did, got: d.received_data_length(), total });
-                    });
-                    let e2 = ev.clone();
-                    let dls2 = dls.clone();
-                    download.connect_finished(move |_d| {
-                        dls2.borrow_mut().remove(&did);
-                        let _ = e2.unbounded_send(Ev::DlEnd { id: did, ok: true, why: String::new() });
-                    });
-                    let e3 = ev.clone();
-                    download.connect_failed(move |_d, err| {
-                        let _ = e3.unbounded_send(Ev::DlEnd { id: did, ok: false, why: err.to_string() });
-                    });
-                });
-            }
-            let host = Rc::new(Host { ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let dl_counter = Rc::new(std::cell::Cell::new(0u64));
+            attach_downloads(&session, ev_tx.clone(), dls.clone(), dl_counter.clone());
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -477,8 +455,57 @@ fn media_ok() -> bool {
     *OK.get_or_init(|| std::process::Command::new("gst-inspect-1.0").arg("autoaudiosink").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
 }
 
-fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::UserContentManager>) -> wk::WebView {
-    let mut b = glib::Object::builder::<wk::WebView>().property("network-session", &host.session).property("web-context", &host.context).property("display", &host.display);
+/// Downloads started in this session: where they go, and the events the list in the window follows.
+fn attach_downloads(session: &wk::NetworkSession, ev: UnboundedSender<Ev>, dls: Rc<RefCell<HashMap<u64, wk::Download>>>, counter: Rc<std::cell::Cell<u64>>) {
+    session.connect_download_started(move |_s, download| {
+        counter.set(counter.get() + 1);
+        let did = counter.get();
+        dls.borrow_mut().insert(did, download.clone());
+        download.connect_decide_destination(|d, suggested| {
+            let dir = {
+                let d = DOWNLOADS.read().unwrap().clone();
+                if d.is_empty() { format!("{}/Downloads", std::env::var("HOME").unwrap_or_default()) } else { d }
+            };
+            let _ = std::fs::create_dir_all(&dir);
+            let name = if suggested.is_empty() { "download".to_string() } else { suggested.replace('/', "_") };
+            let mut path = std::path::PathBuf::from(&dir).join(&name);
+            let mut n = 1;
+            while path.exists() {
+                let (stem, ext) = match name.rsplit_once('.') {
+                    Some((s, e)) => (s.to_string(), format!(".{e}")),
+                    None => (name.clone(), String::new()),
+                };
+                path = std::path::PathBuf::from(&dir).join(format!("{stem} ({n}){ext}"));
+                n += 1;
+            }
+            d.set_destination(&path.to_string_lossy());
+            true
+        });
+        let e1 = ev.clone();
+        download.connect_created_destination(move |_d, dest| {
+            let _ = e1.unbounded_send(Ev::DlStart { id: did, name: dest.rsplit('/').next().unwrap_or("").to_string(), path: dest.to_string() });
+        });
+        let e_p = ev.clone();
+        download.connect_received_data(move |d, _len| {
+            let total = d.response().map(|r| r.content_length()).unwrap_or(0);
+            let _ = e_p.unbounded_send(Ev::DlProgress { id: did, got: d.received_data_length(), total });
+        });
+        let e2 = ev.clone();
+        let dls2 = dls.clone();
+        download.connect_finished(move |_d| {
+            dls2.borrow_mut().remove(&did);
+            let _ = e2.unbounded_send(Ev::DlEnd { id: did, ok: true, why: String::new() });
+        });
+        let e3 = ev.clone();
+        download.connect_failed(move |_d, err| {
+            let _ = e3.unbounded_send(Ev::DlEnd { id: did, ok: false, why: err.to_string() });
+        });
+    });
+
+}
+
+fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::UserContentManager>, session: &wk::NetworkSession) -> wk::WebView {
+    let mut b = glib::Object::builder::<wk::WebView>().property("network-session", session).property("web-context", &host.context).property("display", &host.display);
     if let Some(r) = related {
         b = b.property("related-view", r);
     }
@@ -498,7 +525,7 @@ fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::Use
     view
 }
 
-fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
+fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
     let wpe = view.wpe_view().expect("a WPE view");
     let toplevel = wpe.toplevel();
     // Pixels: at most a copy every 16 ms, always of the newest frame, so a page that paints
@@ -723,15 +750,17 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
                 *n
             };
             let hu = h.ucm.clone();
-            let new = tab_view(&h, Some(wv), Some(&hu));
+            // A window a private tab opens is private too.
+            let session = if private { h.private() } else { h.session.clone() };
+            let new = tab_view(&h, Some(wv), Some(&hu), &session);
             h.slots.lock().unwrap().insert(pid, Arc::new(Mutex::new(None)));
-            let tab = wire(&h, pid, &new);
+            let tab = wire(&h, pid, &new, private);
             h.tabs.borrow_mut().insert(pid, tab);
             let _ = h.ev.unbounded_send(Ev::Popup { id: pid, opener: id });
             new
         });
     }
-    Tab { view: view.clone(), wpe, toplevel }
+    Tab { private, view: view.clone(), wpe, toplevel }
 }
 
 fn handle(host: &Rc<Host>, c: Cmd) {
@@ -749,7 +778,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         host.interactive.set(std::time::Instant::now());
     }
     match c {
-        Cmd::New { id, url, w, h, scale } => {
+        Cmd::New { id, url, w, h, scale, private } => {
             // The inspector is a page of its own, served by the engine: it gets the shell's look.
             let inspector = url.as_deref().is_some_and(|u| u.contains("/Main.html?ws="));
             let ucm = inspector.then(|| {
@@ -759,9 +788,10 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 m
             });
             let shared = host.ucm.clone();
-            let view = tab_view(host, None, ucm.as_ref().or(Some(&shared)));
+            let session = if private { host.private() } else { host.session.clone() };
+            let view = tab_view(host, None, ucm.as_ref().or(Some(&shared)), &session);
             host.slots.lock().unwrap().insert(id, Arc::new(Mutex::new(None)));
-            let t = wire(host, id, &view);
+            let t = wire(host, id, &view, private);
             if let Some(tl) = &t.toplevel {
                 tl.scale_changed(scale);
                 tl.resize(w.max(1), h.max(1));
@@ -922,7 +952,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     expires = cert.not_valid_after().and_then(|d| d.format("%b %-d, %Y").ok()).map(|s| s.to_string()).unwrap_or_default();
                 }
                 let _ = host.ev.unbounded_send(Ev::SiteInfo { id, issuer, expires, faulty, has_cert });
-                if let (Some(uri), Some(cm)) = (v.uri(), host.session.cookie_manager()) {
+                if let (Some(uri), Some(cm)) = (v.uri(), v.network_session().and_then(|s| s.cookie_manager())) {
                     let tx = host.ev.clone();
                     glib::MainContext::ref_thread_default().spawn_local(async move {
                         let n = cm.cookies_future(&uri).await.map(|c| c.len() as u32).unwrap_or(0);
@@ -933,7 +963,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         }
         Cmd::ClearSiteCookies(id) => {
             if let Some((v, _, _)) = tab(id) {
-                if let (Some(uri), Some(cm)) = (v.uri(), host.session.cookie_manager()) {
+                if let (Some(uri), Some(cm)) = (v.uri(), v.network_session().and_then(|s| s.cookie_manager())) {
                     let tx = host.ev.clone();
                     glib::MainContext::ref_thread_default().spawn_local(async move {
                         if let Ok(list) = cm.cookies_future(&uri).await {
@@ -1023,6 +1053,16 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
             host.session.set_itp_enabled(p.tracking);
+            if let Some(ps) = host.private_session.borrow().as_ref() {
+                ps.set_itp_enabled(p.tracking);
+                if let Some(cm) = ps.cookie_manager() {
+                    cm.set_accept_policy(match p.cookies {
+                        0 => wk::CookieAcceptPolicy::Always,
+                        2 => wk::CookieAcceptPolicy::Never,
+                        _ => wk::CookieAcceptPolicy::NoThirdParty,
+                    });
+                }
+            }
             *host.prefs.borrow_mut() = p;
         }
         Cmd::ClearData(what) => {
