@@ -74,7 +74,7 @@ impl Default for Prefs {
             agent: 0,
             cookies: 1,
             tracking: true,
-            inspector: false,
+            inspector: true,
             link_new_tab_in_back: false,
             bookmarks_bar: true,
             dock_right: false,
