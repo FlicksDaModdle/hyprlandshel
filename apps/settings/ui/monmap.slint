@@ -27,8 +27,11 @@ export global MonMap {
     in property <float> lw;
     in property <float> lh;
     in property <bool> identifying;
-    // A screen is held: the pane's scrolling stands down (app.slint).
-    in-out property <bool> holding;
+    // The pointer is on a screen (or holding one): the pane's scrolling stands down (app.slint). It stands down
+    // before the press, not at it: a scroll area that saw the press but is told to stop before the release
+    // never sees the release, and goes on scrolling under the pointer with no button held.
+    in-out property <int> holds;
+    out property <bool> holding: holds > 0;
     callback pick(string);
     // (name, x, y): where it is now, on the desktop.
     callback drag(string, float, float);
@@ -95,10 +98,16 @@ export component MonitorMap inherits Rectangle {
             property <length> dx;
             property <length> dy;
             property <bool> went;
+            property <bool> held;
             mouse-cursor: self.pressed ? grabbing : grab;
+            changed has-hover => { self.hold(); }
+            changed pressed => { self.hold(); }
+            function hold() {
+                let h = self.has-hover || self.pressed;
+                if (h != self.held) { self.held = h; MonMap.holds += h ? 1 : -1; }
+            }
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down) {
-                    MonMap.holding = true;
                     self.start-x = self.absolute-position.x + self.mouse-x;
                     self.start-y = self.absolute-position.y + self.mouse-y;
                     self.dx = 0px;
@@ -107,9 +116,6 @@ export component MonitorMap inherits Rectangle {
                 }
                 // Picked on release, not press: picking draws the pane
                 // again, which would end a drag under way.
-                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                    MonMap.holding = false;
-                }
                 if (e.kind == PointerEventKind.up) {
                     if (self.went) { MonMap.drop(m.name); } else { MonMap.pick(m.name); }
                     self.went = false;

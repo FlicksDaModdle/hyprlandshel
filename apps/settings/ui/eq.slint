@@ -56,7 +56,10 @@ export global EqLook {
     in-out property <bool> saving;
     in-out property <string> save-name;
     // A handle or a value is held: the pane's scrolling stands down.
-    in-out property <bool> holding;
+    // The pointer is on a handle or a value (or holding one): the pane's scrolling stands down, before the press
+    // (see MonMap.holds).
+    in-out property <int> holds;
+    out property <bool> holding: holds > 0;
     // The plot's size, in pixels: the paths are drawn to it (a Path keeps
     // its viewbox's shape, so the viewbox is the plot's own).
     in-out property <float> vw: 1000;
@@ -185,13 +188,18 @@ component EqValue inherits Rectangle {
     ta := TouchArea {
         enabled: !root.editing;
         mouse-cursor: ns-resize;
+        property <bool> held;
+        changed has-hover => { self.hold(); }
+        changed pressed => { self.hold(); }
+        function hold() {
+            let h = self.has-hover || self.pressed;
+            if (h != self.held) { self.held = h; EqLook.holds += h ? 1 : -1; }
+        }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 root.last-y = self.mouse-y;
                 root.acc = 0;
-                EqLook.holding = true;
             }
-            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { EqLook.holding = false; }
             if (e.kind == PointerEventKind.move && self.pressed) {
                 root.acc += (root.last-y - self.mouse-y) / 6px;
                 root.last-y = self.mouse-y;
@@ -394,6 +402,13 @@ component EqGraph inherits Rectangle {
             width: parent.width + 8px;
             height: parent.height + 8px;
             mouse-cursor: self.pressed ? grabbing : grab;
+            property <bool> held;
+            changed has-hover => { self.hold(); }
+            changed pressed => { self.hold(); }
+            function hold() {
+                let h = self.has-hover || self.pressed;
+                if (h != self.held) { self.held = h; EqLook.holds += h ? 1 : -1; }
+            }
             property <length> start-x;
             property <length> start-y;
             property <length> ox;
@@ -409,7 +424,6 @@ component EqGraph inherits Rectangle {
                         EqLook.toggle(h.id);
                         return;
                     }
-                    EqLook.holding = true;
                     // Where the pointer starts is taken at its first move:
                     // mouse-x isn't always up to date on the press.
                     self.started = false;
@@ -418,7 +432,6 @@ component EqGraph inherits Rectangle {
                     self.drag-x = self.ox;
                     self.drag-y = self.oy;
                 }
-                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { EqLook.holding = false; }
                 self.fine = e.modifiers.shift;
             }
             property <bool> fine;
