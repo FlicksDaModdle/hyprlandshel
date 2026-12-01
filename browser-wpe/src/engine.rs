@@ -95,7 +95,31 @@ impl Default for EnginePrefs {
     }
 }
 
+/// The system's sans, serif and monospace families, as fontconfig names them.
+pub fn system_fonts() -> &'static (String, String, String) {
+    use std::sync::OnceLock;
+    static F: OnceLock<(String, String, String)> = OnceLock::new();
+    F.get_or_init(|| {
+        let ask = |what: &str, fallback: &str| {
+            std::process::Command::new("fc-match")
+                .args(["-f", "%{family[0]}", what])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        (ask("sans-serif", "sans-serif"), ask("serif", "serif"), ask("monospace", "monospace"))
+    })
+}
+
 fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
+    // Text a page does not give a font for, and the generic families, follow the system.
+    let (sans, serif, mono) = system_fonts();
+    st.set_default_font_family(sans);
+    st.set_sans_serif_font_family(sans);
+    st.set_serif_font_family(serif);
+    st.set_monospace_font_family(mono);
     st.set_enable_javascript(p.javascript);
     st.set_auto_load_images(p.images);
     st.set_javascript_can_open_windows_automatically(p.popups);

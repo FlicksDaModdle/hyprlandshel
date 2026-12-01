@@ -952,6 +952,9 @@ impl Browser {
         let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
         let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
         let reload_over = self.hov("addr_reload");
+        // The page's zoom, shown while it is not 100%; a click puts it back.
+        let zoom_pct = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
+        let zoom_over = self.hov("addr_zoom");
         let field = div().id("addr").relative().h(px(30.0)).w(px(fw)).flex_none().rounded(px(t.r_sm + 1.0)).bg(theme::mix(t.hover, t.sel, tint * 0.7)).flex().items_center().justify_center().gap(px(7.0)).cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
             .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -967,6 +970,17 @@ impl Browser {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host))
                     .into_any_element()
             })
+            .children((zoom_pct != 100).then(|| {
+                div().id("addr_zoom").absolute().left(px(5.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                    .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_zoom".into()) } else if b.hov("addr_zoom") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.zoom(0.0); cx.notify(); }))
+                    .child(format!("{zoom_pct}%"))
+            }))
             .child(
                 div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if reload_over { t.sel } else { gpui::rgba(0) })

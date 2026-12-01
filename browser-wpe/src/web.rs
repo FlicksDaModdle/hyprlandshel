@@ -72,10 +72,11 @@ pub fn is_newtab(uri: &str) -> bool {
 
 pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str) -> String {
     let template_json = serde_json::to_string(template).unwrap_or_default();
+    let font = crate::engine::system_fonts().0.replace('\'', "");
     format!(
         r#"<!doctype html><meta charset=utf-8><title>New tab</title>
 <style>
-html,body{{height:100%;margin:0;background:{ground};color:{ink};font-family:Inter,system-ui,sans-serif}}
+html,body{{height:100%;margin:0;background:{ground};color:{ink};font-family:'{font}',system-ui,sans-serif}}
 body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px}}
 #t{{font-size:72px;font-weight:600;letter-spacing:-2px}}
 #d{{color:{ink3};font-size:15px;margin-top:-18px}}
