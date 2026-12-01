@@ -47,6 +47,7 @@ pub struct Prefs {
     pub tracking: bool,
     pub inspector: bool,
     pub link_new_tab_in_back: bool,
+    pub bookmarks_bar: bool,
 }
 
 impl Default for Prefs {
@@ -71,6 +72,7 @@ impl Default for Prefs {
             tracking: true,
             inspector: false,
             link_new_tab_in_back: false,
+            bookmarks_bar: true,
         }
     }
 }
@@ -107,6 +109,7 @@ impl Prefs {
             tracking: b("tracking", d.tracking),
             inspector: b("inspector", d.inspector),
             link_new_tab_in_back: b("linkInBack", d.link_new_tab_in_back),
+            bookmarks_bar: b("bookmarksBar", d.bookmarks_bar),
         }
     }
 
@@ -121,7 +124,7 @@ impl Prefs {
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
             "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
-            "linkInBack": self.link_new_tab_in_back,
+            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar,
         });
         let _ = std::fs::write(p, v.to_string());
     }

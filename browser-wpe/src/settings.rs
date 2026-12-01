@@ -137,11 +137,13 @@ impl Browser {
             }
             row.into_any_element()
         };
+        let bkbar = self.s_switch("bkbar", p.bookmarks_bar, cx, |p, on| p.bookmarks_bar = on);
         page = page.child(self.s_section("General", vec![
             self.s_row("When the browser opens", "", start),
             self.s_row("New tabs open with", "", newtab),
             self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
             self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
+            self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
             self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
         ]));
 

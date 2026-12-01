@@ -2,6 +2,7 @@
 //! page drawn from the frames WebKit paints.
 
 mod engine;
+mod bookmarks;
 mod prefs;
 mod settings;
 mod siteinfo;
@@ -139,6 +140,9 @@ struct Browser {
     want_open_palette: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    bookmarks: bookmarks::Bookmarks,
+    /// A bookmark's right-click menu: which, and where.
+    bk_menu: Option<(usize, gpui::Point<Pixels>)>,
     /// Site icons by host (None: looked for on disk and not there).
     icons: std::collections::HashMap<String, Option<Arc<RenderImage>>>,
     site_cert: Option<(String, String, bool, bool)>,
@@ -223,6 +227,8 @@ impl Browser {
             want_find: false,
             want_open_palette: false,
             site_open: false,
+            bookmarks: bookmarks::Bookmarks::load(),
+            bk_menu: None,
             icons: std::collections::HashMap::new(),
             site_cert: None,
             site_cookies: None,
@@ -706,6 +712,9 @@ impl Browser {
             }
         }
         if !ql.is_empty() && self.prefs.suggestions {
+            for (u, title) in self.bookmarks.list.iter().filter(|(u, title)| u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql)).take(3) {
+                out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
+            }
             let mut n = 0;
             for (u, title) in &self.history {
                 if n >= 5 {
@@ -837,6 +846,18 @@ impl Browser {
         let at = self.tabs.iter().position(|t| t.id == self.current).unwrap_or(0) as i32;
         let id = self.tabs[((at + by).rem_euclid(n)) as usize].id;
         self.select(id, cx);
+    }
+
+    /// Bookmark the page, or take its bookmark away.
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.iter().find(|x| x.id == self.current) else { return };
+        if web::is_newtab(&t.uri) {
+            return;
+        }
+        let title = if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() };
+        let now = self.bookmarks.toggle(&t.uri.clone(), &title);
+        self.say(if now { "Bookmarked" } else { "Bookmark removed" }, cx);
+        cx.notify();
     }
 
     fn zoom(&mut self, by: f64) {
@@ -1053,7 +1074,7 @@ impl Browser {
                     .into_any_element()
             })
             .children((zoom_pct != 100).then(|| {
-                div().id("addr_zoom").absolute().right(px(34.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_zoom").absolute().right(px(62.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -1075,6 +1096,19 @@ impl Browser {
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
                     .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, true, false))
+            }))
+            .children((!host.is_empty()).then(|| {
+                let marked = self.bookmarks.has(&uri);
+                let over = self.hov("addr_star");
+                div().id("addr_star").absolute().right(px(32.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if over { t.sel } else { gpui::rgba(0) })
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_star".into()) } else if b.hov("addr_star") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_bookmark(cx)))
+                    .child(icons::icon("star", 14.0, if marked { t.accent } else { t.ink2 }, t.accent, true, false))
             }))
             .child(
                 div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
@@ -1121,6 +1155,48 @@ impl Browser {
     }
 
     /// Safari's tab bar: flat, equal-width tabs under the toolbar; pinned ones compact at the left.
+    /// Bookmarks as a row under the tabs.
+    fn bookmarks_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let want = self.prefs.bookmarks_bar && !self.bookmarks.list.is_empty();
+        let h = self.springs.get("bkbar_h", if want { 30.0 } else { 0.0 }, 200.0, 0.5) as f32;
+        if h < 1.0 {
+            return div().into_any_element();
+        }
+        let mut row = div().h(px(30.0)).flex().items_center().gap(px(2.0)).px(px(8.0));
+        for (i, (url, title)) in self.bookmarks.list.clone().into_iter().enumerate() {
+            let hid: SharedString = format!("bk{i}").into();
+            let hid2 = hid.clone();
+            let over = self.hov(&hid);
+            let (u1, u2) = (url.clone(), url.clone());
+            let label = if title.is_empty() { web::split_uri(&url).0 } else { title.clone() };
+            let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
+            row = row.child(
+                div().id(hid).h(px(24.0)).px(px(9.0)).rounded(px(t.r_sm - 1.0)).flex().items_center().gap(px(6.0)).flex_none().max_w(px(190.0)).cursor(CursorStyle::PointingHand)
+                    .bg(if over { t.hover } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        let id = b.current;
+                        if b.tabs.iter().any(|x| x.id == id) {
+                            b.engine.send(Cmd::Load(id, u1.clone()));
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
+                        b.bk_menu = Some((i, e.position));
+                        cx.notify();
+                    }))
+                    .child(self.site_icon(&url, 14.0, 4.0, initial, 8.5, false))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink2).child(label)),
+            );
+        }
+        div().h(px(h)).overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
+    }
+
     fn tabbar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let want = self.layout == Layout::Bar;
@@ -1291,6 +1367,8 @@ impl Browser {
         let items: Vec<It> = vec![
             It::Row("New tab".into(), "Ctrl T", Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), "Ctrl Shift T", Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("Bookmark this page".into(), "Ctrl D", Box::new(|b, cx| b.toggle_bookmark(cx))),
+            It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, "", Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
             It::Zoom,
             It::Row("Find in page…".into(), "Ctrl F", Box::new(|b, _cx| b.want_find = true)),
@@ -1382,15 +1460,15 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.menu = None;
                         b.gear = false;
-                        b.page_menu = None;
+                        b.page_menu = None; b.bk_menu = None;
                         run(b, cx);
                     }))
                     .child(label),
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -1471,6 +1549,7 @@ impl Browser {
                 self.gear = false;
                 cx.notify();
             }
+            (true, false, false, "d") => self.toggle_bookmark(cx),
             (true, false, false, "f") if !self.settings_open => self.open_find(window, cx),
             (true, false, false, "g") => self.engine.send(Cmd::FindStep { id, forward: true }),
             (true, true, false, "g") => self.engine.send(Cmd::FindStep { id, forward: false }),
@@ -1717,11 +1796,12 @@ impl Render for Browser {
 
         let toolbar = self.toolbar(ww, window.is_window_active(), cx);
         let tabbar = self.tabbar(cx);
+        let bkbar = self.bookmarks_bar(cx);
         let side = self.sidebar(cx);
         let body = if self.fullscreen {
             div().flex_1().min_h_0().flex().child(page_box).into_any_element()
         } else {
-            div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+            div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
         };
 
         // Menus: a tab's, the settings'.
@@ -1735,6 +1815,15 @@ impl Render for Browser {
                 ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
             ];
             overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));
+        }
+        if let Some((i, pos)) = self.bk_menu {
+            let url = self.bookmarks.list.get(i).map(|x| x.0.clone()).unwrap_or_default();
+            let (u1, u2) = (url.clone(), url);
+            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
+                ("Open in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))),
+                ("Remove bookmark".into(), Box::new(move |b, cx| { b.bookmarks.remove(&u2); cx.notify(); })),
+            ];
+            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "bm_", cx));
         }
         if self.gear {
             overlays.push(self.hamburger(ww, cx));
