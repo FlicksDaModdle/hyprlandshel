@@ -1410,6 +1410,9 @@ impl App {
             hypr_changed = true;
             // A reload puts hyprland.lua's values back under the battery saver.
             if line.starts_with("configreloaded") {
+                // A reload puts everything Settings had sent (mouse, touchpad, animations, each
+                // screen's mode, scale and position) back to the config's defaults: send it all again.
+                self.displays_at = Some(Instant::now() + Duration::from_millis(1200));
                 // A reload puts every screen back as the config says: the lid's rule is applied again.
                 if self.lid.0 {
                     self.lid_at = Some(Instant::now() + Duration::from_millis(800));
