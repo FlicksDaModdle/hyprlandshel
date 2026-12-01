@@ -1672,7 +1672,9 @@ impl Browser {
         let cid = self.current;
         let side = self.layout == Layout::Side;
         let wb = self.window_buttons(cx);
-        let (host, _rest) = if web::is_newtab(&uri) { (String::new(), String::new()) } else { web::split_uri(&uri) };
+        // A page of the browser's own (Settings, a PDF) shows its name, not the address it came from.
+        let (internal, is_pdf, own_name) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.internal, x.pdf, x.title.clone())).unwrap_or((false, false, String::new()));
+        let (host, _rest) = if internal { (own_name, String::new()) } else if web::is_newtab(&uri) { (String::new(), String::new()) } else { web::split_uri(&uri) };
         let secure = uri.starts_with("https://");
         let over = self.hov("addr");
         let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
@@ -1707,7 +1709,7 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.zoom(0.0); cx.notify(); }))
                     .child(format!("{zoom_pct}%"))
             }))
-            .children((!host.is_empty()).then(|| {
+            .children((!host.is_empty() && !internal).then(|| {
                 let on = self.site_open;
                 let over = self.hov("addr_info");
                 div().id("addr_info").absolute().left(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
@@ -1720,7 +1722,7 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
                     .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, false, false))
             }))
-            .children((!host.is_empty() && uri.starts_with("http") && style != Style::Arc).then(|| {
+            .children((!host.is_empty() && !internal && uri.starts_with("http") && style != Style::Arc).then(|| {
                 let over = self.hov("addr_reader");
                 div().id("addr_reader").absolute().right(px(if style == Style::Safari { 60.0 } else { 32.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
@@ -1732,7 +1734,7 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
                     .child(icons::icon("file", 14.0, t.ink2, t.accent, false, false))
             }))
-            .children((!host.is_empty()).then(|| {
+            .children((!host.is_empty() && (!internal || is_pdf)).then(|| {
                 let marked = self.bookmarks.has(&uri);
                 let over = self.hov("addr_star");
                 div().id("addr_star").absolute().right(px(if style == Style::Safari { 32.0 } else { 4.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
