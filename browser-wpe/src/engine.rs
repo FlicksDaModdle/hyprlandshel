@@ -68,6 +68,9 @@ pub struct SelectItem {
 }
 
 pub enum Ev {
+    /// The system lacks the GStreamer plugins pages need for audio and video: media is switched
+    /// off in pages (it would crash them) until they are installed.
+    MediaOff,
     /// There is a new frame in the page's slot.
     Frame(u64),
     Title(u64, String),
@@ -230,12 +233,31 @@ fn deliver(host: &Rc<Host>, id: u64, buf: &wp::Buffer) {
     }
 }
 
+/// Whether GStreamer can make an audio sink (what every page with media asks for first).
+fn media_ok() -> bool {
+    use std::sync::OnceLock;
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| std::process::Command::new("gst-inspect-1.0").arg("autoaudiosink").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
+}
+
 fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>) -> wk::WebView {
     let mut b = glib::Object::builder::<wk::WebView>().property("network-session", &host.session).property("display", &host.display);
     if let Some(r) = related {
         b = b.property("related-view", r);
     }
-    b.build()
+    let view = b.build();
+    if !media_ok() {
+        if let Some(st) = view.settings() {
+            st.set_enable_media(false);
+            st.set_enable_webaudio(false);
+            st.set_enable_mediasource(false);
+            st.set_enable_media_stream(false);
+            st.set_enable_encrypted_media(false);
+            st.set_enable_media_capabilities(false);
+        }
+        let _ = host.ev.unbounded_send(Ev::MediaOff);
+    }
+    view
 }
 
 fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {

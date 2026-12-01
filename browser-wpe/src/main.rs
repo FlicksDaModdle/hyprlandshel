@@ -23,14 +23,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use wpe_platform::Modifiers;
 
-const BAR: f32 = 46.0;
-const RAIL: f32 = 236.0;
-const RAIL_SMALL: f32 = 62.0;
+const BAR_H: f32 = 46.0;
+const TABS_H: f32 = 34.0;
+const SIDE_W: f32 = 232.0;
+/// The width of each end of the toolbar (equal, so the address field sits in the middle).
+const CLUSTER: f32 = 186.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
+    /// Safari's usual look: a tab bar under the toolbar.
+    Bar,
+    /// Tabs in a sidebar.
     Side,
-    Top,
 }
 
 /// What the command field can do with a row.
@@ -114,6 +118,7 @@ struct Browser {
     clicks: (u32, std::time::Instant),
     want_page: bool,
     want_dialog: bool,
+    media_said: bool,
 }
 
 fn mods(m: &gpui::Modifiers) -> u32 {
@@ -134,12 +139,12 @@ fn config_dir() -> std::path::PathBuf {
 fn load_settings() -> (String, bool) {
     let v: Option<serde_json::Value> = std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
     let v = v.unwrap_or_default();
-    (v["layout"].as_str().unwrap_or("side").to_string(), v["folded"].as_bool().unwrap_or(false))
+    (v["layout"].as_str().unwrap_or("bar").to_string(), v["folded"].as_bool().unwrap_or(false))
 }
 
 fn save_settings(layout: Layout, folded: bool) {
     let _ = std::fs::create_dir_all(config_dir());
-    let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Top { "top" } else { "side" }, "folded": folded }).to_string());
+    let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded }).to_string());
 }
 
 fn load_history() -> Vec<(String, String)> {
@@ -176,7 +181,7 @@ impl Browser {
             address,
             editing: false,
             sel: 0,
-            layout: if load_settings().0 == "top" { Layout::Top } else { Layout::Side },
+            layout: if load_settings().0 == "side" { Layout::Side } else { Layout::Bar },
             history: load_history(),
             menu: None,
             page_menu: None,
@@ -193,6 +198,7 @@ impl Browser {
             clicks: (0, std::time::Instant::now()),
             want_page: false,
             want_dialog: false,
+            media_said: false,
         };
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
@@ -459,6 +465,12 @@ impl Browser {
                 self.select(id, cx);
             }
             Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
+            Ev::MediaOff => {
+                if !self.media_said {
+                    self.media_said = true;
+                    self.say("Audio and video are off: install gst-plugins-base and gst-plugins-good", cx);
+                }
+            }
             Ev::Crashed(id) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
                     tab.loading = false;
@@ -519,6 +531,9 @@ impl Browser {
             for (u, title) in &self.history {
                 if n >= 5 {
                     break;
+                }
+                if self.tabs.iter().any(|t| &t.uri == u) {
+                    continue;
                 }
                 if u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql) {
                     out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: u.clone(), act: Act::Go(u.clone()) });
@@ -689,32 +704,8 @@ impl Browser {
             .child(icons::icon(glyph, 17.0, ink, ink, true, false))
     }
 
-    /// The window's own buttons, as the shell draws them.
+    /// The window's buttons: always at the top right.
     fn window_buttons(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme;
-        if t.mac_buttons {
-            let over = self.hov("mac");
-            let dots = [("x", t.accent, t.on_accent), ("minus", t.ink2, t.ground), ("square", t.ink3, t.ground)];
-            let mut row = div().id("mac").relative().w(px(58.0)).h(px(30.0)).flex_none()
-                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                    if *h { b.hovered = Some("mac".into()) } else if b.hov("mac") { b.hovered = None }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()));
-            for (i, (g, c, ink)) in dots.into_iter().enumerate() {
-                row = row.child(
-                    div().id(SharedString::from(format!("mac{i}"))).absolute().left(px(i as f32 * 22.0)).top(px(8.0)).size(px(14.0)).rounded_full().bg(c).border_1().border_color(t.edge)
-                        .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(move |_b, _e: &ClickEvent, w, cx| match i {
-                            0 => cx.quit(),
-                            1 => w.minimize_window(),
-                            _ => w.zoom_window(),
-                        }))
-                        .children(over.then(|| icons::icon(g, 8.0, ink, ink, true, false))),
-                );
-            }
-            return row.into_any_element();
-        }
         div().flex().items_center().gap(px(2.0))
             .child(self.tool("t_min", "minus", true, false, false, cx, |_b, w, _c| w.minimize_window()))
             .child(self.tool("t_max", "square", true, false, false, cx, |_b, w, _c| w.zoom_window()))
@@ -814,7 +805,7 @@ impl Browser {
             .children((!small).then(|| {
                 div().flex_1().min_w_0().flex().flex_col().justify_center()
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
-                    .children((active && !host.is_empty()).then(|| div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(t.ink3).child(host.clone())))
+                    .children(((active && false) && !host.is_empty()).then(|| div().child(host.clone())))
             }))
             .children((!small && over).then(|| {
                 div().id(SharedString::from(format!("x{id}"))).size(px(24.0)).flex_none().rounded(px(6.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
@@ -830,87 +821,87 @@ impl Browser {
             .into_any_element()
     }
 
-    /// Tabs down the side (the default): window buttons, pinned tiles, the tabs, a faint "+ New tab",
-    /// and the page's own controls and settings at the foot.
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Safari's toolbar: sidebar, back and forward on the left; the address field in the middle,
+    /// host centred with a lock, reload inside it; new tab, settings and the window's buttons at the right.
+    fn toolbar(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let small = self.rail_small;
-        let w = self.springs.get("rail_w", if small { RAIL_SMALL as f64 } else { RAIL as f64 }, 200.0, 0.55) as f32;
-        let (can_back, can_fwd, loading) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.back, x.fwd, x.loading)).unwrap_or((false, false, false));
+        let (can_back, can_fwd, loading, uri, crashed) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.back, x.fwd, x.loading, x.uri.clone(), x.crashed)).unwrap_or((false, false, false, String::new(), false));
+        let _ = crashed;
         let cid = self.current;
-        let pins: Vec<u64> = self.tabs.iter().filter(|x| x.pinned).map(|x| x.id).collect();
-        let loose: Vec<u64> = self.tabs.iter().filter(|x| !x.pinned).map(|x| x.id).collect();
-
+        let side = self.layout == Layout::Side;
         let wb = self.window_buttons(cx);
-        let header = div().id("side_head").h(px(40.0)).flex_none().flex().items_center().gap(px(6.0)).px(px(4.0))
+        let (host, _rest) = if web::is_newtab(&uri) { (String::new(), String::new()) } else { web::split_uri(&uri) };
+        let secure = uri.starts_with("https://");
+        let over = self.hov("addr");
+        let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
+        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
+        let reload_over = self.hov("addr_reload");
+        let field = div().id("addr").relative().h(px(30.0)).w(px(fw)).flex_none().rounded(px(t.r_sm + 1.0)).bg(theme::mix(t.hover, t.sel, tint * 0.7)).flex().items_center().justify_center().gap(px(7.0)).cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+            .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                if *h { b.hovered = Some("addr".into()) } else if b.hov("addr") { b.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| b.open_current_address(w, cx)))
+            .child(if host.is_empty() {
+                div().text_size(px(13.0)).text_color(t.ink3).child("Search or enter website name").into_any_element()
+            } else {
+                div().flex().items_center().gap(px(7.0)).overflow_hidden()
+                    .child(icons::icon(if secure { "lock" } else { "globe" }, 13.0, t.ink3, t.ink3, true, false))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host))
+                    .into_any_element()
+            })
+            .child(
+                div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if reload_over { t.sel } else { gpui::rgba(0) })
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_reload".into()) } else if b.hov("addr_reload") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        b.engine.send(Cmd::Reload(cid));
+                        cx.notify();
+                    }))
+                    .child(icons::icon(if loading { "x" } else { "rotateCw" }, 14.0, t.ink2, t.ink2, true, false)),
+            );
+        div().id("bar").h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
                 if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
             }))
-            .child(wb)
-            .child(div().flex_1())
-            .child(self.tool("t_fold", "panelsTopLeft", true, false, false, cx, |b, _w, cx| b.fold(cx)));
-
-        let mut pin_row = div().flex().flex_wrap().gap(px(6.0)).pb(px(8.0));
-        for id in pins.iter() {
-            let tile = self.pin_tile(*id, cx);
-            pin_row = pin_row.child(tile);
-        }
-        let mut list = div().flex().flex_col().gap(px(2.0));
-        for id in loose {
-            let row = self.tab_row(id, small, cx);
-            list = list.child(row);
-        }
-        let new_over = self.hov("newtab");
-        let new_tint = self.springs.get("newtab_t", if new_over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
-        list = list.child(
-            div().id("newtab").h(px(38.0)).px(px(if small { 0.0 } else { 8.0 })).rounded(px(t.r_sm)).bg(with_alpha(t.hover, t.hover.a * new_tint)).flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
-                .when(small, |d| d.justify_center())
-                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                    if *h { b.hovered = Some("newtab".into()) } else if b.hov("newtab") { b.hovered = None }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| {
-                    b.new_tab(None, cx);
-                    b.open_palette("", w, cx);
-                }))
-                .child(div().w(px(20.0)).flex_none().flex().justify_center().child(icons::icon("plus", 17.0, with_alpha(t.ink3, 0.9), t.ink3, true, false)))
-                .children((!small).then(|| div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink3).child("New tab"))),
-        );
-
-        let foot = div().h(px(44.0)).flex_none().flex().items_center().gap(px(2.0))
-            .when(small, |d| d.flex_col().h_auto().py(px(4.0)))
-            .child(self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))))
-            .child(self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))))
-            .child(self.tool("t_reload", if loading { "x" } else { "rotateCw" }, true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Reload(cid))))
-            .child(div().flex_1())
-            .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }));
-
-        div().w(px(w)).h_full().flex_none().p(px(8.0)).flex().flex_col().overflow_hidden()
-            .child(header)
-            .children((!pins.is_empty() && !small).then(|| pin_row))
-            .child(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list))
-            .child(foot)
+            .child(
+                div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0))
+                    .child(self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }))
+                    .child(div().w(px(6.0)))
+                    .child(self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))))
+                    .child(self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid)))),
+            )
+            .child(div().flex_1().flex().justify_center().child(field))
+            .child(
+                div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
+                    .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
+                    .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }))
+                    .child(div().w(px(6.0)))
+                    .child(wb),
+            )
             .into_any_element()
     }
 
-    /// Tabs across the top (the option): pinned tiles, tab pills, "+", then the page's controls.
-    fn topbar(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Safari's tab bar: flat, equal-width tabs under the toolbar; pinned ones compact at the left.
+    fn tabbar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let (can_back, can_fwd, loading, uri) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.back, x.fwd, x.loading, x.uri.clone())).unwrap_or((false, false, false, String::new()));
-        let cid = self.current;
+        let want = self.layout == Layout::Bar && self.tabs.len() > 1;
+        let h = self.springs.get("tabbar_h", if want { TABS_H as f64 } else { 0.0 }, 200.0, 0.5) as f32;
+        if h < 1.0 {
+            return div().into_any_element();
+        }
         let ids: Vec<(u64, bool)> = self.tabs.iter().map(|x| (x.id, x.pinned)).collect();
-        let count = ids.len().max(1) as f32;
-        let pill_w = ((ww - 260.0 - 52.0 * ids.iter().filter(|x| x.1).count() as f32) / count).clamp(110.0, 230.0);
-        let mut strip = div().id("strip").flex_1().min_w_0().h(px(46.0)).flex().items_end().gap(px(4.0)).overflow_hidden();
+        let mut row = div().h(px(TABS_H)).flex().items_center().gap(px(3.0)).px(px(8.0));
         for (id, pinned) in ids {
-            if pinned {
-                let tile = self.pin_tile(id, cx);
-                strip = strip.child(div().pb(px(1.0)).child(tile));
-                continue;
-            }
             let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { continue };
             let title = Self::label_of(tab);
-            let loading_t = tab.loading;
+            let loading = tab.loading;
+            let lazy = tab.lazy;
             let active = id == self.current;
             let hid = format!("tab{id}");
             let over = self.hov(&hid);
@@ -920,29 +911,29 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            strip = strip.child(
-                div().id(SharedString::from(hid)).w(px(pill_w)).flex_none().h(px(34.0)).mb(px(5.0)).px(px(10.0)).rounded(px(t.r_sm + 6.0)).bg(bg).relative().flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
-                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
-                        if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
-                        if b.current == id && e.click_count() == 1 {
-                            b.open_current_address(w, cx);
-                        } else {
-                            b.select(id, cx);
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                        b.menu = Some((id, e.position));
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
-                    .children((act > 0.02).then(|| div().absolute().left(px(14.0)).right(px(14.0)).bottom(px(-5.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
-                    .child(div().size(px(18.0)).flex_none().rounded(px(5.0)).bg(if loading_t { with_alpha(t.accent, 0.35) } else { t.hover }).flex().items_center().justify_center().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(initial))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).child(title))
-                    .children(over.then(|| {
-                        div().id(SharedString::from(format!("x{id}"))).size(px(20.0)).flex_none().rounded(px(5.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(26.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
+                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
+                    if b.current == id && e.click_count() == 1 {
+                        b.open_current_address(w, cx);
+                    } else {
+                        b.select(id, cx);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
+                    b.menu = Some((id, e.position));
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)));
+            el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
+            el = el.child(div().size(px(16.0)).flex_none().rounded(px(4.0)).bg(if loading { with_alpha(t.accent, 0.4) } else { t.hover }).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(initial));
+            if !pinned {
+                el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
+                    .children((over || active).then(|| {
+                        div().id(SharedString::from(format!("x{id}"))).size(px(18.0)).flex_none().rounded(px(4.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                                 let k = format!("x{id}");
@@ -950,92 +941,97 @@ impl Browser {
                                 cx.notify();
                             }))
                             .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.close_tab(id, cx)))
-                            .child(icons::icon("x", 12.0, t.ink2, t.ink2, true, false))
-                    })),
-            );
+                            .child(icons::icon("x", 11.0, t.ink2, t.ink2, true, false))
+                    }));
+            }
+            row = row.child(el);
         }
-        strip = strip.child(div().pb(px(7.0)).child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); })));
-
-        let wb = self.window_buttons(cx);
-        let row1 = div().id("top_row").h(px(46.0)).flex_none().flex().items_end().gap(px(8.0)).pl(px(12.0)).pr(px(10.0))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
-                if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
-            }))
-            .child(div().h(px(46.0)).flex().items_center().when(self.theme.mac_buttons, |d| d).child(if self.theme.mac_buttons { div().child(wb).into_any_element() } else { div().into_any_element() }))
-            .child(strip)
-            .children((!self.theme.mac_buttons).then(|| div().h(px(46.0)).flex().items_center().child(self.window_buttons(cx))));
-
-        let (host, rest) = if web::is_newtab(&uri) { (String::new(), String::new()) } else { web::split_uri(&uri) };
-        let secure = uri.starts_with("https://");
-        let addr = div().id("addr").h(px(32.0)).w(px((ww * 0.5).clamp(200.0, 680.0))).px(px(14.0)).rounded_full().bg(if self.hov("addr") { t.sel } else { t.hover }).flex().items_center().gap(px(9.0)).cursor(CursorStyle::IBeam)
-            .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                if *h { b.hovered = Some("addr".into()) } else if b.hov("addr") { b.hovered = None }
-                cx.notify();
-            }))
-            .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| b.open_current_address(w, cx)))
-            .child(icons::icon(if secure { "shield" } else if host.is_empty() { "search" } else { "globe" }, 16.0, if secure { t.accent } else { t.ink3 }, t.accent, !secure, false))
-            .child(if host.is_empty() {
-                div().flex_1().min_w_0().text_size(px(13.5)).text_color(t.ink3).child("Search or enter an address").into_any_element()
-            } else {
-                div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap()
-                    .child(div().flex_none().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(host))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(px(13.5)).text_color(t.ink3).child(rest))
-                    .into_any_element()
-            });
-        let row2 = div().h(px(42.0)).flex_none().flex().items_center().gap(px(4.0)).px(px(10.0)).border_b_1().border_color(t.rule)
-            .child(self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))))
-            .child(self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))))
-            .child(self.tool("t_reload", if loading { "x" } else { "rotateCw" }, true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Reload(cid))))
-            .child(div().flex_1())
-            .child(addr)
-            .child(div().flex_1())
-            .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }));
-        div().flex_none().flex().flex_col().child(row1).child(row2).into_any_element()
+        div().h(px(h)).flex_none().overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
     }
 
-    /// The command field: centred, over the page; one field for addresses, searches and tabs.
+    /// The tab sidebar (Safari's sidebar): pinned tiles, the tabs, a "+ New tab" row.
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let want = self.layout == Layout::Side;
+        let w = self.springs.get("side_w", if want { SIDE_W as f64 } else { 0.0 }, 200.0, 0.55) as f32;
+        if w < 1.0 {
+            return div().into_any_element();
+        }
+        let pins: Vec<u64> = self.tabs.iter().filter(|x| x.pinned).map(|x| x.id).collect();
+        let loose: Vec<u64> = self.tabs.iter().filter(|x| !x.pinned).map(|x| x.id).collect();
+        let mut pin_row = div().flex().flex_wrap().gap(px(6.0)).pb(px(8.0));
+        for id in pins.iter() {
+            let tile = self.pin_tile(*id, cx);
+            pin_row = pin_row.child(tile);
+        }
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for id in loose {
+            let row = self.tab_row(id, false, cx);
+            list = list.child(row);
+        }
+        let new_over = self.hov("newtab");
+        let new_tint = self.springs.get("newtab_t", if new_over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
+        list = list.child(
+            div().id("newtab").h(px(34.0)).px(px(8.0)).rounded(px(t.r_sm)).bg(with_alpha(t.hover, t.hover.a * new_tint)).flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
+                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some("newtab".into()) } else if b.hov("newtab") { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| {
+                    b.new_tab(None, cx);
+                    b.open_palette("", w, cx);
+                }))
+                .child(div().w(px(20.0)).flex_none().flex().justify_center().child(icons::icon("plus", 16.0, t.ink3, t.ink3, true, false)))
+                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink3).child("New tab")),
+        );
+        div().w(px(w)).h_full().flex_none().overflow_hidden().border_r_1().border_color(t.rule).child(
+            div().w(px(SIDE_W)).h_full().p(px(8.0)).flex().flex_col()
+                .children((!pins.is_empty()).then(|| pin_row))
+                .child(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list)),
+        )
+        .into_any_element()
+    }
+
+    /// The address field, open: it grows in place over the toolbar and lists tabs and pages below.
     fn palette(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter("e:palette", 190.0, 0.7) as f32;
         let rows = self.suggestions(cx);
         let sel = self.sel.min(rows.len().saturating_sub(1));
-        let width = (ww - 40.0).clamp(280.0, 660.0);
+        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
+        let width = (fw + 60.0).min(ww - 20.0);
         let mut list = div().flex().flex_col().p(px(6.0)).gap(px(2.0));
         for (i, r) in rows.iter().enumerate() {
             let on = i == sel;
             let hid = format!("sg{i}");
-            let hid2 = hid.clone();
-            let act = r.act.clone();
             list = list.child(
-                div().id(SharedString::from(hid)).h(px(44.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(if on { t.sel } else { gpui::rgba(0) }).flex().items_center().gap(px(12.0)).cursor(CursorStyle::PointingHand)
+                div().id(SharedString::from(hid)).h(px(42.0)).px(px(10.0)).rounded(px(t.r_sm)).bg(if on { t.sel } else { gpui::rgba(0) }).flex().items_center().gap(px(11.0)).cursor(CursorStyle::PointingHand)
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         if *h {
                             b.sel = i;
-                            let _ = &hid2;
                             cx.notify();
                         }
                     }))
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.sel = i;
-                        let _ = &act;
                         b.pick(cx);
                     }))
-                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe" }, 16.0, if on { t.accent } else { t.ink3 }, t.accent, true, false))
+                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe" }, 15.0, if on { t.accent } else { t.ink3 }, t.accent, true, false))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col().justify_center()
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(r.label.clone()))
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.ink3).child(r.sub.clone())),
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(r.label.clone()))
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(t.ink3).child(r.sub.clone())),
                     ),
             );
         }
         div().id("palette_scrim").absolute().size_full().occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| b.close_palette(cx)))
             .child(
-                div().absolute().left(px((ww - width) / 2.0)).top(px(86.0 - (1.0 - v) * 24.0)).w(px(width)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 10.0)).bg(t.dialog).border_1().border_color(t.edge).overflow_hidden().flex().flex_col()
+                div().absolute().left(px((ww - width) / 2.0)).top(px(5.0 - (1.0 - v) * 6.0)).w(px(width)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).overflow_hidden().flex().flex_col()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(
-                        div().h(px(54.0)).px(px(18.0)).flex().items_center().gap(px(12.0)).border_b_1().border_color(t.rule)
-                            .child(icons::icon("search", 18.0, t.ink3, t.accent, true, false))
+                        div().h(px(36.0)).px(px(14.0)).flex().items_center().gap(px(9.0)).border_b_1().border_color(t.rule)
+                            .child(icons::icon("search", 15.0, t.ink3, t.accent, true, false))
                             .child(div().flex_1().min_w_0().child(self.address.clone())),
                     )
                     .child(list),
@@ -1130,9 +1126,8 @@ impl Browser {
             (false, false, true, "right") => self.engine.send(Cmd::Forward(id)),
             (true, false, false, "tab") | (true, false, false, "pagedown") => self.step(1, cx),
             (true, true, false, "tab") | (true, false, false, "pageup") => self.step(-1, cx),
-            (true, false, false, "b") => self.fold(cx),
-            (true, true, false, "s") => {
-                let l = if self.layout == Layout::Side { Layout::Top } else { Layout::Side };
+            (true, false, false, "b") | (true, true, false, "s") => {
+                let l = if self.layout == Layout::Side { Layout::Bar } else { Layout::Side };
                 self.set_layout(l, cx);
             }
             (true, _, false, "=") | (true, _, false, "+") => self.zoom(0.1),
@@ -1291,10 +1286,8 @@ impl Render for Browser {
             );
         }
         let load_line = div().absolute().top_0().left_0().h(px(2.0)).w(px(ww * progress as f32)).bg(t.accent).opacity(if loading && progress < 1.0 { 1.0 } else { 0.0 });
-        // The page sits in the window as a card.
-        let card = div().flex_1().min_w_0().h_full().p(px(8.0)).pl(px(if self.layout == Layout::Side { 0.0 } else { 8.0 })).child(
-            div().size_full().relative().rounded(px(t.r_sm + 8.0)).border_1().border_color(t.rule).overflow_hidden().child(page).child(load_line),
-        );
+        // The page runs edge to edge under the toolbar (and tab bar), beside the sidebar when it is open.
+        let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page).child(load_line);
 
         let toast = self.toast.clone().map(|m| {
             div().absolute().left_0().w(px(ww)).top(px(wh - 58.0)).flex().justify_center().child(
@@ -1302,16 +1295,10 @@ impl Render for Browser {
             )
         });
 
-        let body = match self.layout {
-            Layout::Side => {
-                let side = self.sidebar(cx);
-                div().flex_1().min_h_0().flex().child(side).child(card).into_any_element()
-            }
-            Layout::Top => {
-                let top = self.topbar(ww, cx);
-                div().flex_1().min_h_0().flex().flex_col().child(top).child(card).into_any_element()
-            }
-        };
+        let toolbar = self.toolbar(ww, cx);
+        let tabbar = self.tabbar(cx);
+        let side = self.sidebar(cx);
+        let body = div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element();
 
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];
@@ -1328,11 +1315,10 @@ impl Render for Browser {
         if self.gear {
             let side = self.layout == Layout::Side;
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
-                (if side { "Tabs across the top".into() } else { "Tabs down the side".into() }, Box::new(move |b, cx| b.set_layout(if side { Layout::Top } else { Layout::Side }, cx))),
-                (if self.rail_small { "Unfold the sidebar".into() } else { "Fold the sidebar to icons".into() }, Box::new(|b, cx| b.fold(cx))),
+                (if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
                 ("Reopen closed tab".into(), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
             ];
-            let (x, y) = if side { (12.0, wh - 44.0 - 4.0 * 36.0 - 18.0) } else { (ww - 240.0, 100.0) };
+            let (x, y) = (ww - 236.0, BAR_H);
             overlays.push(self.menu_rows(rows, x, y, "gm_", cx));
         }
         if let Some(pos) = self.page_menu {

@@ -1,13 +1,14 @@
 # Hyprshell Browser (WPE WebKit)
 
 A browser whose web engine is WPE WebKit (the embeddable WebKit, no GTK or Qt)
-and whose whole interface is GPUI, in the shell's design. Laid out after
-searchbrowser.app: no toolbar, the tabs down the left (pinned tiles on top, the tab
-list, a faint "+ New tab", back/forward/reload and settings at the foot), the page as
-one rounded card, and a command field on Ctrl+L / Ctrl+T that takes an address,
-a search, or the name of an open tab or a page you have been to. Ctrl+Shift+S puts
-the tabs across the top instead (pills, with the address row under them); Ctrl+B
-folds the sidebar to icons. Right-click a tab to pin, duplicate or close it.
+and whose whole interface is GPUI, in the shell's design, laid out like Safari: one
+toolbar (sidebar button, back and forward at the left; the address field in the middle
+with the host centred, a lock and reload inside it; new tab, settings and the window's
+buttons at the right), a flat tab bar under it (shown when there is more than one tab),
+and the page edge to edge. Ctrl+B (or the sidebar button) swaps the tab bar for a tab
+sidebar. The window's buttons are only ever at the top right. Ctrl+L or a click on the
+address opens it in place, with tabs and pages you have visited listed under it. Right-click
+a tab to pin, duplicate or close it.
 
 WPE runs headless on a GLib thread (`src/engine.rs`) and paints each page into
 a buffer; the window shows the newest frame as an image and sends the mouse,
