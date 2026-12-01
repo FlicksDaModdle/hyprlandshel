@@ -824,6 +824,22 @@ impl Browser {
                     self.drop_image(old, cx);
                 }
             }
+            Ev::Reader { id, json } => {
+                let Some(base) = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()) else { return };
+                let v: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                let content = v["content"].as_str().unwrap_or("");
+                if content.is_empty() || v["length"].as_u64().unwrap_or(0) < 300 {
+                    self.say("There's no article here for reader view", cx);
+                    return;
+                }
+                let t = &self.theme;
+                let c = |r: gpui::Rgba| format!("rgba({},{},{},{:.3})", (r.r * 255.0).round() as u8, (r.g * 255.0).round() as u8, (r.b * 255.0).round() as u8, r.a);
+                let page = web::reader_html(
+                    v["title"].as_str().unwrap_or(""), v["byline"].as_str().unwrap_or(""), v["site"].as_str().unwrap_or(&web::split_uri(&base).0), content, v["dir"].as_str().unwrap_or(""),
+                    &c(t.ground), &c(t.ink), &c(t.ink2), &c(t.ink3), &c(t.accent), &c(t.hover), &c(t.rule),
+                );
+                self.engine.send(Cmd::LoadHtml { id, html: page, base });
+            }
             Ev::Blocker { ok, note } => {
                 let marker = adblock::dir().join("compiled");
                 if ok {
@@ -1179,6 +1195,17 @@ impl Browser {
         tiles
     }
 
+    /// Ask the page for its article; the answer opens the reader view.
+    fn start_reader(&mut self, cx: &mut Context<Self>) {
+        let uri = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.uri.clone()).unwrap_or_default();
+        if !uri.starts_with("http") {
+            self.say("Reader view is for web pages", cx);
+            return;
+        }
+        self.say("Opening reader view…", cx);
+        self.engine.send(Cmd::Reader(self.current));
+    }
+
     /// Send an address to Firefox: for sites that need what this browser does not have (paid streaming's DRM).
     fn open_in_firefox(&mut self, uri: &str, cx: &mut Context<Self>) {
         if !uri.starts_with("http") {
@@ -1524,7 +1551,7 @@ impl Browser {
                     .into_any_element()
             })
             .children((zoom_pct != 100).then(|| {
-                div().id("addr_zoom").absolute().right(px(62.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_zoom").absolute().right(px(90.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -1546,6 +1573,18 @@ impl Browser {
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
                     .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, true, false))
+            }))
+            .children((!host.is_empty() && uri.starts_with("http")).then(|| {
+                let over = self.hov("addr_reader");
+                div().id("addr_reader").absolute().right(px(60.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if over { t.sel } else { gpui::rgba(0) })
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_reader".into()) } else if b.hov("addr_reader") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
+                    .child(icons::icon("file", 14.0, t.ink2, t.ink2, true, false))
             }))
             .children((!host.is_empty()).then(|| {
                 let marked = self.bookmarks.has(&uri);
@@ -1825,6 +1864,7 @@ impl Browser {
             It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
             It::Zoom,
+            It::Row("Reader view".into(), self.keymap.hint("reader"), Box::new(|b, cx| b.start_reader(cx))),
             It::Row("Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
             It::Row("Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
@@ -1971,6 +2011,7 @@ impl Browser {
                 }
             }
             "view_source" => self.engine.send(Cmd::ViewSource(id)),
+            "reader" => self.start_reader(cx),
             "open_firefox" => {
                 let uri = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default();
                 self.open_in_firefox(&uri, cx);

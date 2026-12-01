@@ -70,6 +70,10 @@ pub enum Cmd {
     BlockerSet(String),
     BlockerLoad,
     BlockerOff,
+    /// Pull the article out of the page (answered with `Reader`).
+    Reader(u64),
+    /// Show this HTML in the tab, as if it were the page at `base`.
+    LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
     DlCancel(u64),
     /// Download an address (a link's file, an image).
@@ -208,6 +212,8 @@ pub enum Ev {
     /// The page's certificate: who issued it, when it ends, whether WebKit found it faulty. None for http.
     SiteInfo { id: u64, issuer: String, expires: String, faulty: bool, has_cert: bool },
     SiteCookies { id: u64, count: u32 },
+    /// The article of a page, as JSON (empty when there is none).
+    Reader { id: u64, json: String },
     /// The blocker is ready (or its rules were refused).
     Blocker { ok: bool, note: String },
     /// A page's source, for the view-source tab.
@@ -768,7 +774,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1034,6 +1040,28 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
         }
         Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::Reader(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    // Run in a world of its own: the page cannot see the extractor.
+                    let script = format!(
+                        "{}\n;(function(){{try{{var c=document.cloneNode(true);var a=new Readability(c).parse();return a?JSON.stringify({{title:a.title||'',byline:a.byline||'',site:a.siteName||'',content:a.content||'',length:a.length||0,lang:a.lang||'',dir:a.dir||''}}):''}}catch(e){{return ''}}}})()",
+                        include_str!("Readability.js")
+                    );
+                    let json = match v.evaluate_javascript_future(&script, Some("hs-reader"), None).await {
+                        Ok(val) => val.to_str().to_string(),
+                        Err(_) => String::new(),
+                    };
+                    let _ = tx.unbounded_send(Ev::Reader { id, json });
+                });
+            }
+        }
+        Cmd::LoadHtml { id, html, base } => {
+            if let Some((v, _, _)) = tab(id) {
+                v.load_html(&html, Some(&base));
+            }
+        }
         Cmd::DlCancel(id) => {
             if let Some(d) = host.downloads.borrow().get(&id) {
                 d.cancel();

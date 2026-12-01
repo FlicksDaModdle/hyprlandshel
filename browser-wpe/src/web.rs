@@ -171,3 +171,47 @@ pub fn keyval(k: &Keystroke) -> Option<u32> {
     let cp = ch as u32;
     Some(if cp < 0x100 { cp } else { 0x0100_0000 + cp })
 }
+
+/// The reader view of an article: calm type on the browser's own colours, a column to read in.
+/// Scripts of the article cannot run (a policy lets only this page's own little script through).
+pub fn reader_html(title: &str, byline: &str, site: &str, content: &str, dir: &str, ground: &str, ink: &str, ink2: &str, ink3: &str, accent: &str, hover: &str, rule: &str) -> String {
+    let font = crate::engine::system_fonts().clone();
+    let esc_t = esc(title);
+    let meta = [site, byline].iter().filter(|x| !x.trim().is_empty()).map(|x| esc(x.trim())).collect::<Vec<_>>().join(" · ");
+    format!(
+        r##"<!doctype html><meta charset=utf-8><title>{esc_t}</title>
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-hsreader'; object-src 'none'; frame-src 'none'; base-uri 'self'">
+<style>
+html{{background:{ground};color:{ink}}}
+body{{margin:0;font-family:'{sans}',system-ui,sans-serif;font-size:19px;line-height:1.75}}
+body.serif{{font-family:'{serif}',Georgia,serif}}
+#bar{{position:fixed;top:14px;right:18px;display:flex;gap:6px;z-index:5}}
+#bar button{{height:32px;min-width:36px;padding:0 12px;border-radius:16px;border:0;background:{hover};color:{ink2};font:600 13px/1 system-ui,sans-serif;cursor:pointer}}
+#bar button:hover{{background:{rule};color:{ink}}}
+main{{max-width:690px;margin:0 auto;padding:72px 24px 120px}}
+h1.t{{font-size:2.0em;line-height:1.2;letter-spacing:-0.01em;margin:0 0 10px;font-weight:700}}
+.m{{color:{ink3};font-size:0.78em;margin-bottom:34px;padding-bottom:22px;border-bottom:1px solid {rule}}}
+article img,article video{{max-width:100%;height:auto;border-radius:10px}}
+article figure{{margin:1.6em 0}} article figcaption{{color:{ink3};font-size:.8em;margin-top:8px}}
+article a{{color:{accent}}}
+article h1,article h2,article h3{{line-height:1.3;margin:1.8em 0 .6em}}
+article p,article ul,article ol{{margin:0 0 1.15em}}
+article blockquote{{margin:1.4em 0;padding:2px 0 2px 20px;border-left:3px solid {accent};color:{ink2}}}
+article pre{{overflow:auto;padding:14px 16px;background:{hover};border-radius:10px;font-size:.82em;line-height:1.55}}
+article code{{font-family:'{mono}',monospace;font-size:.9em}}
+article table{{border-collapse:collapse;max-width:100%;display:block;overflow:auto}} article td,article th{{border:1px solid {rule};padding:6px 10px}}
+</style>
+<div id=bar><button id=sm title="Smaller text">A−</button><button id=lg title="Larger text">A+</button><button id=ff title="Serif or sans">Aa</button></div>
+<main dir="{dir}"><h1 class=t>{esc_t}</h1><div class=m>{meta}</div><article>{content}</article></main>
+<script nonce="hsreader">
+var s=19,b=document.body;
+document.getElementById('sm').onclick=function(){{s=Math.max(13,s-1);b.style.fontSize=s+'px'}};
+document.getElementById('lg').onclick=function(){{s=Math.min(30,s+1);b.style.fontSize=s+'px'}};
+document.getElementById('ff').onclick=function(){{b.classList.toggle('serif')}};
+</script>"##,
+        sans = font.0.replace('\'', ""),
+        serif = font.1.replace('\'', ""),
+        mono = font.2.replace('\'', ""),
+        dir = if dir == "rtl" { "rtl" } else { "ltr" },
+    )
+}

@@ -47,6 +47,7 @@ pub const ACTS: &[Act] = &[
     a("zoom_reset", "Actual size", "Page", &["ctrl+0"]),
     a("copy_address", "Copy page address", "Page", &[]),
     a("view_source", "View page source", "Page", &["ctrl+u"]),
+    a("reader", "Reader view", "Page", &["ctrl+shift+r"]),
     a("open_firefox", "Open page in Firefox", "Page", &[]),
     a("inspect", "Inspect element", "Page", &["f12"]),
     a("bookmark", "Bookmark this page", "Browser", &["ctrl+d"]),
