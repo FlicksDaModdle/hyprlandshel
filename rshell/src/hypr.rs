@@ -81,33 +81,3 @@ pub fn lua_str(s: &str) -> String {
 pub fn eval_lua(code: &str) {
     let _ = std::process::Command::new("hyprctl").args(["eval", code]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
-
-/// A laptop's own panel: eDP, LVDS or DSI.
-fn builtin(name: &str) -> bool {
-    name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI")
-}
-
-/// A docked laptop: with the lid shut and another screen on, the built-in one is turned off
-/// (its windows and workspaces go to the other, which Hyprland does itself); with the lid
-/// open, or no other screen left, it comes back. Never turns off the only screen.
-/// Returns whether it changed anything, so the shell's saved display settings can be put back.
-pub fn lid_policy(closed: bool, enabled: bool) -> bool {
-    let mons = json("j/monitors all");
-    let Some(list) = mons.as_array() else { return false };
-    let name = |m: &Value| m["name"].as_str().unwrap_or("").to_string();
-    let on = |m: &Value| m["disabled"] != true;
-    let others_on = list.iter().filter(|m| !builtin(&name(m)) && on(m)).count();
-    let want_off = closed && enabled && others_on > 0;
-    let mut changed = false;
-    for m in list.iter().filter(|m| builtin(&name(m))) {
-        let n = name(m);
-        if want_off && on(m) {
-            eval_lua(&format!("hl.monitor({{ output = {}, disabled = true }})", lua_str(&n)));
-            changed = true;
-        } else if !want_off && !on(m) {
-            eval_lua(&format!("hl.monitor({{ output = {}, mode = \"preferred\", position = \"auto\", scale = \"auto\" }})", lua_str(&n)));
-            changed = true;
-        }
-    }
-    changed
-}
