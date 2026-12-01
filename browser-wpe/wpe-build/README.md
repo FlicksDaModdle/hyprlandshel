@@ -9,7 +9,7 @@ WebRTC turned on (GStreamer's WebRTC, libnice for connections).
 
     cd browser-wpe/wpe-build
     ./build.sh            # downloads the source, checks it, builds (an hour or more)
-    sudo pacman -U ~/.cache/hyprshell/wpe-build/out/wpewebkit-2.54.3-*.pkg.tar.zst
+    sudo pacman -U ~/.cache/hyprshell/wpe-build/out/wpewebkit-2.54.3-1.2-*.pkg.tar.zst
 
 The package replaces `wpewebkit`; restart the browser afterwards. Pacman will want to upgrade
 it back when Arch releases a new version: add `wpewebkit` to `IgnorePkg` in /etc/pacman.conf

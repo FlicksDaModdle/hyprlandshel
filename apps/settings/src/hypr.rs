@@ -291,7 +291,29 @@ const MONITOR_FIELDS: &[&str] = &[
 pub fn apply_display(p: &Prefs, name: &str) {
     if let Some(spec) = display_spec(p, name) {
         eval(&format!("hl.monitor({})", lua_table(&spec)));
+        write_monitors(p);
     }
+}
+
+/// `~/.config/hypr/monitors.lua`: each screen as Settings has it (mode, scale, position, colour),
+/// loaded by hyprland.lua after its default rule. A config reload then puts the screens back as
+/// they were, at once, rather than to defaults that Settings has to put right again afterwards.
+pub fn write_monitors(p: &Prefs) {
+    let map = display_map(p);
+    let mut body = String::from("-- Written by Settings → Display. Do not hand-edit: it is rewritten whenever a screen changes.\n");
+    for m in json("monitors").as_array().into_iter().flatten() {
+        if let Some(n) = m["name"].as_str().filter(|n| map.contains_key(*n)) {
+            if let Some(spec) = display_spec(p, n) {
+                body.push_str(&format!("hl.monitor({})\n", lua_table(&spec)));
+            }
+        }
+    }
+    let path = hypr_dir().join("monitors.lua");
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(hypr_dir());
+    let _ = hyprshell_kit::write_atomic(&path, body.as_bytes());
 }
 
 /// Devices.showColour: the display shown with these colour values for now,

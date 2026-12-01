@@ -17,6 +17,18 @@ hl.monitor({
     scale    = "auto",
 })
 
+-- Settings → Display keeps each screen's mode, scale, position and colour in monitors.lua. Loaded
+-- here, after the default rule above, so a reload leaves the screens as they are instead of
+-- putting them back to defaults (refresh rate, scale) for Settings to correct afterwards.
+do
+    local f = (os.getenv("HOME") or "") .. "/.config/hypr/monitors.lua"
+    local h = io.open(f, "r")
+    if h then
+        h:close()
+        pcall(dofile, f)
+    end
+end
+
 ---------------------
 ---- MY PROGRAMS ----
 ---------------------
