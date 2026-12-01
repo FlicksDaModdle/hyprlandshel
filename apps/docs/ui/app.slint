@@ -8,8 +8,14 @@ export { Theme, Icons, Win }
 
 export struct Recent { path: string, name: string, sub: string, kind: string }
 
+// A box on a page, at the page's size on screen. kind: 0 selected text, 1 a find match, 2 the match in view.
+export struct Hl { x: length, y: length, w: length, h: length, kind: int }
+export struct Thumb { index: int, image: image, ready: bool, label: string }
+export struct Outl { title: string, page: int, depth: int }
+
 export struct PageView {
     index: int,
+    highlights: [Hl],
     // logical size at the current zoom
     width: length,
     height: length,
@@ -48,6 +54,28 @@ export global Docs {
     callback close();
 
     in property <string> toast;
+
+    // The sidebar, find, a locked file, the page colours.
+    in-out property <bool> side-open: false;
+    in-out property <string> side-tab: "pages";   // pages, outline
+    in property <[Thumb]> thumbs;
+    in property <[Outl]> outline;
+    in-out property <bool> finding: false;
+    in property <string> find-status;
+    in property <bool> has-selection: false;
+    in property <bool> need-password: false;
+    in property <bool> wrong-password: false;
+    in property <string> look: "light";           // light, dark, sepia
+    callback need-thumb(int);
+    callback find(string);
+    callback find-step(int);
+    callback submit-password(string);
+    callback set-look(string);
+    callback sel-down(int, length, length);
+    callback sel-move(int, length, length);
+    callback sel-up(int, length, length);
+    callback copy-selection();
+    callback select-page();
 }
 
 export component AppWindow inherits KitWindow {
@@ -65,6 +93,11 @@ export component AppWindow inherits KitWindow {
         Docs.current = p;
         pages-view.content-y = -root.offset-of(p);
     }
+    public function scroll-to(page: int, y: length) {
+        let p = max(0, min(Docs.page-count - 1, page));
+        Docs.current = p;
+        pages-view.content-y = -max(0px, root.offset-of(p) + y - pages-view.visible-height / 3);
+    }
     pure function offset-of(p: int) -> length {
         // Laid out evenly enough to find: the average page height.
         return Docs.pages.length > 0 ? p * (Docs.pages[0].height + 16px) : 0px;
@@ -76,6 +109,11 @@ export component AppWindow inherits KitWindow {
             if (e.modifiers.control && (e.text == "=" || e.text == "+")) { Docs.zoom-by(1.15); return accept; }
             if (e.modifiers.control && e.text == "-") { Docs.zoom-by(1 / 1.15); return accept; }
             if (e.modifiers.control && e.text == "o") { Docs.open-dialog(); return accept; }
+            if (Docs.mode == "pages" && e.modifiers.control && e.text == "f") { Docs.finding = true; find-field.focus-input(); find-field.select-all(); return accept; }
+            if (Docs.mode == "pages" && e.modifiers.control && e.text == "c") { Docs.copy-selection(); return accept; }
+            if (Docs.mode == "pages" && e.modifiers.control && e.text == "a") { Docs.select-page(); return accept; }
+            if (Docs.mode == "pages" && e.text == Key.F3) { Docs.find-step(e.modifiers.shift ? -1 : 1); return accept; }
+            if (Docs.mode == "pages" && e.text == Key.Escape && Docs.finding) { Docs.finding = false; return accept; }
             if (Docs.mode == "pages" && (e.text == Key.PageDown || e.text == Key.RightArrow)) { root.go-to(Docs.current + 1); return accept; }
             if (Docs.mode == "pages" && (e.text == Key.PageUp || e.text == Key.LeftArrow)) { root.go-to(Docs.current - 1); return accept; }
             if (Docs.mode == "pages" && e.text == Key.Home) { root.go-to(0); return accept; }
@@ -91,6 +129,8 @@ export component AppWindow inherits KitWindow {
             subtitle: Docs.name;
             if Docs.mode == "pages": HorizontalLayout {
                 spacing: 4px;
+                IconButton { icon: "sidebar"; size: 30px; glyph: 16px; checked: Docs.side-open; clicked => { Docs.side-open = !Docs.side-open; } }
+                Rectangle { width: 6px; }
                 IconButton { icon: "chevronLeft"; size: 30px; glyph: 16px; clicked => { root.go-to(Docs.current - 1); } }
                 Rectangle {
                     width: 96px;
@@ -123,6 +163,16 @@ export component AppWindow inherits KitWindow {
                     options: ["Width", "Page"];
                     current: Docs.fit == "page" ? 1 : 0;
                     picked(i) => { Docs.set-fit(i == 1 ? "page" : "width"); }
+                }
+                Rectangle { width: 10px; }
+                IconButton { icon: "copy"; size: 30px; glyph: 16px; enabled: Docs.has-selection; clicked => { Docs.copy-selection(); } }
+                IconButton { icon: "search"; size: 30px; glyph: 16px; checked: Docs.finding; clicked => { Docs.finding = !Docs.finding; if (Docs.finding) { find-field.focus-input(); } } }
+                IconButton {
+                    icon: Docs.look == "dark" ? "moon" : Docs.look == "sepia" ? "sunMoon" : "sun";
+                    size: 30px;
+                    glyph: 16px;
+                    checked: Docs.look != "light";
+                    clicked => { Docs.set-look(Docs.look == "light" ? "dark" : Docs.look == "dark" ? "sepia" : "light"); }
                 }
             }
             if Docs.mode == "text": HorizontalLayout {
@@ -174,6 +224,8 @@ export component AppWindow inherits KitWindow {
             if Docs.mode == "loading": VerticalLayout { alignment: center; HorizontalLayout { alignment: center; Spinner {} } }
             if Docs.mode == "error": Empty { icon: "alert"; title: "Couldn't open it"; text: Docs.error; }
             pages-view := ListView {
+                x: (Docs.mode == "pages" && Docs.side-open) ? 228px : 0px;
+                width: parent.width - self.x;
                 visible: Docs.mode == "pages";
                 for p in Docs.pages: Rectangle {
                     height: p.height + 16px;
@@ -195,6 +247,21 @@ export component AppWindow inherits KitWindow {
                             source: p.image;
                             image-fit: fill;
                         }
+                        for h in p.highlights: Rectangle {
+                            x: h.x;
+                            y: h.y;
+                            width: h.w;
+                            height: h.h;
+                            background: h.kind == 0 ? Theme.accent.transparentize(0.65) : h.kind == 1 ? #ffd54a70 : #ff8a0090;
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.text;
+                            pointer-event(e) => {
+                                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { Docs.sel-down(p.index, self.mouse-x, self.mouse-y); }
+                                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { Docs.sel-up(p.index, self.mouse-x, self.mouse-y); }
+                            }
+                            moved => { if (self.pressed) { Docs.sel-move(p.index, self.mouse-x, self.mouse-y); } }
+                        }
                         if !p.ready: Spinner { x: (parent.width - self.width) / 2; y: 40px; }
                     }
                 }
@@ -208,6 +275,122 @@ export component AppWindow inherits KitWindow {
                         let h = Docs.pages[0].height + 16px;
                         let p = round((-pages-view.content-y + pages-view.visible-height / 3) / h - 0.5);
                         if (p != Docs.current) { Docs.current = max(0, min(Docs.page-count - 1, p)); Docs.scrolled(Docs.current); }
+                    }
+                }
+            }
+            if Docs.mode == "pages" && Docs.side-open: Rectangle {
+                x: 0px;
+                width: 228px;
+                background: Theme.ground;
+                border-width: 0px;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Seg {
+                        options: Docs.outline.length > 0 ? ["Pages", "Outline"] : ["Pages"];
+                        current: Docs.side-tab == "outline" && Docs.outline.length > 0 ? 1 : 0;
+                        picked(i) => { Docs.side-tab = i == 1 ? "outline" : "pages"; }
+                    }
+                    if Docs.side-tab == "outline" && Docs.outline.length > 0: ListView {
+                        for o in Docs.outline: Rectangle {
+                            height: 30px;
+                            border-radius: Theme.r-sm;
+                            background: oa.has-hover ? Theme.hover : transparent;
+                            oa := TouchArea { mouse-cursor: pointer; clicked => { root.go-to(o.page); } }
+                            Text {
+                                x: 8px + o.depth * 14px;
+                                width: parent.width - self.x - 6px;
+                                vertical-alignment: center;
+                                text: o.title;
+                                color: Docs.current == o.page ? Theme.accent : Theme.ink2;
+                                font-size: Theme.fs(12.5);
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    if !(Docs.side-tab == "outline" && Docs.outline.length > 0): ListView {
+                        for t in Docs.thumbs: Rectangle {
+                            height: (t.ready ? t.image.height * 1px * 148 / max(1, t.image.width) : 190px) + 34px;
+                            init => { Docs.need-thumb(t.index); }
+                            Rectangle {
+                                x: (parent.width - 148px) / 2;
+                                y: 6px;
+                                width: 148px;
+                                height: parent.height - 30px;
+                                background: #ffffff;
+                                border-radius: 3px;
+                                border-width: Docs.current == t.index ? 2px : 0px;
+                                border-color: Theme.accent;
+                                drop-shadow-blur: 6px;
+                                drop-shadow-color: #00000040;
+                                Image { width: parent.width; height: parent.height; source: t.image; image-fit: fill; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.go-to(t.index); } }
+                            }
+                            Text {
+                                y: parent.height - 22px;
+                                width: parent.width;
+                                horizontal-alignment: center;
+                                text: t.label;
+                                color: Docs.current == t.index ? Theme.accent : Theme.ink3;
+                                font-size: Theme.fs(11.5);
+                            }
+                        }
+                    }
+                }
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.rule; }
+            }
+            Rectangle {
+                visible: Docs.mode == "pages" && Docs.finding;
+                x: parent.width - self.width - 28px;
+                y: 10px;
+                width: 380px;
+                height: 46px;
+                border-radius: Theme.r-sm + 2px;
+                background: Theme.dialog;
+                border-width: 1px;
+                border-color: Theme.rule;
+                drop-shadow-blur: 14px;
+                drop-shadow-color: #00000060;
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 6px;
+                    find-field := Field {
+                        icon: "search";
+                        placeholder: "Find in document";
+                        horizontal-stretch: 1;
+                        edited(t) => { Docs.find(t); }
+                        accepted(t) => { Docs.find-step(1); }
+                        escape => { Docs.finding = false; keys.focus(); }
+                    }
+                    Text { text: Docs.find-status; color: Theme.ink3; font-size: Theme.fs(12); vertical-alignment: center; min-width: 44px; horizontal-alignment: center; }
+                    IconButton { icon: "chevronUp"; size: 32px; glyph: 16px; clicked => { Docs.find-step(-1); } }
+                    IconButton { icon: "chevronDown"; size: 32px; glyph: 16px; clicked => { Docs.find-step(1); } }
+                    IconButton { icon: "x"; size: 32px; glyph: 14px; clicked => { Docs.finding = false; keys.focus(); } }
+                }
+            }
+            if Docs.need-password: Rectangle {
+                background: #00000080;
+                init => { pw.focus-input(); }
+                TouchArea {}
+                Rectangle {
+                    width: 360px;
+                    height: 170px;
+                    border-radius: Theme.r-sm + 4px;
+                    background: Theme.dialog;
+                    border-width: 1px;
+                    border-color: Theme.rule;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+                        Text { text: "This file is locked"; color: Theme.ink; font-size: Theme.fs(15); font-weight: 700; }
+                        Text { text: Docs.wrong-password ? "That password didn't work. Try again." : "Type its password to open it."; color: Docs.wrong-password ? Theme.danger : Theme.ink3; font-size: Theme.fs(12.5); wrap: word-wrap; }
+                        pw := Field { password: true; placeholder: "Password"; accepted(t) => { Docs.submit-password(t); } }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 8px;
+                            Button { text: "Cancel"; clicked => { Docs.close(); } }
+                            Button { text: "Open"; kind: "primary"; clicked => { Docs.submit-password(pw.text); } }
+                        }
                     }
                 }
             }

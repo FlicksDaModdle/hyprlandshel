@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use pdfcraft_render as pc;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -64,12 +66,176 @@ fn kind_of(p: &Path) -> &'static str {
 
 enum Req {
     Render { page: usize, scale: f32, gen: i32 },
+    /// A small picture of a page, for the sidebar.
+    Thumb { page: usize, width: f32 },
+    /// The page's text, for selecting and copying.
+    Text { page: usize },
+    Search { query: String, id: i32 },
+    Colors(pc::ReadingColors),
+    Password(String),
+}
+
+/// One place a search found: the page, and a box per line of it (points, y down).
+struct Hit {
+    page: usize,
+    rects: Vec<[f32; 4]>,
+}
+
+/// What the sidebar's outline shows: title, page, how deep it sits.
+struct OutlineRow {
+    title: String,
+    page: usize,
+    depth: i32,
 }
 
 enum Reply {
     Opened { sizes: Vec<(f32, f32)> },
+    NeedsPassword { wrong: bool },
+    Info { pages: Vec<pc::PageInfo>, links: Vec<pc::Link>, outline: Vec<OutlineRow> },
     Rendered { page: usize, gen: i32, w: u32, h: u32, rgba: Vec<u8> },
+    Thumb { page: usize, w: u32, h: u32, rgba: Vec<u8> },
+    Text { page: usize, text: Arc<pc::PageText> },
+    Found { id: i32, hits: Vec<Hit>, done: bool },
     Failed(String),
+}
+
+fn flatten_outline(items: &[pc::OutlineItem], depth: i32, out: &mut Vec<OutlineRow>) {
+    for i in items {
+        if let Some(page) = i.page {
+            out.push(OutlineRow { title: i.title.clone(), page, depth });
+        }
+        flatten_outline(&i.children, depth + 1, out);
+    }
+}
+
+/// The PDF's thread: owns the document, answers with pixels, text, search hits.
+fn pdf_worker(path: PathBuf, rx: Receiver<Req>, reply: impl Fn(Reply) + Send + 'static) {
+    let data = match std::fs::read(&path) {
+        Ok(d) => Arc::new(d),
+        Err(e) => return reply(Reply::Failed(e.to_string())),
+    };
+    let mut password: Option<String> = None;
+    let mut wrong = false;
+    let info = loop {
+        match pc::inspect(data.clone(), password.as_deref()) {
+            Ok(i) => break i,
+            Err(pc::OpenError::NeedsPassword) | Err(pc::OpenError::WrongPassword) => {
+                reply(Reply::NeedsPassword { wrong });
+                loop {
+                    match rx.recv() {
+                        Ok(Req::Password(p)) => {
+                            password = Some(p);
+                            wrong = true;
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => return,
+                    }
+                }
+            }
+            Err(e) => return reply(Reply::Failed(e.to_string())),
+        }
+    };
+    let sizes: Vec<(f32, f32)> = info.pages.iter().map(|p| (p.width, p.height)).collect();
+    reply(Reply::Opened { sizes });
+    let mut outline = Vec::new();
+    flatten_outline(&info.outline, 0, &mut outline);
+    reply(Reply::Info { pages: info.pages.clone(), links: info.links.clone(), outline });
+    let mut config = pc::RenderConfig::default();
+    config.password = password.map(|p| Arc::from(p.as_str()));
+    let mut pr = pc::PageRenderer::new(data.clone(), config.clone());
+    let mut texts: HashMap<usize, Arc<pc::PageText>> = HashMap::new();
+    let mut text_of = |pr: &mut pc::PageRenderer, page: usize| -> Option<Arc<pc::PageText>> {
+        if let Some(t) = texts.get(&page) {
+            return Some(t.clone());
+        }
+        let r = pr.render(pc::RenderRequest { page, kind: pc::RequestKind::Text, scale: 1.0, ..Default::default() });
+        let t = r.text?;
+        texts.insert(page, t.clone());
+        Some(t)
+    };
+    let mut latest_gen = 0;
+    let mut pending: Vec<Req> = Vec::new();
+    loop {
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(r) => pending.push(r),
+                Err(_) => return,
+            }
+        }
+        while let Ok(r) = rx.try_recv() {
+            pending.push(r);
+        }
+        for r in &pending {
+            if let Req::Render { gen, .. } = r {
+                latest_gen = latest_gen.max(*gen);
+            }
+        }
+        // A newer search drops the older ones; the newest page request is answered first.
+        let newest_search = pending.iter().rev().find_map(|r| if let Req::Search { id, .. } = r { Some(*id) } else { None });
+        let batch: Vec<Req> = std::mem::take(&mut pending);
+        let mut done = HashSet::new();
+        for r in batch.into_iter().rev() {
+            match r {
+                Req::Render { page, scale, gen } => {
+                    if gen < latest_gen || !done.insert(("r", page)) {
+                        continue;
+                    }
+                    let out = pr.render(pc::RenderRequest { page, kind: pc::RequestKind::Pixels, scale, tag: gen as u64, ..Default::default() });
+                    if out.error.is_none() && out.width > 0 {
+                        reply(Reply::Rendered { page, gen, w: out.width, h: out.height, rgba: out.rgba.as_ref().to_vec() });
+                    }
+                }
+                Req::Thumb { page, width } => {
+                    if !done.insert(("t", page)) {
+                        continue;
+                    }
+                    let pw = info.pages.get(page).map(|p| p.width).unwrap_or(612.0).max(1.0);
+                    let out = pr.render(pc::RenderRequest { page, kind: pc::RequestKind::Pixels, scale: width / pw, tag: 1 << 40, preview: true, ..Default::default() });
+                    if out.error.is_none() && out.width > 0 {
+                        reply(Reply::Thumb { page, w: out.width, h: out.height, rgba: out.rgba.as_ref().to_vec() });
+                    }
+                }
+                Req::Text { page } => {
+                    if !done.insert(("x", page)) {
+                        continue;
+                    }
+                    if let Some(text) = text_of(&mut pr, page) {
+                        reply(Reply::Text { page, text });
+                    }
+                }
+                Req::Colors(c) => {
+                    config.reading_colors = c;
+                    pr = pc::PageRenderer::new(data.clone(), config.clone());
+                }
+                Req::Password(_) => {}
+                Req::Search { query, id } => {
+                    if Some(id) != newest_search {
+                        continue;
+                    }
+                    let mut hits = Vec::new();
+                    for page in 0..info.pages.len() {
+                        // Anything newer waiting ends this search.
+                        if let Ok(next) = rx.try_recv() {
+                            let stop = matches!(next, Req::Search { .. });
+                            pending.push(next);
+                            if stop {
+                                break;
+                            }
+                        }
+                        let Some(t) = text_of(&mut pr, page) else { continue };
+                        for range in t.find(&query) {
+                            hits.push(Hit { page, rects: t.line_rects(range) });
+                        }
+                        if page % 16 == 15 {
+                            reply(Reply::Found { id, hits: std::mem::take(&mut hits), done: false });
+                        }
+                    }
+                    reply(Reply::Found { id, hits, done: true });
+                }
+            }
+        }
+    }
 }
 
 fn natural_key(s: &str) -> Vec<(String, u64)> {
@@ -103,48 +269,7 @@ fn is_picture(name: &str) -> bool {
 fn renderer(path: PathBuf, rx: Receiver<Req>, reply: impl Fn(Reply) + Send + 'static) {
     std::thread::spawn(move || {
         match kind_of(&path) {
-            "PDF" => {
-                let data = match std::fs::read(&path) {
-                    Ok(d) => d,
-                    Err(e) => return reply(Reply::Failed(e.to_string())),
-                };
-                let pdf = match hayro::hayro_syntax::Pdf::new(data) {
-                    Ok(p) => p,
-                    Err(e) => return reply(Reply::Failed(format!("Not a PDF this can read ({e:?}) — it may be password-protected"))),
-                };
-                let pages = pdf.pages();
-                let sizes: Vec<(f32, f32)> = pages.iter().map(|p| { let (w, h) = p.render_dimensions(); (w, h) }).collect();
-                reply(Reply::Opened { sizes });
-                let cache = hayro::RenderCache::new();
-                let settings = hayro::hayro_interpret::InterpreterSettings::default();
-                let rs = hayro::RenderSettings::default();
-                let mut latest_gen = 0;
-                while let Ok(first) = rx.recv() {
-                    // Everything waiting, newest zoom first.
-                    let mut batch = vec![first];
-                    while let Ok(r) = rx.try_recv() {
-                        batch.push(r);
-                    }
-                    for Req::Render { gen, .. } in &batch {
-                        latest_gen = latest_gen.max(*gen);
-                    }
-                    let mut done = HashSet::new();
-                    for Req::Render { page, scale, gen } in batch.into_iter().rev() {
-                        if gen < latest_gen || !done.insert(page) {
-                            continue;
-                        }
-                        let Some(p) = pages.get(page) else { continue };
-                        let ps = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
-                        let pix = hayro::render(p, &cache, &settings, &rs, &ps);
-                        let (w, h) = (pix.width() as u32, pix.height() as u32);
-                        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-                        for px in pix.data() {
-                            rgba.extend_from_slice(&[px.r, px.g, px.b, 255]);
-                        }
-                        reply(Reply::Rendered { page, gen, w, h, rgba });
-                    }
-                }
-            }
+            "PDF" => pdf_worker(path, rx, reply),
             "Comic" => {
                 let f = match std::fs::File::open(&path) {
                     Ok(f) => f,
@@ -178,7 +303,7 @@ fn renderer(path: PathBuf, rx: Receiver<Req>, reply: impl Fn(Reply) + Send + 'st
                         batch.push(r);
                     }
                     let mut done = HashSet::new();
-                    for Req::Render { page, gen, .. } in batch.into_iter().rev() {
+                    for (page, gen) in batch.into_iter().rev().filter_map(|r| if let Req::Render { page, gen, .. } = r { Some((page, gen)) } else { None }) {
                         if !done.insert(page) {
                             continue;
                         }
@@ -351,6 +476,27 @@ struct App {
     recents: RefCell<Vec<Seen>>,
     toast_timer: slint::Timer,
     last_width: RefCell<f32>,
+    pages_info: RefCell<Vec<pc::PageInfo>>,
+    links: RefCell<Vec<pc::Link>>,
+    texts: RefCell<HashMap<usize, Arc<pc::PageText>>>,
+    asked: RefCell<HashSet<usize>>,
+    /// The selected text: page, first and last glyph.
+    sel: RefCell<Option<(usize, usize, usize)>>,
+    drag: RefCell<Option<Drag>>,
+    click: RefCell<(std::time::Instant, usize, f32, f32, u8)>,
+    hits: RefCell<Vec<Hit>>,
+    cur_hit: RefCell<usize>,
+    search_id: RefCell<i32>,
+    lit: RefCell<HashSet<usize>>,
+    thumbs_held: RefCell<Vec<usize>>,
+}
+
+struct Drag {
+    page: usize,
+    anchor: usize,
+    moved: bool,
+    count: u8,
+    down: (f32, f32),
 }
 
 thread_local! {
@@ -448,6 +594,20 @@ impl App {
             return;
         }
         g.set_mode("loading".into());
+        self.texts.borrow_mut().clear();
+        self.asked.borrow_mut().clear();
+        *self.sel.borrow_mut() = None;
+        *self.drag.borrow_mut() = None;
+        self.hits.borrow_mut().clear();
+        self.lit.borrow_mut().clear();
+        self.thumbs_held.borrow_mut().clear();
+        self.links.borrow_mut().clear();
+        self.pages_info.borrow_mut().clear();
+        g.set_outline(ModelRc::default());
+        g.set_thumbs(ModelRc::default());
+        g.set_need_password(false);
+        g.set_finding(false);
+        g.set_find_status("".into());
         let (tx, rx) = channel();
         *self.doc.borrow_mut() = Some(Doc { path: path.clone(), sizes: vec![], tx: Some(tx), chapters: vec![] });
         self.held.borrow_mut().clear();
@@ -482,10 +642,57 @@ impl App {
                 g.set_error(e.into());
                 g.set_mode("error".into());
             }
+            Reply::NeedsPassword { wrong } => {
+                g.set_wrong_password(wrong);
+                g.set_need_password(true);
+            }
+            Reply::Info { pages, links, outline } => {
+                let rows: Vec<Thumb> = pages.iter().enumerate().map(|(i, p)| Thumb { index: i as i32, image: Image::default(), ready: false, label: p.label.clone().into() }).collect();
+                g.set_thumbs(ModelRc::new(VecModel::from(rows)));
+                g.set_outline(ModelRc::new(VecModel::from(outline.into_iter().map(|o| Outl { title: o.title.into(), page: o.page as i32, depth: o.depth }).collect::<Vec<_>>())));
+                *self.pages_info.borrow_mut() = pages;
+                *self.links.borrow_mut() = links;
+            }
+            Reply::Thumb { page, w, h, rgba } => {
+                let thumbs = g.get_thumbs();
+                let Some(mut row) = thumbs.row_data(page) else { return };
+                row.image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h));
+                row.ready = true;
+                thumbs.set_row_data(page, row);
+                let cur = g.get_current().max(0) as usize;
+                let mut held = self.thumbs_held.borrow_mut();
+                held.retain(|p| *p != page);
+                held.push(page);
+                for p in held.iter().copied().filter(|p| p.abs_diff(cur) > 40).collect::<Vec<_>>() {
+                    if let Some(mut r) = thumbs.row_data(p) {
+                        r.image = Image::default();
+                        r.ready = false;
+                        thumbs.set_row_data(p, r);
+                    }
+                }
+                held.retain(|p| p.abs_diff(cur) <= 40);
+            }
+            Reply::Text { page, text } => {
+                self.texts.borrow_mut().insert(page, text);
+            }
+            Reply::Found { id, hits, done } => {
+                if id != *self.search_id.borrow() {
+                    return;
+                }
+                let first = self.hits.borrow().is_empty() && !hits.is_empty();
+                self.hits.borrow_mut().extend(hits);
+                self.find_status(done);
+                self.refresh_highlights();
+                if first {
+                    *self.cur_hit.borrow_mut() = 0;
+                    self.show_hit();
+                }
+            }
             Reply::Opened { sizes } => {
                 if let Some(d) = self.doc.borrow_mut().as_mut() {
                     d.sizes = sizes;
                 }
+                g.set_need_password(false);
                 g.set_page_count(self.doc.borrow().as_ref().map(|d| d.sizes.len()).unwrap_or(0) as i32);
                 g.set_mode("pages".into());
                 self.relayout();
@@ -568,12 +775,16 @@ impl App {
                     image: prev.as_ref().map(|p| p.image.clone()).unwrap_or_default(),
                     ready: false,
                     gen,
+                    highlights: ModelRc::default(),
                 }
             })
             .collect();
         g.set_pages(ModelRc::new(VecModel::from(rows)));
         g.set_zoom(zoom);
         g.set_fit(fit.into());
+        drop(doc);
+        self.lit.borrow_mut().clear();
+        self.refresh_highlights();
     }
 
     fn need(&self, page: i32, gen: i32) {
@@ -584,7 +795,221 @@ impl App {
         let scale = *self.zoom.borrow() * PX_PER_PT * ui.window().scale_factor();
         if let Some(tx) = self.doc.borrow().as_ref().and_then(|d| d.tx.clone()) {
             let _ = tx.send(Req::Render { page: page.max(0) as usize, scale, gen });
+            let page = page.max(0) as usize;
+            if self.doc_is_pdf() && self.asked.borrow_mut().insert(page) {
+                let _ = tx.send(Req::Text { page });
+            }
         }
+    }
+
+    fn doc_is_pdf(&self) -> bool {
+        self.doc.borrow().as_ref().is_some_and(|d| kind_of(&d.path) == "PDF")
+    }
+
+    fn send(&self, r: Req) {
+        if let Some(tx) = self.doc.borrow().as_ref().and_then(|d| d.tx.clone()) {
+            let _ = tx.send(r);
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        *self.zoom.borrow() * PX_PER_PT
+    }
+
+    /// Selected text and find matches, drawn on the pages.
+    fn refresh_highlights(&self) {
+        let ui = self.ui();
+        let g = ui.global::<Docs>();
+        let k = self.scale();
+        let mut by_page: HashMap<usize, Vec<Hl>> = HashMap::new();
+        let hl = |r: &[f32; 4], kind: i32| Hl { x: r[0] * k, y: r[1] * k, w: (r[2] - r[0]) * k, h: (r[3] - r[1]) * k, kind };
+        if let Some((page, a, b)) = *self.sel.borrow() {
+            if let Some(t) = self.texts.borrow().get(&page) {
+                for r in t.line_rects(a..b + 1) {
+                    by_page.entry(page).or_default().push(hl(&r, 0));
+                }
+            }
+        }
+        let cur = *self.cur_hit.borrow();
+        for (i, h) in self.hits.borrow().iter().enumerate() {
+            for r in &h.rects {
+                by_page.entry(h.page).or_default().push(hl(r, if i == cur { 2 } else { 1 }));
+            }
+        }
+        g.set_has_selection(self.sel.borrow().is_some());
+        let pages = g.get_pages();
+        let mut lit = self.lit.borrow_mut();
+        let touched: HashSet<usize> = by_page.keys().copied().chain(lit.iter().copied()).collect();
+        for p in touched {
+            if let Some(mut row) = pages.row_data(p) {
+                row.highlights = ModelRc::new(VecModel::from(by_page.remove(&p).unwrap_or_default()));
+                pages.set_row_data(p, row);
+            }
+        }
+        *lit = self.hits.borrow().iter().map(|h| h.page).chain(self.sel.borrow().map(|s| s.0)).collect();
+    }
+
+    fn find_status(&self, done: bool) {
+        let n = self.hits.borrow().len();
+        let cur = *self.cur_hit.borrow();
+        let text = if n == 0 { if done { "None".to_string() } else { "…".to_string() } } else { format!("{} of {}{}", cur + 1, n, if done { "" } else { "+" }) };
+        self.ui().global::<Docs>().set_find_status(text.into());
+    }
+
+    fn show_hit(&self) {
+        let hits = self.hits.borrow();
+        let Some(h) = hits.get(*self.cur_hit.borrow()) else { return };
+        let y = h.rects.first().map(|r| r[1]).unwrap_or(0.0) * self.scale();
+        self.ui().invoke_scroll_to(h.page as i32, y);
+    }
+
+    fn find(&self, query: &str) {
+        self.hits.borrow_mut().clear();
+        *self.cur_hit.borrow_mut() = 0;
+        *self.search_id.borrow_mut() += 1;
+        let id = *self.search_id.borrow();
+        if query.trim().is_empty() {
+            self.ui().global::<Docs>().set_find_status("".into());
+            self.refresh_highlights();
+            return;
+        }
+        self.find_status(false);
+        self.refresh_highlights();
+        self.send(Req::Search { query: query.trim().to_string(), id });
+    }
+
+    fn find_step(&self, d: i32) {
+        let n = self.hits.borrow().len();
+        if n == 0 {
+            return;
+        }
+        let cur = *self.cur_hit.borrow() as i32;
+        *self.cur_hit.borrow_mut() = (cur + d).rem_euclid(n as i32) as usize;
+        self.find_status(true);
+        self.refresh_highlights();
+        self.show_hit();
+    }
+
+    /// A press on a page: where a selection starts (a double press takes the word, a triple the line).
+    fn sel_down(&self, page: usize, x: f32, y: f32) {
+        if !self.doc_is_pdf() {
+            return;
+        }
+        let k = self.scale();
+        let (px, py) = (x / k, y / k);
+        let count = {
+            let mut c = self.click.borrow_mut();
+            let again = c.0.elapsed() < Duration::from_millis(450) && c.1 == page && (c.2 - px).abs() < 4.0 && (c.3 - py).abs() < 4.0;
+            let n = if again { c.4 % 3 + 1 } else { 1 };
+            *c = (std::time::Instant::now(), page, px, py, n);
+            n
+        };
+        *self.sel.borrow_mut() = None;
+        *self.drag.borrow_mut() = None;
+        let texts = self.texts.borrow();
+        if let Some(t) = texts.get(&page) {
+            if let Some(i) = t.nearest(px, py) {
+                let range = match count {
+                    2 => t.word_at(i),
+                    3 => t.line_at(i),
+                    _ => None,
+                };
+                if let Some((a, b)) = range {
+                    *self.sel.borrow_mut() = Some((page, a, b));
+                }
+                *self.drag.borrow_mut() = Some(Drag { page, anchor: i, moved: false, count, down: (px, py) });
+            }
+        }
+        drop(texts);
+        self.refresh_highlights();
+    }
+
+    fn sel_move(&self, page: usize, x: f32, y: f32) {
+        let k = self.scale();
+        let (px, py) = (x / k, y / k);
+        let mut d = self.drag.borrow_mut();
+        let Some(d) = d.as_mut() else { return };
+        if d.page != page || d.count != 1 {
+            return;
+        }
+        if !d.moved && (d.down.0 - px).abs() + (d.down.1 - py).abs() < 3.0 {
+            return;
+        }
+        d.moved = true;
+        let head = self.texts.borrow().get(&page).and_then(|t| t.nearest(px, py));
+        if let Some(h) = head {
+            *self.sel.borrow_mut() = Some((page, d.anchor.min(h), d.anchor.max(h)));
+        }
+        drop(d);
+        self.refresh_highlights();
+    }
+
+    /// Released: a press that did not move is a click, which follows a link.
+    fn sel_up(&self, page: usize, x: f32, y: f32) {
+        let Some(d) = self.drag.borrow_mut().take() else { return };
+        if d.moved || d.count != 1 {
+            return;
+        }
+        let k = self.scale();
+        let (px, py) = (x / k, y / k);
+        let target = {
+            let infos = self.pages_info.borrow();
+            let Some(info) = infos.get(page) else { return };
+            let [ux, uy] = info.view_to_user(px, py);
+            self.links.borrow().iter().find(|l| l.page == page && l.contains(ux, uy)).map(|l| l.target.clone())
+        };
+        match target {
+            Some(pc::LinkTarget::Page(p, _)) => self.ui().invoke_go_to(p as i32),
+            Some(pc::LinkTarget::Uri(u)) if u.starts_with("http") || u.starts_with("mailto:") => {
+                let _ = std::process::Command::new("xdg-open").arg(u).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            }
+            _ => {}
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let (page, a, b) = (*self.sel.borrow())?;
+        let texts = self.texts.borrow();
+        let t = texts.get(&page)?;
+        Some(t.text_of(a..b + 1)).filter(|s| !s.trim().is_empty())
+    }
+
+    fn copy_selection(&self) {
+        let Some(text) = self.selected_text() else { return };
+        let child = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        if let Ok(mut c) = child {
+            use std::io::Write;
+            if let Some(mut si) = c.stdin.take() {
+                let _ = si.write_all(text.as_bytes());
+            }
+            self.toast("Copied");
+        }
+    }
+
+    fn select_page(&self) {
+        let page = self.ui().global::<Docs>().get_current().max(0) as usize;
+        let n = self.texts.borrow().get(&page).map(|t| t.glyphs.len()).unwrap_or(0);
+        if n > 0 {
+            *self.sel.borrow_mut() = Some((page, 0, n - 1));
+            self.refresh_highlights();
+        }
+    }
+
+    fn set_look(&self, look: &str) {
+        let colors = match look {
+            "dark" => pc::ReadingColors::WHITE_ON_BLACK,
+            "sepia" => pc::ReadingColors::parse("custom", Some("#43362a"), Some("#f1e6cf"), None, None).unwrap_or_default(),
+            _ => pc::ReadingColors::default(),
+        };
+        self.ui().global::<Docs>().set_look(look.into());
+        self.send(Req::Colors(colors));
+        self.relayout();
+        // Pages in the sidebar are drawn again in the new colours.
+        let g = self.ui();
+        let thumbs = g.global::<Docs>().get_thumbs();
+        let rows: Vec<Thumb> = thumbs.iter().map(|t| Thumb { image: Image::default(), ready: false, ..t }).collect();
+        self.thumbs_held.borrow_mut().clear();
+        g.global::<Docs>().set_thumbs(ModelRc::new(VecModel::from(rows)));
     }
 
     fn show_chapter(&self, i: i32) {
@@ -614,6 +1039,18 @@ fn main() {
         recents: RefCell::new(load_recents()),
         toast_timer: slint::Timer::default(),
         last_width: RefCell::new(0.0),
+        pages_info: RefCell::new(Vec::new()),
+        links: RefCell::new(Vec::new()),
+        texts: RefCell::new(HashMap::new()),
+        asked: RefCell::new(HashSet::new()),
+        sel: RefCell::new(None),
+        drag: RefCell::new(None),
+        click: RefCell::new((std::time::Instant::now(), usize::MAX, 0.0, 0.0, 0)),
+        hits: RefCell::new(Vec::new()),
+        cur_hit: RefCell::new(0),
+        search_id: RefCell::new(0),
+        lit: RefCell::new(HashSet::new()),
+        thumbs_held: RefCell::new(Vec::new()),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.show_recents();
@@ -673,6 +1110,41 @@ fn main() {
                 ui.invoke_go_to(cur);
             }
         });
+    });
+    let a = app.clone();
+    g.on_need_thumb(move |p| {
+        let scale = a.ui().window().scale_factor();
+        a.send(Req::Thumb { page: p.max(0) as usize, width: 148.0 * scale });
+    });
+    let a = app.clone();
+    g.on_find(move |q| a.find(q.as_str()));
+    let a = app.clone();
+    g.on_find_step(move |d| a.find_step(d));
+    let a = app.clone();
+    g.on_submit_password(move |p| {
+        a.ui().global::<Docs>().set_need_password(false);
+        a.send(Req::Password(p.to_string()));
+    });
+    let a = app.clone();
+    g.on_set_look(move |l| a.set_look(l.as_str()));
+    let a = app.clone();
+    g.on_sel_down(move |p, x, y| a.sel_down(p.max(0) as usize, x, y));
+    let a = app.clone();
+    g.on_sel_move(move |p, x, y| a.sel_move(p.max(0) as usize, x, y));
+    let a = app.clone();
+    g.on_sel_up(move |p, x, y| a.sel_up(p.max(0) as usize, x, y));
+    let a = app.clone();
+    g.on_copy_selection(move || a.copy_selection());
+    let a = app.clone();
+    g.on_select_page(move || a.select_page());
+    let a = app.clone();
+    g.on_close(move || {
+        a.remember();
+        *a.doc.borrow_mut() = None;
+        let ui = a.ui();
+        let g = ui.global::<Docs>();
+        g.set_need_password(false);
+        g.set_mode("start".into());
     });
     let a = app.clone();
     g.on_scrolled(move |_| a.remember());

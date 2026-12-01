@@ -7,7 +7,7 @@ description = "Documents for Hyprshell: PDFs, comics and e-books"
 [dependencies]
 hyprshell-kit = { workspace = true }
 slint = { workspace = true }
-hayro = "0.8"
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", rev = "4cf59f81c27132d1a270ca107d26c726b0323459" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
 serde = { version = "1", features = ["derive"] }
