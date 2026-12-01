@@ -1,0 +1,33 @@
+#[path = "../engine.rs"]
+mod engine;
+use futures::StreamExt;
+fn main() {
+    let url = std::env::args().nth(1).unwrap_or("https://example.com".into());
+    let resize = std::env::args().nth(2).is_some();
+    let (e, mut rx) = engine::start();
+    e.send(engine::Cmd::New { id: 1, url: Some(url), w: 1000, h: 700, scale: 1.0 });
+    if resize {
+        let e2 = e.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(std::env::var("RESIZE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500)));
+            e2.send(engine::Cmd::Resize { id: 1, w: 1296, h: 885, scale: 1.0 });
+        });
+    }
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let n2 = n.clone();
+    std::thread::spawn(move || {
+        for t in 1..=7 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            println!("t={}s frames {}", t * 2, n2.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        std::process::exit(0);
+    });
+    futures::executor::block_on(async {
+        while let Some(ev) = rx.next().await {
+            if let engine::Ev::Frame(id) = ev {
+                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = e.take_frame(id);
+            }
+        }
+    });
+}
