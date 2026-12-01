@@ -7,6 +7,7 @@ mod bookmarks;
 mod bookmarks_ui;
 mod devtools;
 mod downloads;
+mod downloads_page;
 mod dt;
 mod history;
 mod keys;
@@ -150,6 +151,8 @@ struct Tab {
     internal: bool,
     /// An internal page that is a PDF.
     pdf: bool,
+    /// Which of the browser's own pages this is: 1 Passwords, 2 Downloads (0 neither).
+    page: u8,
     /// Making sound; and silenced by hand.
     audio: bool,
     muted: bool,
@@ -252,6 +255,8 @@ struct Browser {
     capture: Option<&'static str>,
     downloads: Vec<downloads::Dl>,
     dl_open: bool,
+    dlp_open: bool,
+    dl_search: Entity<TextInput>,
     bookmarks: bookmarks::Bookmarks,
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
@@ -263,7 +268,8 @@ struct Browser {
     pw_items: Vec<passwords::Login>,
     pw_reveal: std::collections::HashSet<(String, String)>,
     pw_search: Entity<TextInput>,
-    pw_add: Option<passwords_ui::PwAdd>,
+    pw_edit: Option<passwords_ui::PwEdit>,
+    pw_filter: u8,
     pw_never: std::collections::HashSet<String>,
     pw_last: Option<(std::time::Instant, String, String, String)>,
     want_pw_focus: bool,
@@ -320,7 +326,7 @@ fn icon_file(host: &str) -> String {
     host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
 
-fn config_dir() -> std::path::PathBuf {
+pub fn config_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     std::path::Path::new(&home).join(".config/hyprshell-browser-wpe")
 }
@@ -385,6 +391,7 @@ impl Browser {
         let (s_home, s_dir, s_custom) = (mk(cx, "https://example.com"), mk(cx, "~/Downloads"), mk(cx, "https://example.com/?q=%s"));
         let bm_search = mk(cx, "Search bookmarks");
         let pw_search = mk(cx, "Search passwords");
+        let dl_search = mk(cx, "Search downloads");
         let bm_new_folder = mk(cx, "Folder name");
         let (engine, rx) = engine::start();
         let me = Browser {
@@ -407,8 +414,10 @@ impl Browser {
             dock_drag: false,
             keymap: keys::Keymap::load(),
             capture: None,
-            downloads: vec![],
+            downloads: downloads::load(),
             dl_open: false,
+            dlp_open: false,
+            dl_search,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
             pdfs: HashMap::new(),
@@ -419,7 +428,8 @@ impl Browser {
             pw_items: vec![],
             pw_reveal: Default::default(),
             pw_search,
-            pw_add: None,
+            pw_edit: None,
+            pw_filter: 0,
             pw_never: passwords_ui::load_never(),
             pw_last: None,
             want_pw_focus: false,
@@ -653,7 +663,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
     }
 
     /// Start a tab that was waiting.
@@ -678,14 +688,30 @@ impl Browser {
     /// Settings, in a tab of its own: the one that is open, or a new one.
     fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
         self.gear = false;
-        if let Some(t) = self.tabs.iter().find(|t| t.internal && !t.pdf) {
+        if let Some(t) = self.tabs.iter().find(|t| t.internal && !t.pdf && t.page == 0) {
             let id = t.id;
             self.select(id, cx);
             return;
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.select(id, cx);
+    }
+
+    /// One of the browser's own pages in a tab of its own (the one that is open, or a new one).
+    pub fn open_page_tab(&mut self, kind: u8, cx: &mut Context<Self>) {
+        self.gear = false;
+        self.dl_open = false;
+        if let Some(t) = self.tabs.iter().find(|t| t.page == kind) {
+            let id = t.id;
+            self.select(id, cx);
+            return;
+        }
+        let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
         self.select(id, cx);
     }
 
@@ -713,7 +739,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -729,7 +755,10 @@ impl Browser {
             self.engine.send(Cmd::Visible(old, false));
         }
         self.current = id;
-        self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal && !t.pdf);
+        self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal && !t.pdf && t.page == 0);
+        let page = self.tabs.iter().find(|t| t.id == id).map(|t| t.page).unwrap_or(0);
+        self.pw_open = page == 1;
+        self.dlp_open = page == 2;
         self.engine.send(Cmd::Visible(id, true));
         self.engine.send(Cmd::Focus(id, true));
         self.editing = false;
@@ -743,6 +772,12 @@ impl Browser {
         if t.internal {
             // Nothing was running for it.
             self.close_pdf(id, cx);
+            if t.page == 1 {
+                // What was shown of the passwords goes with the page.
+                self.pw_items.clear();
+                self.pw_reveal.clear();
+                self.pw_edit = None;
+            }
             if self.tabs.is_empty() {
                 self.new_tab(None, cx);
             }
@@ -918,7 +953,7 @@ impl Browser {
                 }
             }
             Ev::DlStart { id, name, path } => {
-                self.downloads.push(downloads::Dl { id, name, path, got: 0, total: 0, state: 0, why: String::new() });
+                self.downloads.push(downloads::Dl { id, name, path, got: 0, total: 0, state: 0, why: String::new(), when: now_secs() });
                 // The list opens, as Safari's does, so the start is seen.
                 self.dl_open = true;
                 self.gear = false;
@@ -937,6 +972,7 @@ impl Browser {
                         d.why = why;
                     }
                 }
+                downloads::save(&self.downloads);
             }
             Ev::Clipboard(text) => {
                 if std::env::var("BROWSER_DEBUG").is_ok() {
@@ -960,7 +996,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, pdf: false, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1705,7 +1741,7 @@ impl Browser {
     fn tab_icon(&mut self, private: bool, internal: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
         if internal {
             let t = self.theme;
-            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else { "settings" };
+            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else { "settings" };
             return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
                 .child(icons::icon(glyph, size * 0.66, t.ink2, t.accent, false, false))
                 .into_any_element();
@@ -1960,7 +1996,7 @@ impl Browser {
         let back = self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))).into_any_element();
         let fwd = self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))).into_any_element();
         let reload = self.tool("t_reload", "rotateCw", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Reload(cid))).into_any_element();
-        let dl = (!self.downloads.is_empty()).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx)).into_any_element());
+        let dl = self.downloads.iter().any(|d| d.id < (1u64 << 40)).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx)).into_any_element());
         let gear = self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
             if b.scrim_closed.elapsed() > Duration::from_millis(300) {
                 b.gear = !b.gear;
@@ -2243,6 +2279,7 @@ impl Browser {
             It::Row("New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
             It::Row("Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
+            It::Row("Downloads".into(), self.keymap.hint("downloads_page"), Box::new(|b, cx| b.open_page_tab(2, cx))),
             It::Row("Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
             It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
             It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
@@ -2387,6 +2424,7 @@ impl Browser {
             "reload" => self.engine.send(Cmd::Reload(id)),
             "print" => self.print_page(cx),
             "passwords" => self.pw_need(passwords_ui::PwAction::Manager, cx),
+            "downloads_page" => self.open_page_tab(2, cx),
             "find" if self.pdf_current() => self.pdf_open_find(cx),
             "zoom_in" if self.pdf_current() => self.pdf_zoom(1.15, cx),
             "zoom_out" if self.pdf_current() => self.pdf_zoom(1.0 / 1.15, cx),
@@ -2488,8 +2526,8 @@ impl Browser {
             cx.notify();
             return;
         }
-        if key == "escape" && self.pw_open {
-            if self.pw_add.is_some() { self.pw_add = None; } else { self.pw_open = false; self.want_page = true; }
+        if key == "escape" && self.pw_open && self.pw_edit.is_some() {
+            self.pw_edit = None;
             cx.notify();
             return;
         }
@@ -2625,7 +2663,7 @@ impl Render for Browser {
             let h = if let Some(g) = &self.pw_gate {
                 (!g.face).then(|| g.input.read(cx).focus_handle.clone())
             } else if self.pw_open {
-                Some(match &self.pw_add { Some(a) => a.site.read(cx).focus_handle.clone(), None => self.pw_search.read(cx).focus_handle.clone() })
+                Some(match &self.pw_edit { Some(a) => a.site.read(cx).focus_handle.clone(), None => self.pw_search.read(cx).focus_handle.clone() })
             } else {
                 None
             };
@@ -2785,6 +2823,9 @@ impl Render for Browser {
         }
         if self.pw_open {
             page_overlays.push(self.passwords_view(cx));
+        }
+        if self.dlp_open {
+            page_overlays.push(self.downloads_page(cx));
         }
         if self.finding {
             let input = self.find_input.clone();

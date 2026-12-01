@@ -56,6 +56,7 @@ pub const ACTS: &[Act] = &[
     a("history", "History", "Browser", &["ctrl+h"]),
     a("bookmarks", "Bookmarks", "Browser", &["ctrl+shift+o"]),
     a("passwords", "Passwords", "Browser", &[]),
+    a("downloads_page", "All downloads", "Browser", &["ctrl+shift+j"]),
     a("downloads", "Downloads", "Browser", &["ctrl+j"]),
     a("site_info", "Site information", "Browser", &[]),
     a("menu", "Main menu", "Browser", &[]),

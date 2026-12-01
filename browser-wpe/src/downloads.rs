@@ -1,7 +1,7 @@
 //! The downloads list: a popover under the toolbar's download button, opened when one starts.
 
 use crate::engine::Cmd;
-use crate::{icons, quick, Browser, BAR_H};
+use crate::{downloads, icons, quick, Browser, BAR_H};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 use std::time::Duration;
 
@@ -14,9 +14,47 @@ pub struct Dl {
     /// 0 running, 1 finished, 2 failed (or stopped)
     pub state: u8,
     pub why: String,
+    /// When it started: seconds since 1970.
+    pub when: u64,
 }
 
-fn size(b: u64) -> String {
+fn store_path() -> std::path::PathBuf {
+    crate::config_dir().join("downloads.json")
+}
+
+/// What was downloaded before: finished ones, kept in a file so the full page still has them.
+pub fn load() -> Vec<Dl> {
+    let v: Option<serde_json::Value> = std::fs::read_to_string(store_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
+    v.and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            Some(Dl {
+                // Ids of this run count up from 1; these sit far above them.
+                id: (1u64 << 40) + i as u64,
+                name: e["name"].as_str()?.to_string(),
+                path: e["path"].as_str()?.to_string(),
+                got: e["size"].as_u64().unwrap_or(0),
+                total: e["size"].as_u64().unwrap_or(0),
+                state: 1,
+                why: String::new(),
+                when: e["when"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Keep the finished ones (the newest 400).
+pub fn save(list: &[Dl]) {
+    let done: Vec<&Dl> = list.iter().filter(|d| d.state == 1).collect();
+    let skip = done.len().saturating_sub(400);
+    let v: Vec<serde_json::Value> = done.into_iter().skip(skip).map(|d| serde_json::json!({ "name": d.name, "path": d.path, "size": d.got.max(d.total), "when": d.when })).collect();
+    let _ = std::fs::create_dir_all(crate::config_dir());
+    let _ = std::fs::write(store_path(), serde_json::Value::Array(v).to_string());
+}
+
+pub fn size(b: u64) -> String {
     let f = b as f64;
     if f >= 1e9 {
         format!("{:.1} GB", f / 1e9)
@@ -29,7 +67,7 @@ fn size(b: u64) -> String {
     }
 }
 
-fn open(path: &str) {
+pub fn open(path: &str) {
     let _ = std::process::Command::new("xdg-open").arg(path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
@@ -66,9 +104,11 @@ impl Browser {
         let mut col = div().flex().flex_col().child(
             div().flex().items_center().pb(px(8.0))
                 .child(div().flex_1().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Downloads"))
-                .child(self.dl_pill("dl_clear", "Clear finished", cx, |b, cx| { b.downloads.retain(|d| d.state == 0); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); })),
+                .child(self.dl_pill("dl_all", "Show all", cx, |b, cx| b.open_page_tab(2, cx)))
+                .child(div().w(px(6.0)))
+                .child(self.dl_pill("dl_clear", "Clear finished", cx, |b, cx| { b.downloads.retain(|d| d.state == 0); downloads::save(&b.downloads); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); })),
         );
-        let items: Vec<(u64, String, String, u64, u64, u8, String)> = self.downloads.iter().rev().map(|d| (d.id, d.name.clone(), d.path.clone(), d.got, d.total, d.state, d.why.clone())).collect();
+        let items: Vec<(u64, String, String, u64, u64, u8, String)> = self.downloads.iter().rev().take(6).map(|d| (d.id, d.name.clone(), d.path.clone(), d.got, d.total, d.state, d.why.clone())).collect();
         for (id, name, path, got, total, state, why) in items {
             let status = match state {
                 0 if total > 0 => format!("{} of {}", size(got), size(total)),
@@ -91,7 +131,7 @@ impl Browser {
                     .child(self.dl_pill(&format!("dl_open{id}"), "Open", cx, move |_b, _cx| open(&p1)))
                     .child(self.dl_pill(&format!("dl_dir{id}"), "Show in folder", cx, move |_b, _cx| open(&p2)));
             }
-            actions = actions.child(self.dl_pill(&format!("dl_rm{id}"), "×", cx, move |b, cx| { b.downloads.retain(|d| d.id != id); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); }));
+            actions = actions.child(self.dl_pill(&format!("dl_rm{id}"), "×", cx, move |b, cx| { b.downloads.retain(|d| d.id != id); downloads::save(&b.downloads); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); }));
             col = col.child(
                 div().py(px(9.0)).border_t_1().border_color(t.rule).flex().flex_col().gap(px(6.0))
                     .child(

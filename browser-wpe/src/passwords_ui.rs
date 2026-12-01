@@ -35,7 +35,9 @@ pub struct GateUi {
     pub input: Entity<TextInput>,
 }
 
-pub struct PwAdd {
+/// The form on the page's right: a login being edited, or a new one.
+pub struct PwEdit {
+    pub orig: Option<(String, String)>,
     pub site: Entity<TextInput>,
     pub user: Entity<TextInput>,
     pub pass: Entity<TextInput>,
@@ -182,8 +184,9 @@ impl Browser {
             }
             PwAction::Manager => {
                 self.pw_items = passwords::all();
-                self.pw_open = true;
                 self.pw_reveal.clear();
+                self.pw_edit = None;
+                self.open_page_tab(1, cx);
                 self.want_pw_focus = true;
             }
         }
@@ -332,100 +335,306 @@ impl Browser {
 
     // ── the page that lists them ────────────────────────────────────────
 
-    fn pw_start_add(&mut self, cx: &mut Context<Self>) {
+    fn pw_edit_form(&mut self, existing: Option<Login>, cx: &mut Context<Self>) {
         let t = self.theme;
-        let mk = |cx: &mut Context<Self>, hint: &str, secret: bool| {
-            cx.new(|cx| {
-                let i = TextInput::new(cx, hint, t.ink, t.ink3, t.accent, 13.0);
-                if secret { i.secret() } else { i }
-            })
+        let mk = |cx: &mut Context<Self>, hint: &str, text: &str| {
+            let i = cx.new(|cx| TextInput::new(cx, hint, t.ink, t.ink3, t.accent, 13.0));
+            i.update(cx, |i, cx| i.set_text(text, cx));
+            i
         };
-        self.pw_add = Some(PwAdd { site: mk(cx, "Website (example.com)", false), user: mk(cx, "Username", false), pass: mk(cx, "Password", false) });
-        self.want_pw_focus = true;
+        let (site, user, pass, orig) = match &existing {
+            Some(l) => (l.site.clone(), l.user.clone(), l.password.clone(), Some((l.site.clone(), l.user.clone()))),
+            None => (String::new(), String::new(), String::new(), None),
+        };
+        self.pw_edit = Some(PwEdit { orig, site: mk(cx, "Website (example.com)", &site), user: mk(cx, "Username", &user), pass: mk(cx, "Password", &pass) });
+        self.want_pw_focus = existing.is_none();
         cx.notify();
+    }
+
+    fn pw_import(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("hyprshell-files").arg("--pick").output().ok().filter(|o| o.status.success());
+            let _ = tx.send(out.and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string())).filter(|p| !p.is_empty()));
+        });
+        cx.spawn(async move |this, cx| {
+            let path = rx.await.ok().flatten();
+            let _ = this.update(cx, |b, cx| match path.and_then(|p| std::fs::read_to_string(p).ok()) {
+                Some(text) => {
+                    let n = import_csv(&text);
+                    b.pw_items = passwords::all();
+                    b.say(&if n == 0 { "Nothing to import in that file".to_string() } else { format!("Imported {n} passwords") }, cx);
+                }
+                None => b.say("No file was chosen", cx),
+            });
+        })
+        .detach();
+    }
+
+    fn pw_export(&mut self, cx: &mut Context<Self>) {
+        let dir = std::path::PathBuf::from(self.prefs.downloads_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        let mut path = dir.join("hyprshell-passwords.csv");
+        let mut n = 1;
+        while path.exists() {
+            path = dir.join(format!("hyprshell-passwords ({n}).csv"));
+            n += 1;
+        }
+        let mut out = String::from("name,url,username,password\n");
+        for l in &self.pw_items {
+            out.push_str(&format!("{},{},{},{}\n", csv_field(&l.site), csv_field(&format!("https://{}/", l.site)), csv_field(&l.user), csv_field(&l.password)));
+        }
+        match std::fs::write(&path, out) {
+            Ok(_) => self.say(&format!("Saved {} (plain text: keep it safe)", path.display()), cx),
+            Err(_) => self.say("Couldn't write the file", cx),
+        }
     }
 
     pub fn passwords_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
+        let v = self.springs.enter("e:passwords", 200.0, 0.65) as f32;
+        // Asked again when the check has run out.
+        if !self.pw_unlocked() {
+            let unlock = self.pw_pill("pw_unlock".into(), "Unlock", true, cx, |b, cx| b.pw_need(PwAction::Manager, cx));
+            return div().id("passwords_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(quick(v)).occlude().flex().items_center().justify_center().child(
+                div().flex().flex_col().items_center().gap(px(12.0))
+                    .child(icons::icon("lock", 34.0, t.ink2, t.accent, false, false))
+                    .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Your passwords are locked"))
+                    .child(div().text_size(px(13.0)).text_color(t.ink3).child("Your face or password is asked before they show."))
+                    .child(unlock),
+            ).into_any_element();
+        }
+        // The checkup.
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for l in &self.pw_items {
+            *counts.entry(l.password.as_str()).or_default() += 1;
+        }
+        let reused = |l: &Login| counts.get(l.password.as_str()).copied().unwrap_or(0) > 1;
+        let n_reused = self.pw_items.iter().filter(|l| reused(l)).count();
+        let n_weak = self.pw_items.iter().filter(|l| is_weak(&l.password)).count();
         let q = self.pw_search.read(cx).text().trim().to_lowercase();
-        let items: Vec<(usize, Login)> = self.pw_items.iter().cloned().enumerate().filter(|(_, l)| q.is_empty() || l.site.to_lowercase().contains(&q) || l.user.to_lowercase().contains(&q)).collect();
+        let filter = self.pw_filter;
+        let items: Vec<(usize, Login, bool, bool)> = self
+            .pw_items
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, l)| q.is_empty() || l.site.to_lowercase().contains(&q) || l.user.to_lowercase().contains(&q))
+            .map(|(i, l)| { let r = reused(&l); let w = is_weak(&l.password); (i, l, r, w) })
+            .filter(|(_, _, r, w)| match filter { 1 => *r, 2 => *w, _ => true })
+            .collect();
+        let selected = self.pw_edit.as_ref().and_then(|e| e.orig.clone());
         let mut list = div().flex().flex_col().gap(px(2.0));
         if items.is_empty() {
-            list = list.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if q.is_empty() { "No saved passwords yet. Sign in to a site and the browser will offer to keep it." } else { "Nothing matches." }));
+            list = list.child(div().py(px(50.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if self.pw_items.is_empty() { "No saved passwords yet. Sign in to a site and the browser will offer to keep it." } else { "Nothing matches." }));
         }
-        for (idx, l) in items {
-            let shown = self.pw_reveal.contains(&(l.site.clone(), l.user.clone()));
+        for (idx, l, r, w) in items {
             let key = (l.site.clone(), l.user.clone());
-            let (k1, k2, pw1) = (key.clone(), key.clone(), l.password.clone());
-            let reveal = self.pw_pill(format!("pwr{idx}"), if shown { "Hide" } else { "Show" }, false, cx, move |b, cx| {
-                if !b.pw_reveal.remove(&k1) {
-                    b.pw_reveal.insert(k1.clone());
-                }
-                cx.notify();
-            });
-            let copy = self.pw_pill(format!("pwc{idx}"), "Copy", false, cx, move |b, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(pw1.clone()));
-                b.say("Password copied", cx);
-            });
-            let del = self.pw_pill(format!("pwd{idx}"), "Delete", false, cx, move |b, cx| {
-                passwords::remove(&k2.0, &k2.1);
-                b.pw_items = passwords::all();
-                cx.notify();
-            });
+            let on = selected.as_ref() == Some(&key);
+            let hid: SharedString = format!("pwrow{idx}").into();
+            let hid2 = hid.clone();
+            let over = self.hov(&hid);
+            let l2 = l.clone();
+            let badge = |text: &'static str, bad: bool| div().flex_none().px(px(7.0)).py(px(1.0)).rounded_full().bg(if bad { theme::with_alpha(t.accent, 0.22) } else { t.hover }).text_size(px(10.5)).text_color(if bad { t.accent } else { t.ink3 }).child(text);
             list = list.child(
-                div().h(px(52.0)).px(px(14.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(12.0)).hover(|d| d.bg(t.hover))
-                    .child(icons::icon("lock", 16.0, t.ink3, t.accent, false, false))
+                div().id(hid).h(px(52.0)).px(px(14.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(12.0)).cursor(CursorStyle::PointingHand)
+                    .bg(if on { t.sel } else if over { t.hover } else { gpui::rgba(0) })
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.pw_edit_form(Some(l2.clone()), cx)))
+                    .child(div().size(px(32.0)).flex_none().rounded(px(8.0)).bg(t.sel).flex().items_center().justify_center().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child(l.site.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col()
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(l.site.clone()))
+                            .child(div().flex().items_center().gap(px(8.0)).child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(l.site.clone())).children(r.then(|| badge("Reused", true))).children(w.then(|| badge("Weak", true))))
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(t.ink3).child(if l.user.is_empty() { "No username".to_string() } else { l.user.clone() })),
                     )
-                    .child(div().w(px(180.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(t.ink2).child(if shown { l.password.clone() } else { "••••••••••".into() }))
-                    .child(reveal).child(copy).child(del),
+                    .child(div().w(px(110.0)).text_size(px(11.5)).text_color(t.ink3).child(l.modified.split(' ').next().unwrap_or("").to_string())),
             );
         }
-        let close = self.pw_pill("pw_close".into(), "Done", false, cx, |b, cx| { b.pw_open = false; b.pw_add = None; b.want_page = true; cx.notify(); });
-        let add_btn = self.pw_pill("pw_add".into(), "Add…", false, cx, |b, cx| b.pw_start_add(cx));
+        // Filters.
+        let chip = |this: &mut Browser, id: &str, label: String, f: u8, cx: &mut Context<Browser>| {
+            let on = this.pw_filter == f;
+            let hid: SharedString = id.to_string().into();
+            let hid2 = hid.clone();
+            let over = this.hov(&hid);
+            div().id(hid).h(px(28.0)).px(px(13.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                .bg(if on { t.sel } else if over { t.hover } else { gpui::rgba(0) }).border_1().border_color(if on { t.accent } else { t.rule })
+                .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if on { t.ink } else { t.ink2 })
+                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { b.pw_filter = f; cx.notify(); }))
+                .child(label)
+                .into_any_element()
+        };
+        let total = self.pw_items.len();
+        let c_all = chip(self, "pwf0", format!("All {total}"), 0, cx);
+        let c_re = chip(self, "pwf1", format!("Reused {n_reused}"), 1, cx);
+        let c_weak = chip(self, "pwf2", format!("Weak {n_weak}"), 2, cx);
+        let add_btn = self.pw_pill("pw_add".into(), "Add…", false, cx, |b, cx| b.pw_edit_form(None, cx));
+        let imp = self.pw_pill("pw_imp".into(), "Import…", false, cx, |b, cx| b.pw_import(cx));
+        let exp = self.pw_pill("pw_exp".into(), "Export…", false, cx, |b, cx| b.pw_export(cx));
+        let lock = self.pw_pill("pw_lock".into(), "Lock now", false, cx, |b, cx| {
+            b.pw_until = None;
+            b.pw_items.clear();
+            b.pw_edit = None;
+            cx.notify();
+        });
         let search = self.pw_search.clone();
-        let mut head = div().px(px(24.0)).pt(px(22.0)).pb(px(12.0)).flex().items_center().gap(px(8.0)).flex_wrap()
-            .child(div().flex_1().min_w(px(160.0)).text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Passwords"))
+        let head = div().px(px(24.0)).pt(px(22.0)).pb(px(10.0)).flex().items_center().gap(px(8.0)).flex_wrap()
+            .child(div().flex_1().min_w(px(160.0)).flex().flex_col().gap(px(2.0))
+                .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Passwords"))
+                .child(div().text_size(px(12.0)).text_color(t.ink3).child("Kept in your login keyring, behind your face or password")))
             .child(div().w(px(220.0)).h(px(32.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.hover).border_1().border_color(t.edge).flex().items_center().child(search))
-            .child(add_btn).child(close);
-        let mut body = div().id("pw_list").flex_1().min_h_0().overflow_y_scroll().px(px(18.0)).pb(px(24.0));
-        if let Some(a) = self.pw_add.as_ref() {
-            let (site, user, pass) = (a.site.clone(), a.user.clone(), a.pass.clone());
+            .child(add_btn).child(imp).child(exp).child(lock);
+        let chips = div().px(px(24.0)).pb(px(10.0)).flex().items_center().gap(px(8.0)).child(c_all).child(c_re).child(c_weak);
+        let list_pane = div().id("pw_list").flex_1().min_w_0().h_full().overflow_y_scroll().px(px(18.0)).pb(px(24.0)).child(list);
+        let mut cols = div().flex_1().min_h_0().flex().child(list_pane);
+        // The form for the one picked, or a new one.
+        if let Some(e) = self.pw_edit.as_ref() {
+            let (site, user, pass, orig) = (e.site.clone(), e.user.clone(), e.pass.clone(), e.orig.clone());
             let gen = self.pw_pill("pw_gen".into(), "Make one up", false, cx, |b, cx| {
-                if let Some(a) = b.pw_add.as_ref() {
+                if let Some(e) = b.pw_edit.as_ref() {
                     let g = passwords::generate(20);
-                    a.pass.update(cx, |i, cx| i.set_text(&g, cx));
+                    e.pass.update(cx, |i, cx| i.set_text(&g, cx));
                 }
             });
-            let save = self.pw_pill("pw_add_save".into(), "Save", true, cx, |b, cx| {
-                let Some(a) = b.pw_add.as_ref() else { return };
-                let (s, u, p) = (passwords::site_of(&a.site.read(cx).text()), a.user.read(cx).text(), a.pass.read(cx).text());
-                if passwords::save(&s, u.trim(), &p) {
+            let save = self.pw_pill("pw_edit_save".into(), "Save", true, cx, |b, cx| {
+                let Some(e) = b.pw_edit.as_ref() else { return };
+                let (s, u, p) = (passwords::site_of(&e.site.read(cx).text()), e.user.read(cx).text().trim().to_string(), e.pass.read(cx).text());
+                let orig = e.orig.clone();
+                if passwords::save(&s, &u, &p) {
+                    // Renamed: the old one goes.
+                    if let Some((os, ou)) = orig {
+                        if os != s || ou != u {
+                            passwords::remove(&os, &ou);
+                        }
+                    }
                     b.pw_items = passwords::all();
-                    b.pw_add = None;
+                    b.pw_edit = None;
                     b.say("Saved to your keyring", cx);
                 } else {
                     b.say("Needs a website and a password", cx);
                 }
             });
-            let cancel = self.pw_pill("pw_add_x".into(), "Cancel", false, cx, |b, cx| { b.pw_add = None; cx.notify(); });
-            let field = |i: Entity<TextInput>| div().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(i);
-            body = body.child(
-                div().mb(px(10.0)).p(px(14.0)).rounded(px(t.r_sm + 2.0)).bg(t.dialog).border_1().border_color(t.edge).flex().flex_col().gap(px(10.0))
-                    .child(field(site)).child(field(user)).child(field(pass))
-                    .child(div().flex().gap(px(8.0)).child(gen).child(div().flex_1()).child(cancel).child(save)),
-            );
+            let close = self.pw_pill("pw_edit_x".into(), "Close", false, cx, |b, cx| { b.pw_edit = None; cx.notify(); });
+            let (cu, cp, os) = (user.clone(), pass.clone(), site.clone());
+            let copy_u = self.pw_pill("pw_cu".into(), "Copy username", false, cx, move |b, cx| { let u = cu.read(cx).text(); cx.write_to_clipboard(gpui::ClipboardItem::new_string(u)); b.say("Username copied", cx); });
+            let copy_p = self.pw_pill("pw_cp".into(), "Copy password", false, cx, move |b, cx| { let p = cp.read(cx).text(); cx.write_to_clipboard(gpui::ClipboardItem::new_string(p)); b.say("Password copied", cx); });
+            let open_site = self.pw_pill("pw_os".into(), "Open site", false, cx, move |b, cx| { let s = os.read(cx).text(); if !s.trim().is_empty() { b.new_tab(Some(format!("https://{}/", s.trim())), cx); } });
+            let field = |label: &str, i: Entity<TextInput>| div().flex().flex_col().gap(px(5.0)).child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink3).child(label.to_uppercase())).child(div().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(i));
+            let mut form = div().w(px(360.0)).h_full().flex_none().border_l_1().border_color(t.rule).p(px(18.0)).flex().flex_col().gap(px(14.0))
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(if orig.is_some() { "Edit login" } else { "New login" }))
+                .child(field("Website", site)).child(field("Username", user)).child(field("Password", pass))
+                .child(div().flex().gap(px(8.0)).flex_wrap().child(gen).child(copy_u).child(copy_p).child(open_site));
+            if let Some((os, ou)) = orig.clone() {
+                let del = self.pw_pill("pw_del".into(), "Delete", false, cx, move |b, cx| {
+                    passwords::remove(&os, &ou);
+                    b.pw_items = passwords::all();
+                    b.pw_edit = None;
+                    b.say("Deleted", cx);
+                });
+                form = form.child(div().flex().gap(px(8.0)).child(del).child(div().flex_1()).child(close).child(save));
+            } else {
+                form = form.child(div().flex().gap(px(8.0)).child(div().flex_1()).child(close).child(save));
+            }
+            cols = cols.child(form);
         }
-        head = head.mb(px(0.0));
-        let body = body.child(list);
-        let v = self.springs.enter("e:passwords", 200.0, 0.65) as f32;
-        let _ = MouseButton::Left;
-        div().id("passwords_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(quick(v)).occlude().flex().flex_col().child(head).child(body).into_any_element()
+        div().id("passwords_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(quick(v)).occlude().flex().flex_col().child(head).child(chips).child(cols).into_any_element()
     }
+}
+
+fn is_weak(p: &str) -> bool {
+    let low = p.to_lowercase();
+    const COMMON: &[&str] = &["password", "123456", "12345678", "qwerty", "letmein", "welcome", "admin", "iloveyou", "abc123", "monkey", "dragon", "111111", "123123", "passw0rd", "secret"];
+    p.chars().count() < 8 || COMMON.iter().any(|c| low.contains(c)) || p.chars().all(|c| c.is_ascii_digit()) && p.len() < 12 || p.chars().collect::<std::collections::HashSet<_>>().len() <= 2
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+}
+
+/// Rows of a CSV file, fields unquoted.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = vec![];
+    let mut row = vec![];
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => row.push(std::mem::take(&mut field)),
+            ('\n', false) => {
+                row.push(std::mem::take(&mut field));
+                if row.iter().any(|f| !f.is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+            }
+            ('\r', false) => {}
+            _ => field.push(c),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Passwords from a file Chrome, Firefox or Safari wrote (or this browser's own): how many were new.
+fn import_csv(text: &str) -> usize {
+    let rows = parse_csv(text);
+    let Some(head) = rows.first() else { return 0 };
+    let col = |names: &[&str]| head.iter().position(|h| names.contains(&h.trim().to_lowercase().as_str()));
+    let (Some(ci_url), Some(ci_pass)) = (col(&["url", "origin", "website", "login_uri", "name"]), col(&["password", "login_password"])) else { return 0 };
+    let ci_user = col(&["username", "login", "user", "login_username"]);
+    let mut n = 0;
+    for r in rows.iter().skip(1) {
+        let (Some(url), Some(pass)) = (r.get(ci_url), r.get(ci_pass)) else { continue };
+        let user = ci_user.and_then(|i| r.get(i)).cloned().unwrap_or_default();
+        let host = url.trim().trim_start_matches("https://").trim_start_matches("http://").split(['/', '?', '#']).next().unwrap_or("");
+        let host = host.split('@').last().unwrap_or(host);
+        let site = passwords::site_of(host);
+        if site.is_empty() || pass.is_empty() {
+            continue;
+        }
+        if passwords::save(&site, &user, pass) {
+            n += 1;
+        }
+    }
+    n
 }
 
 #[allow(dead_code)]
 fn _unused(_: MouseDownEvent) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_quoted_csv() {
+        let rows = parse_csv("name,url,username,password\nx.test,\"https://x.test/a,b\",bob,\"pa\"\"ss,1\"\r\n\n");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], vec!["x.test", "https://x.test/a,b", "bob", "pa\"ss,1"]);
+        assert_eq!(csv_field("pa\"ss,1"), "\"pa\"\"ss,1\"");
+    }
+
+    #[test]
+    fn weak_and_strong() {
+        assert!(is_weak("password1"));
+        assert!(is_weak("abc"));
+        assert!(is_weak("1234567890"));
+        assert!(!is_weak("Tr0ub4dor&3-long-Passphrase"));
+    }
+}

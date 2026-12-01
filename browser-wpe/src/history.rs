@@ -4,7 +4,7 @@ use crate::engine::Cmd;
 use crate::{now_secs, quick, save_history, web, Browser};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, SharedString, Window};
 
-fn day_label(secs: u64) -> String {
+pub fn day_label(secs: u64) -> String {
     if secs == 0 {
         return "Earlier".into();
     }
@@ -21,7 +21,7 @@ fn day_label(secs: u64) -> String {
     }
 }
 
-fn clock(secs: u64) -> String {
+pub fn clock(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
