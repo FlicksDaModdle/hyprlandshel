@@ -191,6 +191,8 @@ pub enum Ev {
     /// The page's certificate: who issued it, when it ends, whether WebKit found it faulty. None for http.
     SiteInfo { id: u64, issuer: String, expires: String, faulty: bool, has_cert: bool },
     SiteCookies { id: u64, count: u32 },
+    /// The site's icon, RGBA, `w` × `h`.
+    Favicon { id: u64, w: u32, h: u32, rgba: Vec<u8> },
     /// The page asked to close itself (window.close()).
     CloseRequest(u64),
     /// How many places the text was found.
@@ -267,6 +269,9 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let _ = std::fs::create_dir_all(&data);
             let _ = std::fs::create_dir_all(&cache);
             let session = wk::NetworkSession::new(Some(&data), Some(&cache));
+            if let Some(m) = session.website_data_manager() {
+                m.set_favicons_enabled(true);
+            }
             // A smaller memory budget than WebKit assumes for a desktop: caches are let go early.
             let mut mp = wk::MemoryPressureSettings::new();
             mp.set_memory_limit(768);
@@ -355,6 +360,56 @@ fn deliver(host: &Rc<Host>, id: u64, buf: &wp::Buffer) {
         }
         let _ = host.ev.unbounded_send(Ev::Frame(id));
     }
+}
+
+/// The page's icon, once WebKit has it (it loads after the page does, so a few tries).
+fn fetch_favicon(host: &Rc<Host>, id: u64, uri: String) {
+    if !uri.starts_with("http") {
+        return;
+    }
+    let Some(db) = host.session.website_data_manager().and_then(|m| m.favicon_database()) else { return };
+    let tx = host.ev.clone();
+    glib::MainContext::ref_thread_default().spawn_local(async move {
+        for wait in [300u32, 1200, 3500, 8000] {
+            glib::timeout_future(std::time::Duration::from_millis(wait as u64)).await;
+            let Ok(list) = db.page_icons_future(&uri).await else { continue };
+            // The largest up to 128 px, else the smallest there is.
+            let mut best: Option<wk::Image> = None;
+            for i in 0..list.length() {
+                if let Some(img) = list.get(i) {
+                    let better = match &best {
+                        None => true,
+                        Some(b) => {
+                            let (w, bw) = (img.width(), b.width());
+                            if bw > 128 { w < bw } else if w <= 128 { w > bw } else { false }
+                        }
+                    };
+                    if better {
+                        best = Some(img);
+                    }
+                }
+            }
+            if let Some(img) = best {
+                if let Some(bytes) = img.as_bytes() {
+                    let (w, h, stride) = (img.width().max(0) as usize, img.height().max(0) as usize, img.stride() as usize);
+                    let mut rgba = Vec::with_capacity(w * h * 4);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let o = y * stride + x * 4;
+                            if o + 3 < bytes.len() {
+                                // RGBA, premultiplied.
+                                let (r, g, b, a) = (bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+                                let un = |c: u8| if a == 0 || a == 255 { c } else { ((c as u32 * 255) / a as u32).min(255) as u8 };
+                                rgba.extend_from_slice(&[un(r), un(g), un(b), a]);
+                            }
+                        }
+                    }
+                    let _ = tx.unbounded_send(Ev::Favicon { id, w: w as u32, h: h as u32, rgba });
+                    return;
+                }
+            }
+        }
+    });
 }
 
 /// A page the browser writes itself when a load fails.
@@ -458,7 +513,11 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
             let _ = tx.unbounded_send(Ev::Loading { id, loading: v.is_loading(), progress: v.estimated_load_progress() });
         });
         let tx = send(host);
+        let hh = host.clone();
         view.connect_is_loading_notify(move |v| {
+            if !v.is_loading() {
+                fetch_favicon(&hh, id, v.uri().map(|u| u.to_string()).unwrap_or_default());
+            }
             let _ = tx.unbounded_send(Ev::Loading { id, loading: v.is_loading(), progress: v.estimated_load_progress() });
             let _ = tx.unbounded_send(Ev::Nav { id, back: v.can_go_back(), forward: v.can_go_forward() });
         });

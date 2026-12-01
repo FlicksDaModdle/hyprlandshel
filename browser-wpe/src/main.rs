@@ -139,6 +139,8 @@ struct Browser {
     want_open_palette: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    /// Site icons by host (None: looked for on disk and not there).
+    icons: std::collections::HashMap<String, Option<Arc<RenderImage>>>,
     site_cert: Option<(String, String, bool, bool)>,
     site_cookies: Option<u32>,
     sites: sites::Sites,
@@ -159,6 +161,15 @@ fn mods(m: &gpui::Modifiers) -> u32 {
     if m.alt { b |= Modifiers::KEYBOARD_ALT }
     if m.platform { b |= Modifiers::KEYBOARD_META }
     b.bits()
+}
+
+fn icon_dir() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe/icons")
+}
+
+fn icon_file(host: &str) -> String {
+    host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
 
 fn config_dir() -> std::path::PathBuf {
@@ -212,6 +223,7 @@ impl Browser {
             want_find: false,
             want_open_palette: false,
             site_open: false,
+            icons: std::collections::HashMap::new(),
             site_cert: None,
             site_cookies: None,
             sites: sites::Sites::load(),
@@ -580,6 +592,22 @@ impl Browser {
                 self.select(id, cx);
             }
             Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
+            Ev::Favicon { id, w, h, rgba } => {
+                let host = self.tabs.iter().find(|x| x.id == id).map(|x| web::split_uri(&x.uri).0).unwrap_or_default();
+                if host.is_empty() {
+                    return;
+                }
+                let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else { return };
+                // Kept at 32 px: it is drawn at 16 to 20.
+                let img = if w != 32 || h != 32 { image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3) } else { img };
+                let dir = icon_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = img.save(dir.join(format!("{}.png", icon_file(&host))));
+                let ri = Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)));
+                if let Some(Some(old)) = self.icons.insert(host, Some(ri)) {
+                    self.drop_image(old, cx);
+                }
+            }
             Ev::SiteInfo { id, issuer, expires, faulty, has_cert } => {
                 if id == self.current {
                     self.site_cert = Some((issuer, expires, faulty, has_cert));
@@ -877,6 +905,27 @@ impl Browser {
             .child(label.to_string())
     }
 
+    /// The site's icon at `size`, or its first letter in the same box.
+    fn site_icon(&mut self, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
+        let t = self.theme;
+        let host = web::split_uri(uri).0;
+        let ri = if host.is_empty() {
+            None
+        } else {
+            self.icons
+                .entry(host.clone())
+                .or_insert_with(|| {
+                    let path = icon_dir().join(format!("{}.png", icon_file(&host)));
+                    image::open(path).ok().map(|i| Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(i.to_rgba8()), 1))))
+                })
+                .clone()
+        };
+        match ri {
+            Some(ri) => div().size(px(size)).flex_none().rounded(px(radius)).overflow_hidden().opacity(if loading { 0.6 } else { 1.0 }).child(img(ri).size(px(size))).into_any_element(),
+            None => div().size(px(size)).flex_none().rounded(px(radius)).bg(if loading { with_alpha(t.accent, 0.4) } else { t.hover }).flex().items_center().justify_center().text_size(px(text_px)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(letter).into_any_element(),
+        }
+    }
+
     fn label_of(t: &Tab) -> String {
         if !t.title.is_empty() { t.title.clone() } else if web::is_newtab(&t.uri) { "New tab".to_string() } else { web::split_uri(&t.uri).0 }
     }
@@ -887,6 +936,7 @@ impl Browser {
         let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { return div().into_any_element() };
         let label = Self::label_of(tab);
         let loading = tab.loading;
+        let tab_uri = tab.uri.clone();
         let active = id == self.current;
         let hid = format!("pin{id}");
         let over = self.hov(&hid);
@@ -908,7 +958,7 @@ impl Browser {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
-            .child(initial)
+            .child(self.site_icon(&tab_uri, 26.0, 7.0, initial, 14.0, loading))
             .into_any_element()
     }
 
@@ -918,6 +968,7 @@ impl Browser {
         let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { return div().into_any_element() };
         let title = Self::label_of(tab);
         let host = if web::is_newtab(&tab.uri) { String::new() } else { web::split_uri(&tab.uri).0 };
+        let tab_uri = tab.uri.clone();
         let loading = tab.loading;
         let lazy = tab.lazy;
         let active = id == self.current;
@@ -949,10 +1000,7 @@ impl Browser {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
             .children((act > 0.02).then(|| div().absolute().left(px(-8.0)).top(px(9.0 + 10.0 * (1.0 - act))).w(px(3.0)).h(px(20.0 * act.max(0.0))).rounded(px(2.0)).bg(t.accent)))
-            .child(
-                div().size(px(20.0)).flex_none().rounded(px(6.0)).bg(if loading { with_alpha(t.accent, 0.35) } else { t.hover }).flex().items_center().justify_center()
-                    .text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(initial),
-            )
+            .child(self.site_icon(&tab_uri, 20.0, 6.0, initial, 11.0, loading))
             .children((!small).then(|| {
                 div().flex_1().min_w_0().flex().flex_col().justify_center()
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
@@ -1085,6 +1133,7 @@ impl Browser {
         for (id, pinned) in ids {
             let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { continue };
             let title = Self::label_of(tab);
+            let tab_uri = tab.uri.clone();
             let loading = tab.loading;
             let lazy = tab.lazy;
             let active = id == self.current;
@@ -1117,7 +1166,7 @@ impl Browser {
             let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
             el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
-            el = el.child(div().size(px(16.0)).flex_none().rounded(px(4.0)).bg(if loading { with_alpha(t.accent, 0.4) } else { t.hover }).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(initial));
+            el = el.child(self.site_icon(&tab_uri, 16.0, 4.0, initial, 9.5, loading));
             if !pinned {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
                     .children((over || active).then(|| {
