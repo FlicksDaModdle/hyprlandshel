@@ -214,6 +214,8 @@ struct Browser {
     gear: bool,
     focus: FocusHandle,
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the address field is in the window: the suggestions drop from it.
+    addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     rail_small: bool,
     toast: Option<String>,
     win: gpui::AnyWindowHandle,
@@ -485,6 +487,7 @@ impl Browser {
             gear: false,
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
+            addr_bounds: Rc::new(Cell::new(Bounds::default())),
             rail_small: load_settings().1,
             toast: None,
             win: window.window_handle(),
@@ -2007,27 +2010,42 @@ impl Browser {
         let over = self.hov("addr");
         let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
         let style = self.style;
-        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
+        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(220.0, 760.0);
         let reload_over = self.hov("addr_reload");
+        // Typing happens in the field itself: it stays where it is, and the suggestions drop from it.
+        let editing = self.editing;
+        let addr_cell = self.addr_bounds.clone();
         // The page's zoom, shown while it is not 100%; a click puts it back.
         let zoom_pct = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         let zoom_over = self.hov("addr_zoom");
-        let field = div().id("addr").relative().h(px(30.0)).w(px(fw)).flex_none().rounded(px(t.r_sm + 1.0)).bg(theme::mix(t.hover, t.sel, tint * 0.7)).flex().items_center().justify_center().gap(px(7.0)).cursor(CursorStyle::IBeam)
+        let field = div().id("addr").relative().h(px(34.0)).w(px(fw)).flex_none().rounded(px(t.r_sm + 2.0)).bg(if editing { t.sheet } else { theme::mix(t.hover, t.sel, tint * 0.7) })
+            .border_1().border_color(if editing { t.accent } else { gpui::rgba(0) })
+            .flex().items_center().justify_center().gap(px(7.0)).cursor(CursorStyle::IBeam)
+            .child(canvas(move |b, _w, _c| addr_cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
             .on_hover(cx.listener(|b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some("addr".into()) } else if b.hov("addr") { b.hovered = None }
                 cx.notify();
             }))
-            .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| b.open_current_address(w, cx)))
-            .child(if host.is_empty() {
-                div().text_size(px(13.0)).text_color(t.ink3).child("Search or enter website name").into_any_element()
+            .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| {
+                if !b.editing {
+                    b.open_current_address(w, cx);
+                }
+            }))
+            .child(if editing {
+                div().absolute().left(px(10.0)).right(px(10.0)).top_0().bottom_0().flex().items_center().gap(px(8.0))
+                    .child(icons::icon("search", 15.0, t.ink3, t.accent, false, false))
+                    .child(div().flex_1().min_w_0().child(self.address.clone()))
+                    .into_any_element()
+            } else if host.is_empty() {
+                div().text_size(px(13.5)).text_color(t.ink3).child("Search or enter website name").into_any_element()
             } else {
                 div().flex().items_center().gap(px(7.0)).overflow_hidden()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host.clone()))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host.clone()))
                     .into_any_element()
             })
-            .children((zoom_pct != 100).then(|| {
-                div().id("addr_zoom").absolute().right(px(if style == Style::Safari { 90.0 } else { 62.0 })).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+            .children((zoom_pct != 100 && !editing).then(|| {
+                div().id("addr_zoom").absolute().right(px(if style == Style::Safari { 90.0 } else { 62.0 })).top(px(4.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -2037,10 +2055,10 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.zoom(0.0); cx.notify(); }))
                     .child(format!("{zoom_pct}%"))
             }))
-            .children((!host.is_empty() && !internal).then(|| {
+            .children((!editing && !host.is_empty() && !internal).then(|| {
                 let on = self.site_open;
                 let over = self.hov("addr_info");
-                div().id("addr_info").absolute().left(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_info").absolute().left(px(4.0)).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if on || over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -2050,9 +2068,9 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
                     .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, false, false))
             }))
-            .children((!host.is_empty() && !internal && uri.starts_with("http") && style != Style::Arc).then(|| {
+            .children((!editing && !host.is_empty() && !internal && uri.starts_with("http") && style != Style::Arc).then(|| {
                 let over = self.hov("addr_reader");
-                div().id("addr_reader").absolute().right(px(if style == Style::Safari { 60.0 } else { 32.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_reader").absolute().right(px(if style == Style::Safari { 60.0 } else { 32.0 })).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -2062,10 +2080,10 @@ impl Browser {
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
                     .child(icons::icon("file", 14.0, t.ink2, t.accent, false, false))
             }))
-            .children((!host.is_empty() && (!internal || is_pdf)).then(|| {
+            .children((!editing && !host.is_empty() && (!internal || is_pdf)).then(|| {
                 let marked = self.bookmarks.has(&uri);
                 let over = self.hov("addr_star");
-                div().id("addr_star").absolute().right(px(if style == Style::Safari { 32.0 } else { 4.0 })).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_star").absolute().right(px(if style == Style::Safari { 32.0 } else { 4.0 })).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -2076,8 +2094,8 @@ impl Browser {
                     .child(icons::icon("star", 14.0, if marked { t.accent } else { t.ink2 }, t.accent, false, false))
             }))
             // Firefox, Chrome and Arc keep reload outside the field.
-            .children((style == Style::Safari).then(||
-                div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+            .children((style == Style::Safari && !editing).then(||
+                div().id("addr_reload").absolute().right(px(4.0)).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if reload_over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -2121,7 +2139,7 @@ impl Browser {
             Style::Classic => {
                 // With a tab bar the window's buttons and the bead are in the strip of tabs above.
                 let strip = !side;
-                drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).bg(t.sel).border_b_1().border_color(t.rule)
+                drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).border_b_1().border_color(t.rule)
                     .children((!strip).then(|| bead))
                     .child(tg_side).child(back).child(fwd).child(reload)
                     .child(div().flex_1().min_w_0().px(px(8.0)).child(field))
@@ -2324,8 +2342,16 @@ impl Browser {
         let v = self.springs.enter("e:palette", 190.0, 0.7) as f32;
         let rows = self.suggestions(cx);
         let sel = self.sel.min(rows.len().saturating_sub(1));
-        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(200.0, 660.0);
-        let width = (fw + 60.0).min(ww - 20.0);
+        // Under the field, as wide as it (it is measured as it is drawn); centred at the top until it has been.
+        let ab = self.addr_bounds.get();
+        let measured = f32::from(ab.size.width) > 50.0;
+        let fw = (ww - 2.0 * CLUSTER - 24.0).clamp(220.0, 760.0);
+        let (left, top, width) = if measured {
+            (f32::from(ab.origin.x), f32::from(ab.origin.y) + f32::from(ab.size.height) + 6.0, f32::from(ab.size.width).max(320.0).min(ww - 16.0))
+        } else {
+            ((ww - fw) / 2.0, BAR_H, fw)
+        };
+        let left = left.min(ww - width - 8.0).max(8.0);
         let mut list = div().flex().flex_col().p(px(6.0)).gap(px(2.0));
         for (i, r) in rows.iter().enumerate() {
             let on = i == sel;
@@ -2350,18 +2376,19 @@ impl Browser {
                     ),
             );
         }
-        div().id("palette_scrim").absolute().size_full().occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| b.close_palette(cx)))
-            .child(
-                div().absolute().left(px((ww - width) / 2.0)).top(px(5.0 - (1.0 - v) * 6.0)).w(px(width)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).overflow_hidden().flex().flex_col()
+        // A click anywhere but the field and the list closes it; the field above stays live for typing.
+        let field_click = move |p: gpui::Point<Pixels>| measured && ab.contains(&p);
+        div().id("palette_scrim").absolute().size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
+                if !field_click(e.position) {
+                    b.close_palette(cx);
+                }
+            }))
+            .children((!rows.is_empty()).then(|| {
+                div().absolute().left(px(left)).top(px(top - (1.0 - v) * 8.0)).w(px(width)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).overflow_hidden().flex().flex_col().occlude()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
-                    .child(
-                        div().h(px(36.0)).px(px(14.0)).flex().items_center().gap(px(9.0)).border_b_1().border_color(t.rule)
-                            .child(icons::icon("search", 15.0, t.ink3, t.accent, false, false))
-                            .child(div().flex_1().min_w_0().child(self.address.clone())),
-                    )
-                    .child(list),
-            )
+                    .child(list)
+            }))
             .into_any_element()
     }
 
