@@ -136,6 +136,10 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     st.set_javascript_can_open_windows_automatically(p.popups);
     st.set_media_playback_requires_user_gesture(!p.autoplay);
     st.set_enable_developer_extras(p.inspector);
+    // For checking calls without a camera or microphone: fake devices.
+    if std::env::var("BROWSER_MOCK_CAPTURE").is_ok() {
+        st.set_enable_mock_capture_devices(true);
+    }
     st.set_minimum_font_size(p.min_font);
     if !p.user_agent.is_empty() {
         st.set_user_agent(Some(&p.user_agent));
