@@ -291,8 +291,83 @@ const MONITOR_FIELDS: &[&str] = &[
 pub fn apply_display(p: &Prefs, name: &str) {
     if let Some(spec) = display_spec(p, name) {
         eval(&format!("hl.monitor({})", lua_table(&spec)));
+        remember_applied(name, &spec);
         write_monitors(p);
     }
+}
+
+/// What was last sent for each screen: a screen that is already as that says, and as the monitor list shows
+/// it, is left alone. Every `hl.monitor` makes the screen set its mode again, and a laptop panel that does that
+/// while it is refreshing itself can stop drawing.
+fn applied_path() -> std::path::PathBuf {
+    hyprshell_kit::data_dir().join("hyprshell/displays-applied.json")
+}
+
+fn applied() -> Map<String, Value> {
+    std::fs::read_to_string(applied_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn remember_applied(name: &str, spec: &Map<String, Value>) {
+    let mut a = applied();
+    a.insert(name.to_string(), json!(lua_table(spec)));
+    let path = applied_path();
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = hyprshell_kit::write_atomic(&path, serde_json::to_string(&Value::Object(a)).unwrap_or_default().as_bytes());
+}
+
+/// Whether the screen is already as `spec` says, in everything the monitor list shows of it.
+pub fn already_so(live: &Value, spec: &Map<String, Value>) -> bool {
+    let num = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()));
+    let close = |a: Option<f64>, b: Option<f64>, eps: f64| matches!((a, b), (Some(a), Some(b)) if (a - b).abs() <= eps);
+    if live["disabled"] == true {
+        return false;
+    }
+    if let Some(m) = spec.get("mode").and_then(|v| v.as_str()) {
+        let Some((size, rate)) = m.split_once('@').map(|(a, b)| (a, Some(b))).or(Some((m, None))) else { return false };
+        let Some((w, h)) = size.split_once('x') else { return false };
+        if w.trim().parse::<i64>().ok() != live["width"].as_i64() || h.trim().parse::<i64>().ok() != live["height"].as_i64() {
+            return false;
+        }
+        if let Some(r) = rate {
+            if !close(r.trim_end_matches("Hz").parse::<f64>().ok(), live["refreshRate"].as_f64(), 0.6) {
+                return false;
+            }
+        }
+    }
+    if let Some(pos) = spec.get("position").and_then(|v| v.as_str()) {
+        if pos != "auto" && !pos.starts_with("auto-") {
+            let Some((x, y)) = pos.split_once('x') else { return false };
+            if x.trim().parse::<i64>().ok() != live["x"].as_i64() || y.trim().parse::<i64>().ok() != live["y"].as_i64() {
+                return false;
+            }
+        }
+    }
+    if let Some(sc) = spec.get("scale") {
+        if !close(num(sc), live["scale"].as_f64(), 0.005) {
+            return false;
+        }
+    }
+    if let Some(bd) = spec.get("bitdepth").and_then(|v| num(v)) {
+        let ten = live["currentFormat"].as_str().is_some_and(|f| f.contains("2101010"));
+        if ten != (bd as i64 == 10) {
+            return false;
+        }
+    }
+    if let Some(cm) = spec.get("cm").and_then(|v| v.as_str()) {
+        if live["colorManagementPreset"].as_str() != Some(cm) {
+            return false;
+        }
+    }
+    for (k, lk, eps) in [("sdrbrightness", "sdrBrightness", 0.011), ("sdrsaturation", "sdrSaturation", 0.011), ("sdr_min_luminance", "sdrMinLuminance", 0.001), ("sdr_max_luminance", "sdrMaxLuminance", 0.6)] {
+        if let Some(v) = spec.get(k) {
+            if !close(num(v), live[lk].as_f64(), eps) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// `~/.config/hypr/monitors.lua`: each screen as Settings has it (mode, scale, position, colour),
@@ -386,13 +461,22 @@ pub fn display_spec(p: &Prefs, name: &str) -> Option<Map<String, Value>> {
 
 pub fn apply_displays(p: &Prefs) {
     let map = display_map(p);
+    let before = applied();
     for m in json("monitors").as_array().into_iter().flatten() {
         if let Some(n) = m["name"].as_str() {
             if map.contains_key(n) {
+                // Sent again only when something differs: nothing does after a reload of the shell or of
+                // the config, which put each screen back as it was.
+                if let Some(spec) = display_spec(p, n) {
+                    if already_so(m, &spec) && before.get(n).and_then(|v| v.as_str()) == Some(lua_table(&spec).as_str()) {
+                        continue;
+                    }
+                }
                 apply_display(p, n);
             }
         }
     }
+    write_monitors(p);
 }
 
 /// Compositor.validScales: the steps that divide the mode into whole
@@ -694,4 +778,46 @@ pub fn apply_all(p: &Prefs) {
     apply_input(p);
     apply_frame(p);
     apply_displays(p);
+}
+
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn live() -> Value {
+        json!({"name":"eDP-2","width":2880,"height":1800,"refreshRate":120.0,"x":0,"y":619,"scale":1.6666666,"disabled":false,
+               "currentFormat":"XRGB2101010","colorManagementPreset":"srgb","sdrBrightness":1.98,"sdrSaturation":1.05,"sdrMinLuminance":0.0,"sdrMaxLuminance":270.0})
+    }
+
+    fn spec() -> Map<String, Value> {
+        json!({"output":"eDP-2","mode":"2880x1800@120","position":"0x619","scale":1.666667,"bitdepth":10,"cm":"srgb","sdrbrightness":1.98,
+               "sdrsaturation":1.05,"sdr_min_luminance":0,"sdr_max_luminance":270}).as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_screen_that_is_already_so_is_left_alone() {
+        assert!(already_so(&live(), &spec()));
+    }
+
+    #[test]
+    fn anything_that_differs_is_sent() {
+        for (k, v) in [("mode", json!("2880x1800@60")), ("position", json!("10x619")), ("scale", json!(1.25)), ("bitdepth", json!(8)), ("cm", json!("hdr")), ("sdrbrightness", json!(1.0))] {
+            let mut s = spec();
+            s.insert(k.into(), v);
+            assert!(!already_so(&live(), &s), "{k}");
+        }
+        let mut off = live();
+        off["disabled"] = json!(true);
+        assert!(!already_so(&off, &spec()));
+    }
+
+    #[test]
+    fn a_fractional_refresh_rate_matches() {
+        let mut l = live();
+        l["refreshRate"] = json!(239.901);
+        let mut s = spec();
+        s.insert("mode".into(), json!("2880x1800@239.9"));
+        assert!(already_so(&l, &s));
+    }
 }
