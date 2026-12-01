@@ -37,7 +37,11 @@ animating on its own; a page that is not shown stops painting. A page that never
 animating still costs about a third of a core; showing the engine's buffers on the GPU
 without a copy would remove most of that.
 
-Not yet: favicons, find in page, file pickers (`<input type=file>`), permission prompts
-(camera, location, notifications are refused), audio and video checks, ad blocking,
-reading mode, Chrome extensions (WPE 2.54 can read a manifest but has no extension
-runtime in its public API yet).
+Also: find in page (Ctrl+F, Ctrl+G; matches counted), error pages for failed loads and untrusted
+certificates (with Try again), pages that close themselves (popups and sign-in windows), the
+shell's own file picker for `<input type=file>`, full screen from a page (the chrome goes, Esc
+returns), and permission prompts for location, notifications and camera/microphone.
+
+Not yet: favicons, audio and video checks (needs the GStreamer plugins), ad blocking, reading
+mode, bookmarks and a history page, private tabs, tab dragging, Chrome extensions (WPE 2.54 can
+read a manifest but has no extension runtime in its public API yet).

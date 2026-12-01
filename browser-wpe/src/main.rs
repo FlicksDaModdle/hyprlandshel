@@ -119,6 +119,13 @@ struct Browser {
     want_page: bool,
     want_dialog: bool,
     media_said: bool,
+    /// Find in page: open, the box, how many places, and whether the page is full screen.
+    finding: bool,
+    find_input: Entity<TextInput>,
+    found: Option<u32>,
+    fullscreen: bool,
+    /// A page asking to use something: (tab, what).
+    permission: Option<(u64, String)>,
 }
 
 fn mods(m: &gpui::Modifiers) -> u32 {
@@ -167,6 +174,7 @@ impl Browser {
         let theme = Theme::load();
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
+        let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let (engine, rx) = engine::start();
         let me = Browser {
             theme,
@@ -199,6 +207,11 @@ impl Browser {
             want_page: false,
             want_dialog: false,
             media_said: false,
+            finding: false,
+            find_input,
+            found: None,
+            fullscreen: false,
+            permission: None,
         };
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
@@ -217,6 +230,7 @@ impl Browser {
                 if s != b.theme_stamp {
                     b.theme_stamp = s;
                     b.theme = Theme::load();
+                    b.send_theme();
                     cx.notify();
                 }
             });
@@ -228,7 +242,41 @@ impl Browser {
         me
     }
 
+    fn send_theme(&self) {
+        let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
+        let t = &self.theme;
+        self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent) });
+    }
+
+    /// Open find in page, or search again for what is in the box.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = true;
+        self.find_input.update(cx, |i, cx| i.select_everything(cx));
+        window.focus(&self.find_input.read(cx).focus_handle.clone());
+        cx.notify();
+    }
+
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.found = None;
+        self.engine.send(Cmd::Find { id: self.current, text: String::new() });
+        self.want_page = true;
+        cx.notify();
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.send_theme();
+        cx.subscribe(&self.find_input, |b: &mut Browser, _i, ev: &InputEvent, cx| match ev {
+            InputEvent::Change => {
+                let text = b.find_input.read(cx).text();
+                b.engine.send(Cmd::Find { id: b.current, text });
+                cx.notify();
+            }
+            InputEvent::Enter => {
+                b.engine.send(Cmd::FindStep { id: b.current, forward: true });
+            }
+        })
+        .detach();
         cx.subscribe(&self.dialog_input, |b: &mut Browser, _a, ev: &InputEvent, cx| {
             if let InputEvent::Enter = ev {
                 b.answer_dialog(true, cx);
@@ -465,6 +513,30 @@ impl Browser {
                 self.select(id, cx);
             }
             Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
+            Ev::CloseRequest(id) => self.close_tab(id, cx),
+            Ev::Found { id, count } => {
+                if id == self.current {
+                    self.found = Some(count);
+                }
+            }
+            Ev::Fullscreen(id, on) => {
+                if id == self.current {
+                    self.fullscreen = on;
+                    let win = self.win;
+                    let _ = cx.update_window(win, |_, w, _| {
+                        if w.is_fullscreen() != on {
+                            w.toggle_fullscreen();
+                        }
+                    });
+                }
+            }
+            Ev::Permission { id, what, .. } => {
+                if id == self.current {
+                    self.permission = Some((id, what));
+                } else {
+                    self.engine.send(Cmd::Permission { id, allow: false });
+                }
+            }
             Ev::MediaOff => {
                 if !self.media_said {
                     self.media_said = true;
@@ -871,6 +943,8 @@ impl Browser {
             }))
             .child(
                 div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0))
+                    // The shell's bead, top left: accent while the window is in front, quiet when it is not.
+                    .child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
                     .child(self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }))
                     .child(div().w(px(6.0)))
                     .child(self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))))
@@ -881,8 +955,7 @@ impl Browser {
                 div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
                     .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
                     .child(self.tool("t_gear", "settings", true, false, self.gear, cx, |b, _w, cx| { b.gear = !b.gear; b.menu = None; cx.notify(); }))
-                    // The shell's bead: accent while the window is in front, quiet when it is not.
-                    .child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(8.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }))
+                    .child(div().w(px(6.0)))
                     .child(wb),
             )
             .into_any_element()
@@ -1079,6 +1152,17 @@ impl Browser {
         let alt = k.modifiers.alt;
         let key = k.key.as_str();
         let id = self.current;
+        if std::env::var("BROWSER_DEBUG").is_ok() {
+            eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
+        }
+        if self.finding && (key == "escape" || (key == "enter" && shift)) {
+            if key == "escape" {
+                self.close_find(cx);
+            } else {
+                self.engine.send(Cmd::FindStep { id, forward: false });
+            }
+            return;
+        }
         if self.dialog.is_some() {
             let kind = self.dialog.as_ref().map(|d| d.kind).unwrap_or(0);
             match key {
@@ -1123,6 +1207,9 @@ impl Browser {
             }
             (true, false, false, "w") => self.close_tab(id, cx),
             (true, false, false, "l") | (false, false, true, "d") | (false, false, false, "f6") | (true, false, false, "k") => self.open_current_address(window, cx),
+            (true, false, false, "f") => self.open_find(window, cx),
+            (true, false, false, "g") => self.engine.send(Cmd::FindStep { id, forward: true }),
+            (true, true, false, "g") => self.engine.send(Cmd::FindStep { id, forward: false }),
             (true, false, false, "r") | (false, false, false, "f5") => self.engine.send(Cmd::Reload(id)),
             (false, false, true, "left") => self.engine.send(Cmd::Back(id)),
             (false, false, true, "right") => self.engine.send(Cmd::Forward(id)),
@@ -1288,8 +1375,54 @@ impl Render for Browser {
             );
         }
         let load_line = div().absolute().top_0().left_0().h(px(2.0)).w(px(ww * progress as f32)).bg(t.accent).opacity(if loading && progress < 1.0 { 1.0 } else { 0.0 });
+        // Find in page, at the page's top right.
+        let mut page_overlays: Vec<gpui::AnyElement> = vec![];
+        if self.finding {
+            let input = self.find_input.clone();
+            let count = match self.found {
+                Some(0) => "No matches".to_string(),
+                Some(n) => format!("{n} found"),
+                None => String::new(),
+            };
+            let fid = self.current;
+            page_overlays.push(
+                div().absolute().top(px(10.0)).right(px(16.0)).h(px(40.0)).px(px(10.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(8.0)).occlude()
+                    .child(icons::icon("search", 15.0, t.ink3, t.ink3, true, false))
+                    .child(div().w(px(180.0)).child(input))
+                    .child(div().min_w(px(64.0)).text_size(px(12.0)).text_color(t.ink3).child(count))
+                    .child(self.tool("f_prev", "chevronUp", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::FindStep { id: fid, forward: false })))
+                    .child(self.tool("f_next", "chevronDown", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::FindStep { id: fid, forward: true })))
+                    .child(self.tool("f_close", "x", true, false, false, cx, |b, _w, cx| b.close_find(cx)))
+                    .into_any_element(),
+            );
+        }
+        if let Some((pid, what)) = self.permission.clone() {
+            let host = web::split_uri(&self.tabs.iter().find(|x| x.id == pid).map(|x| x.uri.clone()).unwrap_or_default()).0;
+            let allow = self.dbtn_like("perm_allow", "Allow", cx, move |b, cx| {
+                b.permission = None;
+                b.engine.send(Cmd::Permission { id: pid, allow: true });
+                cx.notify();
+            });
+            let block = div().id("perm_block").h(px(36.0)).px(px(18.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand).bg(t.hover)
+                .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
+                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                    b.permission = None;
+                    b.engine.send(Cmd::Permission { id: pid, allow: false });
+                    cx.notify();
+                }))
+                .child("Block");
+            page_overlays.push(
+                div().absolute().top(px(10.0)).left_0().w_full().flex().justify_center().child(
+                    div().h(px(52.0)).px(px(18.0)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(14.0)).occlude()
+                        .child(div().text_size(px(13.0)).text_color(t.ink).child(format!("{host} wants to use {what}")))
+                        .child(div().flex().gap(px(8.0)).child(block).child(allow)),
+                )
+                .into_any_element(),
+            );
+        }
+
         // The page runs edge to edge under the toolbar (and tab bar), beside the sidebar when it is open.
-        let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page).child(load_line);
+        let page_box = div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page).child(load_line).children(page_overlays);
 
         let toast = self.toast.clone().map(|m| {
             div().absolute().left_0().w(px(ww)).top(px(wh - 58.0)).flex().justify_center().child(
@@ -1300,7 +1433,11 @@ impl Render for Browser {
         let toolbar = self.toolbar(ww, window.is_window_active(), cx);
         let tabbar = self.tabbar(cx);
         let side = self.sidebar(cx);
-        let body = div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element();
+        let body = if self.fullscreen {
+            div().flex_1().min_h_0().flex().child(page_box).into_any_element()
+        } else {
+            div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+        };
 
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];

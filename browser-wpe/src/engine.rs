@@ -56,6 +56,13 @@ pub enum Cmd {
     SelectPick(u64, Option<u32>),
     /// The answer to an alert, confirm or prompt.
     DialogAnswer { id: u64, ok: bool, text: String },
+    /// Colours for the pages the browser writes itself (errors): ground, ink, quiet ink, accent.
+    Theme { ground: String, ink: String, ink3: String, accent: String },
+    /// Find in the page: search for text (empty ends the search), next, previous.
+    Find { id: u64, text: String },
+    FindStep { id: u64, forward: bool },
+    /// Answer a permission prompt.
+    Permission { id: u64, allow: bool },
 }
 
 pub struct SelectItem {
@@ -89,6 +96,14 @@ pub enum Ev {
     /// A `<select>` wants a menu at this rectangle (page pixels).
     Select { id: u64, items: Vec<SelectItem>, x: i32, y: i32, w: i32, h: i32 },
     SelectClosed(u64),
+    /// The page asked to close itself (window.close()).
+    CloseRequest(u64),
+    /// How many places the text was found.
+    Found { id: u64, count: u32 },
+    /// A page went full screen or left it.
+    Fullscreen(u64, bool),
+    /// A page asks to use something: "location", "notifications", "camera", ...
+    Permission { id: u64, what: String, origin: String },
     /// 0 alert, 1 confirm, 2 prompt, 3 leave-page confirm.
     Dialog { id: u64, kind: u8, message: String, default_text: String },
     /// The page's process died (or ran out of memory): the tab needs a reload.
@@ -130,6 +145,8 @@ struct Host {
     interactive: std::cell::Cell<std::time::Instant>,
     menus: RefCell<HashMap<u64, wk::OptionMenu>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
+    permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
+    theme: RefCell<(String, String, String, String)>,
 }
 
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
@@ -190,7 +207,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                 });
             }
-            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()) });
+            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -231,6 +248,25 @@ fn deliver(host: &Rc<Host>, id: u64, buf: &wp::Buffer) {
         }
         let _ = host.ev.unbounded_send(Ev::Frame(id));
     }
+}
+
+/// A page the browser writes itself when a load fails.
+fn error_page(theme: &(String, String, String, String), title: &str, detail: &str, uri: &str) -> String {
+    let (ground, ink, ink3, accent) = theme;
+    let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><meta charset=utf-8><title>{t}</title>
+<style>html,body{{height:100%;margin:0;background:{ground};color:{ink};font-family:Inter,system-ui,sans-serif}}
+body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:0 24px}}
+h1{{font-size:24px;font-weight:600;margin:0}}p{{margin:0;color:{ink3};max-width:520px;line-height:1.5}}
+code{{color:{ink};word-break:break-all}}
+button{{margin-top:14px;height:38px;padding:0 22px;border:0;border-radius:19px;background:{accent};color:{ground};font:inherit;font-weight:600;cursor:pointer}}</style>
+<h1>{t}</h1><p>{d}</p><p><code>{u}</code></p><button onclick="location.href='{ju}'">Try again</button>"#,
+        t = esc(title),
+        d = esc(detail),
+        u = esc(uri),
+        ju = uri.replace('\'', "%27").replace('\\', "%5C"),
+    )
 }
 
 /// Whether GStreamer can make an audio sink (what every page with media asks for first).
@@ -322,6 +358,90 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
             let _ = tx.unbounded_send(Ev::Nav { id, back: v.can_go_back(), forward: v.can_go_forward() });
         });
         view.connect_context_menu(|_v, _menu, _hit| true);
+        let h = host.clone();
+        view.connect_load_failed(move |v, _ev, uri, err| {
+            // Stopping a load, or a page replacing it, is not a failure to show.
+            if err.matches(wk::NetworkError::Cancelled) || err.matches(wk::PolicyError::FrameLoadInterruptedByPolicyChange) {
+                return false;
+            }
+            let page = error_page(&h.theme.borrow(), "This page can't be opened", err.message(), uri);
+            v.load_alternate_html(&page, uri, None);
+            true
+        });
+        let h = host.clone();
+        view.connect_load_failed_with_tls_errors(move |v, uri, _cert, _errs| {
+            let page = error_page(&h.theme.borrow(), "The connection isn't private", "The site's certificate can't be trusted, so the page was not opened.", uri);
+            v.load_alternate_html(&page, uri, None);
+            true
+        });
+        let tx0 = host.ev.clone();
+        view.connect_close(move |_| {
+            let _ = tx0.unbounded_send(Ev::CloseRequest(id));
+        });
+        let tx0 = host.ev.clone();
+        view.connect_enter_fullscreen(move |_| {
+            let _ = tx0.unbounded_send(Ev::Fullscreen(id, true));
+            true
+        });
+        let tx0 = host.ev.clone();
+        view.connect_leave_fullscreen(move |_| {
+            let _ = tx0.unbounded_send(Ev::Fullscreen(id, false));
+            true
+        });
+        // <input type=file>: the shell's own file picker.
+        view.connect_run_file_chooser(|_v, req| {
+            let req = req.clone();
+            let multiple = req.selects_multiple();
+            let (tx, rx) = futures::channel::oneshot::channel::<Vec<String>>();
+            std::thread::spawn(move || {
+                let mut cmd = std::process::Command::new("hyprshell-files");
+                cmd.arg("--pick");
+                if multiple {
+                    cmd.arg("--multiple");
+                }
+                let out = cmd.output().ok().filter(|o| o.status.success());
+                let paths = out.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).map(|l| format!("file://{}", l.trim())).collect()).unwrap_or_default();
+                let _ = tx.send(paths);
+            });
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                match rx.await {
+                    Ok(paths) if !paths.is_empty() => {
+                        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                        req.select_files(&refs);
+                    }
+                    _ => req.cancel(),
+                }
+            });
+            true
+        });
+        // A page asks to use location, notifications, the camera...: the window asks the person.
+        let h = host.clone();
+        view.connect_permission_request(move |_v, req| {
+            use wpe_webkit::PermissionRequestExt;
+            let what = if req.is::<wk::GeolocationPermissionRequest>() {
+                "your location"
+            } else if req.is::<wk::NotificationPermissionRequest>() {
+                "send notifications"
+            } else if req.is::<wk::UserMediaPermissionRequest>() {
+                "your camera or microphone"
+            } else {
+                req.deny();
+                return true;
+            };
+            h.permissions.borrow_mut().insert(id, req.clone());
+            let _ = h.ev.unbounded_send(Ev::Permission { id, what: what.to_string(), origin: String::new() });
+            true
+        });
+        if let Some(fc) = view.find_controller() {
+            let tx0 = host.ev.clone();
+            fc.connect_counted_matches(move |_c, n| {
+                let _ = tx0.unbounded_send(Ev::Found { id, count: n });
+            });
+            let tx0 = host.ev.clone();
+            fc.connect_failed_to_find_text(move |_c| {
+                let _ = tx0.unbounded_send(Ev::Found { id, count: 0 });
+            });
+        }
         // A file the engine cannot show, or one the site marks as an attachment, is a download.
         view.connect_decide_policy(|_v, decision, kind| {
             use wpe_webkit::PolicyDecisionType as K;
@@ -412,7 +532,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission",
         };
         eprintln!("cmd {name}");
     }
@@ -570,6 +690,36 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     _ => {}
                 }
                 d.close();
+            }
+        }
+        Cmd::Theme { ground, ink, ink3, accent } => {
+            *host.theme.borrow_mut() = (ground, ink, ink3, accent);
+        }
+        Cmd::Find { id, text } => {
+            if let Some((v, _, _)) = tab(id) {
+                if let Some(fc) = v.find_controller() {
+                    if text.is_empty() {
+                        fc.search_finish();
+                    } else {
+                        // Case-insensitive, wrapping around, with the matches counted.
+                        fc.search(&text, 1 | 16, 1000);
+                        fc.count_matches(&text, 1 | 16, 1000);
+                    }
+                }
+            }
+        }
+        Cmd::FindStep { id, forward } => {
+            if let Some((v, _, _)) = tab(id) {
+                if let Some(fc) = v.find_controller() {
+                    if forward { fc.search_next() } else { fc.search_previous() }
+                }
+            }
+        }
+        Cmd::Permission { id, allow } => {
+            let r = host.permissions.borrow_mut().remove(&id);
+            if let Some(r) = r {
+                use wpe_webkit::PermissionRequestExt;
+                if allow { r.allow() } else { r.deny() }
             }
         }
         Cmd::Visible(id, on) => {
