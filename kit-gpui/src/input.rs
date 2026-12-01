@@ -105,6 +105,13 @@ impl TextInput {
         self.content.to_string()
     }
 
+    /// Select everything in the box (what a browser does when its address is focused).
+    pub fn select_everything(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, t: &str, cx: &mut Context<Self>) {
         self.content = t.to_string().into();
         self.selected_range = t.len()..t.len();

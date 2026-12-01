@@ -4,7 +4,7 @@
 mod engine;
 mod web;
 
-use engine::{Cmd, Engine, Ev};
+use engine::{Cmd, Engine, Ev, SelectItem};
 use futures::StreamExt;
 use gpui::{
     canvas, div, img, prelude::*, px, rgb, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Entity, FocusHandle,
@@ -46,10 +46,30 @@ struct Sugg {
     act: Act,
 }
 
+/// A `<select>` waiting for a choice.
+struct SelectState {
+    id: u64,
+    items: Vec<SelectItem>,
+    x: f32,
+    y: f32,
+    w: f32,
+}
+
+/// An alert, confirm or prompt waiting for an answer.
+struct DialogState {
+    id: u64,
+    kind: u8,
+    message: String,
+}
+
 struct Tab {
     id: u64,
     pinned: bool,
     crashed: bool,
+    /// Not started yet (restored from last time): nothing runs until it is first shown.
+    lazy: bool,
+    image_uri: Option<String>,
+    selection: bool,
     title: String,
     uri: String,
     loading: bool,
@@ -80,6 +100,10 @@ struct Browser {
     layout: Layout,
     history: Vec<(String, String)>,
     menu: Option<(u64, gpui::Point<Pixels>)>,
+    page_menu: Option<gpui::Point<Pixels>>,
+    select: Option<SelectState>,
+    dialog: Option<DialogState>,
+    dialog_input: Entity<TextInput>,
     gear: bool,
     focus: FocusHandle,
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -89,6 +113,7 @@ struct Browser {
     pressed: u32,
     clicks: (u32, std::time::Instant),
     want_page: bool,
+    want_dialog: bool,
 }
 
 fn mods(m: &gpui::Modifiers) -> u32 {
@@ -136,6 +161,7 @@ impl Browser {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Browser {
         let theme = Theme::load();
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
+        let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
         let (engine, rx) = engine::start();
         let me = Browser {
             theme,
@@ -153,6 +179,10 @@ impl Browser {
             layout: if load_settings().0 == "top" { Layout::Top } else { Layout::Side },
             history: load_history(),
             menu: None,
+            page_menu: None,
+            select: None,
+            dialog: None,
+            dialog_input,
             gear: false,
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -162,6 +192,7 @@ impl Browser {
             pressed: 0,
             clicks: (0, std::time::Instant::now()),
             want_page: false,
+            want_dialog: false,
         };
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
@@ -192,6 +223,12 @@ impl Browser {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        cx.subscribe(&self.dialog_input, |b: &mut Browser, _a, ev: &InputEvent, cx| {
+            if let InputEvent::Enter = ev {
+                b.answer_dialog(true, cx);
+            }
+        })
+        .detach();
         cx.subscribe(&self.address, |b: &mut Browser, _a, ev: &InputEvent, cx| match ev {
             InputEvent::Enter => b.pick(cx),
             InputEvent::Change => {
@@ -202,28 +239,51 @@ impl Browser {
         .detach();
         // What was open (pins first), or one new tab.
         let saved: Option<serde_json::Value> = std::fs::read_to_string(session_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let entries: Vec<(String, bool)> = saved
+        let entries: Vec<(String, bool, String)> = saved
             .as_ref()
             .and_then(|v| v["tabs"].as_array())
-            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false)) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false))) }).collect())
+            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new())) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string())) }).collect())
             .unwrap_or_default();
+        let current_url = saved.as_ref().and_then(|v| v["current"].as_str()).map(str::to_string);
         if let Ok(u) = std::env::var("BROWSER_START") {
             self.new_tab(Some(u), cx);
         } else if entries.is_empty() {
             self.new_tab(None, cx);
         } else {
-            for (u, pinned) in entries {
-                self.new_tab(Some(u), cx);
-                if let Some(t) = self.tabs.last_mut() {
-                    t.pinned = pinned;
-                }
+            // Every tab is listed; only the one you were on starts.
+            for (u, pinned, title) in entries {
+                self.lazy_tab(u, title, pinned);
             }
+            let pick = self.tabs.iter().find(|t| Some(&t.uri) == current_url.as_ref()).or_else(|| self.tabs.last()).map(|t| t.id).unwrap_or(0);
+            self.select(pick, cx);
         }
     }
 
     fn cur(&mut self) -> Option<&mut Tab> {
         let id = self.current;
         self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    /// A tab from last time: named and listed, but nothing of it runs until it is first shown.
+    fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab { id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+    }
+
+    /// Start a tab that was waiting.
+    fn wake(&mut self, id: u64) {
+        let b = self.page_bounds.get();
+        let (w, h) = if f32::from(b.size.width) > 100.0 { (f32::from(b.size.width) as i32, f32::from(b.size.height) as i32) } else { (1000, 700) };
+        let mut url = None;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.lazy) {
+            t.lazy = false;
+            t.loading = true;
+            url = Some(t.uri.clone());
+        }
+        if let Some(u) = url {
+            self.engine.send(Cmd::New { id, url: Some(u), w, h, scale: 1.0 });
+        }
     }
 
     fn new_tab(&mut self, url: Option<String>, cx: &mut Context<Self>) {
@@ -237,12 +297,13 @@ impl Browser {
             let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
             self.engine.send(Cmd::Html(id, web::newtab_html(&c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8))));
         }
-        self.tabs.push(Tab { id, pinned: false, crashed: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
         self.select(id, cx);
         self.save();
     }
 
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.wake(id);
         let old = self.current;
         if old != 0 && old != id {
             self.engine.send(Cmd::Focus(old, false));
@@ -285,11 +346,12 @@ impl Browser {
     }
 
     fn save(&self) {
-        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned })).collect();
+        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
+        let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
         if let Some(d) = session_path().parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs }).to_string());
+        let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs, "current": current }).to_string());
     }
 
     fn say(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -361,14 +423,39 @@ impl Browser {
                     tab.fwd = forward;
                 }
             }
-            Ev::Hover { id, link, editable } => {
+            Ev::Hover { id, link, editable, image, selection } => {
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
                     tab.link = link;
                     tab.editable = editable;
+                    tab.image_uri = image;
+                    tab.selection = selection;
                 }
             }
+            Ev::Downloading(name) => self.say(&format!("Downloading {name}…"), cx),
+            Ev::DownloadFailed(why) => self.say(&format!("Download failed: {why}"), cx),
+            Ev::Clipboard(text) => {
+                if std::env::var("BROWSER_DEBUG").is_ok() {
+                    eprintln!("writing {} bytes to the system clipboard", text.len());
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            Ev::Select { id, items, x, y, w, .. } => {
+                if id == self.current {
+                    self.select = Some(SelectState { id, items, x: x as f32, y: y as f32, w: w as f32 });
+                }
+            }
+            Ev::SelectClosed(id) => {
+                if self.select.as_ref().is_some_and(|s| s.id == id) {
+                    self.select = None;
+                }
+            }
+            Ev::Dialog { id, kind, message, default_text } => {
+                self.dialog_input.update(cx, |i, cx| i.set_text(&default_text, cx));
+                self.dialog = Some(DialogState { id, kind, message });
+                self.want_dialog = true;
+            }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { id, pinned: false, crashed: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
@@ -385,7 +472,10 @@ impl Browser {
 
     // ── the command field ────────────────────────────────────────────────
     fn open_palette(&mut self, prefill: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.address.update(cx, |a, cx| a.set_text(prefill, cx));
+        self.address.update(cx, |a, cx| {
+            a.set_text(prefill, cx);
+            a.select_everything(cx);
+        });
         self.editing = true;
         self.sel = 0;
         self.menu = None;
@@ -498,6 +588,38 @@ impl Browser {
             self.close_tab(o, cx);
         }
         self.select(id, cx);
+    }
+
+    /// An editing command on the page; the system clipboard goes in first for a paste, and a
+    /// copy's text comes back out (see Ev::Clipboard).
+    fn edit(&mut self, cmd: &'static str, cx: &mut Context<Self>) {
+        let id = self.current;
+        if cmd == "Paste" {
+            let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+            self.engine.send(Cmd::SetClipboard(text));
+        }
+        if cmd == "Copy" || cmd == "Cut" {
+            // The compositor only takes a clipboard write made while handling the key press, so
+            // wait (briefly) for the page's answer here.
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.engine.send(Cmd::EditRead { id, command: cmd, reply: tx });
+            if let Ok(Some(text)) = rx.recv_timeout(Duration::from_millis(250)) {
+                if !text.is_empty() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+            }
+            return;
+        }
+        self.engine.send(Cmd::Edit(id, cmd));
+    }
+
+    /// Answer the alert, confirm or prompt that is up.
+    fn answer_dialog(&mut self, ok: bool, cx: &mut Context<Self>) {
+        let Some(d) = self.dialog.take() else { return };
+        let text = self.dialog_input.read(cx).text();
+        self.engine.send(Cmd::DialogAnswer { id: d.id, ok, text });
+        self.want_page = true;
+        cx.notify();
     }
 
     fn set_layout(&mut self, l: Layout, cx: &mut Context<Self>) {
@@ -655,6 +777,7 @@ impl Browser {
         let title = Self::label_of(tab);
         let host = if web::is_newtab(&tab.uri) { String::new() } else { web::split_uri(&tab.uri).0 };
         let loading = tab.loading;
+        let lazy = tab.lazy;
         let active = id == self.current;
         let hid = format!("tab{id}");
         let over = self.hov(&hid);
@@ -690,7 +813,7 @@ impl Browser {
             )
             .children((!small).then(|| {
                 div().flex_1().min_w_0().flex().flex_col().justify_center()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).child(title.clone()))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
                     .children((active && !host.is_empty()).then(|| div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(t.ink3).child(host.clone())))
             }))
             .children((!small && over).then(|| {
@@ -938,14 +1061,15 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.menu = None;
                         b.gear = false;
+                        b.page_menu = None;
                         run(b, cx);
                     }))
                     .child(label),
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -957,6 +1081,15 @@ impl Browser {
         let alt = k.modifiers.alt;
         let key = k.key.as_str();
         let id = self.current;
+        if self.dialog.is_some() {
+            let kind = self.dialog.as_ref().map(|d| d.kind).unwrap_or(0);
+            match key {
+                "escape" => self.answer_dialog(false, cx),
+                "enter" if kind != 2 => self.answer_dialog(true, cx),
+                _ => {}
+            }
+            return;
+        }
         // The command field has the keyboard: move through its rows.
         if self.editing {
             let n = self.suggestions(cx).len();
@@ -970,6 +1103,14 @@ impl Browser {
                 cx.notify();
                 return;
             }
+        }
+        if key == "escape" && (self.select.is_some() || self.page_menu.is_some()) {
+            if let Some(sel) = self.select.take() {
+                self.engine.send(Cmd::SelectPick(sel.id, None));
+            }
+            self.page_menu = None;
+            cx.notify();
+            return;
         }
         let mut handled = true;
         match (ctrl, shift, alt, key) {
@@ -1011,8 +1152,23 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() {
             return;
+        }
+        if ctrl && !alt {
+            let edit = match (shift, key) {
+                (false, "c") => Some("Copy"),
+                (false, "x") => Some("Cut"),
+                (false, "a") => Some("SelectAll"),
+                (false, "z") => Some("Undo"),
+                (true, "z") | (false, "y") => Some("Redo"),
+                (false, "v") | (true, "v") => Some("Paste"),
+                _ => None,
+            };
+            if let Some(cmd) = edit {
+                self.edit(cmd, cx);
+                return;
+            }
         }
         if let Some(keyval) = web::keyval(k) {
             self.engine.send(Cmd::Key { id, down: true, keyval, keycode: 0, mods: mods(&k.modifiers) });
@@ -1028,7 +1184,15 @@ impl Render for Browser {
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
         let scale = window.scale_factor();
-        if self.want_page && !self.editing {
+        if self.want_dialog {
+            self.want_dialog = false;
+            if self.dialog.as_ref().is_some_and(|d| d.kind == 2) {
+                window.focus(&self.dialog_input.read(cx).focus_handle.clone());
+            } else {
+                window.focus(&self.focus);
+            }
+        }
+        if self.want_page && !self.editing && self.dialog.is_none() {
             self.want_page = false;
             window.focus(&self.focus);
         }
@@ -1064,6 +1228,14 @@ impl Render for Browser {
             .on_mouse_up(MouseButton::Left, cx.listener(move |b, e: &MouseUpEvent, _w, _cx| {
                 let (x, y) = local(&b3.get(), e.position);
                 b.engine.send(Cmd::Button { id: b.current, down: false, button: 1, x, y, mods: mods(&e.modifiers), count: 0 });
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, w, cx| {
+                w.focus(&b.focus);
+                b.editing = false;
+                b.menu = None;
+                b.gear = false;
+                b.page_menu = Some(e.position);
+                cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| {
                 let (x, y) = local(&b4.get(), e.position);
@@ -1162,6 +1334,111 @@ impl Render for Browser {
             ];
             let (x, y) = if side { (12.0, wh - 44.0 - 4.0 * 36.0 - 18.0) } else { (ww - 240.0, 100.0) };
             overlays.push(self.menu_rows(rows, x, y, "gm_", cx));
+        }
+        if let Some(pos) = self.page_menu {
+            let tab = self.tabs.iter().find(|x| x.id == self.current);
+            let (link, image, editable, selection, back, fwd) = match tab {
+                Some(x) => (x.link.clone(), x.image_uri.clone(), x.editable, x.selection, x.back, x.fwd),
+                None => (None, None, false, false, false, false),
+            };
+            let id = self.current;
+            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
+            let mut rows: Vec<Row> = vec![];
+            if let Some(l) = link {
+                let l2 = l.clone();
+                rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
+                rows.push(("Copy link address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(l2.clone())))));
+            }
+            if let Some(i) = image {
+                let i2 = i.clone();
+                rows.push(("Open image in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(i.clone()), cx))));
+                rows.push(("Copy image address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(i2.clone())))));
+            }
+            if editable {
+                rows.push(("Cut".into(), Box::new(|b, cx| b.edit("Cut", cx))));
+                rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+                rows.push(("Paste".into(), Box::new(|b, cx| b.edit("Paste", cx))));
+            } else if selection {
+                rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+            }
+            rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
+            if back {
+                rows.push(("Back".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Back(id)))));
+            }
+            if fwd {
+                rows.push(("Forward".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Forward(id)))));
+            }
+            rows.push(("Reload".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Reload(id)))));
+            let n = rows.len() as f32;
+            let x = f32::from(pos.x).min(ww - 232.0);
+            let y = f32::from(pos.y).min(wh - (n * 34.0 + 20.0));
+            overlays.push(self.menu_rows(rows, x, y, "pm_", cx));
+            if self.page_menu.is_none() {
+                self.page_menu = None;
+            }
+        }
+        if let Some(sel) = &self.select {
+            let o = self.page_bounds.get().origin;
+            let (id, x, y, w) = (sel.id, f32::from(o.x) + sel.x, f32::from(o.y) + sel.y, sel.w);
+            let items: Vec<(String, bool, bool, bool, bool)> = sel.items.iter().map(|i| (i.label.clone(), i.enabled, i.selected, i.heading, i.indent)).collect();
+            let mut list = div().flex().flex_col().p(px(6.0)).max_h(px(320.0)).overflow_hidden();
+            for (i, (label, enabled, selected, heading, indent)) in items.into_iter().enumerate() {
+                let hid = SharedString::from(format!("sel{i}"));
+                let hid2 = hid.clone();
+                let on = self.hov(&hid);
+                let row = div().id(hid).h(px(32.0)).px(px(12.0)).pl(px(if indent { 26.0 } else { 12.0 })).rounded(px(t.r_sm)).flex().items_center().gap(px(8.0)).text_size(px(13.0))
+                    .text_color(if heading { t.ink3 } else if enabled { t.ink } else { t.ink3 }).font_weight(if heading { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .bg(if on && enabled && !heading { t.hover } else if selected { with_alpha(t.sel, t.sel.a * 0.7) } else { gpui::rgba(0) })
+                    .when(enabled && !heading, |d| d.cursor(CursorStyle::PointingHand))
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        if enabled && !heading {
+                            b.select = None;
+                            b.engine.send(Cmd::SelectPick(id, Some(i as u32)));
+                            cx.notify();
+                        }
+                    }))
+                    .child(label);
+                list = list.child(row);
+            }
+            let panel = div().absolute().left(px(x)).top(px(y)).min_w(px(w.max(180.0))).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).occlude().child(list);
+            overlays.push(
+                div().id("select_scrim").absolute().size_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| {
+                        b.select = None;
+                        b.engine.send(Cmd::SelectPick(id, None));
+                        cx.notify();
+                    }))
+                    .child(panel)
+                    .into_any_element(),
+            );
+        }
+        if let Some(d) = &self.dialog {
+            let (id, kind, message) = (d.id, d.kind, d.message.clone());
+            let host = web::split_uri(&self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default()).0;
+            let input = self.dialog_input.clone();
+            let ok = self.dbtn_like("dlg_ok", if kind == 3 { "Leave" } else { "OK" }, cx, move |b, cx| b.answer_dialog(true, cx));
+            let cancel = (kind != 0).then(|| {
+                div().id("dlg_cancel").h(px(36.0)).px(px(18.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand).bg(t.hover)
+                    .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.answer_dialog(false, cx)))
+                    .child("Cancel")
+            });
+            let v = self.springs.enter("e:dialog", 190.0, 0.7) as f32;
+            overlays.push(
+                div().id("dlg_scrim").absolute().size_full().occlude().bg(gpui::rgba((0x66 as f32 * (v * 3.5).clamp(0.0, 1.0)) as u32)).flex().items_center().justify_center()
+                    .child(
+                        div().w(px(420.0)).relative().top(px((1.0 - v) * 30.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 10.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(22.0)).flex().flex_col().gap(px(14.0))
+                            .child(div().text_size(px(12.0)).text_color(t.ink3).child(host))
+                            .child(div().text_size(px(15.0)).text_color(t.ink).child(message))
+                            .children((kind == 2).then(|| div().h(px(36.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.hover).border_1().border_color(t.accent).flex().items_center().child(div().flex_1().child(input))))
+                            .child(div().flex().justify_end().gap(px(8.0)).children(cancel).child(ok)),
+                    )
+                    .into_any_element(),
+            );
         }
         if self.editing {
             overlays.push(self.palette(ww, cx));

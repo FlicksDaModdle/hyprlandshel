@@ -32,6 +32,9 @@ fn main() {
                 engine::Ev::Title(_, t) => println!("title: {t}"),
                 engine::Ev::Uri(_, u) => println!("uri: {u}"),
                 engine::Ev::Loading { loading, progress, .. } => println!("loading={loading} {progress:.2}"),
+                engine::Ev::Downloading(n) => println!("downloading {n}"),
+                engine::Ev::Download(n) => println!("downloaded {n}"),
+                engine::Ev::DownloadFailed(n) => println!("download failed {n}"),
                 _ => {}
             }
         }

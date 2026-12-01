@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use wpe_platform as wp;
-use wpe_platform::{BufferExt, DisplayExt, ToplevelExt, ViewExt};
+use wpe_platform::{BufferExt, ClipboardExt, DisplayExt, ToplevelExt, ViewExt};
 use wpe_webkit as wk;
-use wpe_webkit::WebViewExt;
+use wpe_webkit::{PolicyDecisionExt, WebViewExt};
 
 extern "C" {
     fn wpe_display_headless_new() -> *mut wp::ffi::WPEDisplay;
@@ -46,6 +46,25 @@ pub enum Cmd {
     Zoom(u64, f64),
     /// Shown or not: a page that is not shown stops painting.
     Visible(u64, bool),
+    /// An editing command on the focused part of the page: Cut, Copy, Paste, SelectAll, Undo, Redo.
+    Edit(u64, &'static str),
+    /// Copy or Cut, and answer with the text that was put on the clipboard.
+    EditRead { id: u64, command: &'static str, reply: std::sync::mpsc::Sender<Option<String>> },
+    /// What the system clipboard holds, for the page to paste from.
+    SetClipboard(String),
+    /// A choice in a `<select>` (None: dismissed).
+    SelectPick(u64, Option<u32>),
+    /// The answer to an alert, confirm or prompt.
+    DialogAnswer { id: u64, ok: bool, text: String },
+}
+
+pub struct SelectItem {
+    pub label: String,
+    pub enabled: bool,
+    pub selected: bool,
+    /// A heading of a group, not a choice.
+    pub heading: bool,
+    pub indent: bool,
 }
 
 pub enum Ev {
@@ -58,8 +77,17 @@ pub enum Ev {
     /// A page opened a window of its own; it has this id.
     Popup { id: u64, opener: u64 },
     /// The pointer is over a link and/or somewhere text can be typed.
-    Hover { id: u64, link: Option<String>, editable: bool },
+    Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
+    Downloading(String),
     Download(String),
+    DownloadFailed(String),
+    /// Text a page copied: for the system clipboard.
+    Clipboard(String),
+    /// A `<select>` wants a menu at this rectangle (page pixels).
+    Select { id: u64, items: Vec<SelectItem>, x: i32, y: i32, w: i32, h: i32 },
+    SelectClosed(u64),
+    /// 0 alert, 1 confirm, 2 prompt, 3 leave-page confirm.
+    Dialog { id: u64, kind: u8, message: String, default_text: String },
     /// The page's process died (or ran out of memory): the tab needs a reload.
     Crashed(u64),
 }
@@ -95,6 +123,10 @@ struct Host {
     ev: UnboundedSender<Ev>,
     slots: Arc<Mutex<HashMap<u64, Slot>>>,
     next_popup: RefCell<u64>,
+    /// Input within the last moment: frames come at the full rate (else half of it).
+    interactive: std::cell::Cell<std::time::Instant>,
+    menus: RefCell<HashMap<u64, wk::OptionMenu>>,
+    dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
 }
 
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
@@ -118,7 +150,44 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let _ = std::fs::create_dir_all(&data);
             let _ = std::fs::create_dir_all(&cache);
             let session = wk::NetworkSession::new(Some(&data), Some(&cache));
-            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40) });
+            {
+                let ev = ev_tx.clone();
+                session.connect_download_started(move |_s, download| {
+                    download.connect_decide_destination(|d, suggested| {
+                        let home = std::env::var("HOME").unwrap_or_default();
+                        let dir = format!("{home}/Downloads");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let name = if suggested.is_empty() { "download".to_string() } else { suggested.replace('/', "_") };
+                        let mut path = std::path::PathBuf::from(&dir).join(&name);
+                        let mut n = 1;
+                        while path.exists() {
+                            let (stem, ext) = match name.rsplit_once('.') {
+                                Some((s, e)) => (s.to_string(), format!(".{e}")),
+                                None => (name.clone(), String::new()),
+                            };
+                            path = std::path::PathBuf::from(&dir).join(format!("{stem} ({n}){ext}"));
+                            n += 1;
+                        }
+                        d.set_destination(&path.to_string_lossy());
+                        true
+                    });
+                    let e1 = ev.clone();
+                    download.connect_created_destination(move |_d, dest| {
+                        let _ = e1.unbounded_send(Ev::Downloading(dest.rsplit('/').next().unwrap_or("").to_string()));
+                    });
+                    let e2 = ev.clone();
+                    download.connect_finished(move |d| {
+                        let name = d.destination().map(|p| p.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
+                        let _ = e2.unbounded_send(Ev::Download(name));
+                    });
+                    let e3 = ev.clone();
+                    download.connect_failed(move |d, err| {
+                        let name = d.destination().map(|p| p.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
+                        let _ = e3.unbounded_send(Ev::DownloadFailed(format!("{name}: {err}")));
+                    });
+                });
+            }
+            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -144,8 +213,15 @@ fn deliver(host: &Rc<Host>, id: u64, buf: &wp::Buffer) {
     if let Ok(bytes) = buf.import_to_pixels() {
         let (w, h) = (buf.width() as u32, buf.height() as u32);
         let mut data = bytes.to_vec();
-        for px in data.chunks_exact_mut(4) {
-            px[3] = 255;
+        // The X byte of each pixel becomes opaque (a word at a time, which the compiler vectorises).
+        for px in data.chunks_exact_mut(4096) {
+            for wd in px.chunks_exact_mut(4) {
+                wd[3] = 255;
+            }
+        }
+        let tail = data.len() - data.len() % 4096;
+        for wd in data[tail..].chunks_exact_mut(4) {
+            wd[3] = 255;
         }
         if let Some(slot) = host.slots.lock().unwrap().get(&id).cloned() {
             *slot.lock().unwrap() = Some(Frame { w, h, data });
@@ -178,7 +254,8 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
                 return;
             }
             scheduled.set(true);
-            let wait = std::time::Duration::from_millis(16).saturating_sub(last.get().elapsed());
+            let every = if h.interactive.get().elapsed() < std::time::Duration::from_millis(900) { 16 } else { 33 };
+            let wait = std::time::Duration::from_millis(every).saturating_sub(last.get().elapsed());
             let (h, latest, scheduled, last) = (h.clone(), latest.clone(), scheduled.clone(), last.clone());
             after(wait, move || {
                 scheduled.set(false);
@@ -222,6 +299,63 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
             let _ = tx.unbounded_send(Ev::Loading { id, loading: v.is_loading(), progress: v.estimated_load_progress() });
             let _ = tx.unbounded_send(Ev::Nav { id, back: v.can_go_back(), forward: v.can_go_forward() });
         });
+        view.connect_context_menu(|_v, _menu, _hit| true);
+        // A file the engine cannot show, or one the site marks as an attachment, is a download.
+        view.connect_decide_policy(|_v, decision, kind| {
+            use wpe_webkit::PolicyDecisionType as K;
+            if kind != K::Response {
+                return false;
+            }
+            let Some(resp) = decision.downcast_ref::<wk::ResponsePolicyDecision>() else { return false };
+            let attachment = resp
+                .response()
+                .and_then(|r| r.http_headers())
+                .and_then(|h| h.one("Content-Disposition").map(|v| v.to_ascii_lowercase()))
+                .is_some_and(|v| v.trim_start().starts_with("attachment"));
+            if attachment || !resp.is_mime_type_supported() {
+                decision.download();
+                return true;
+            }
+            false
+        });
+        let h = host.clone();
+        view.connect_show_option_menu(move |_v, menu, rect| {
+            let mut items = vec![];
+            for i in 0..menu.n_items() {
+                if let Some(mut it) = menu.item(i) {
+                    items.push(SelectItem {
+                        label: it.label().map(|l| l.to_string()).unwrap_or_default(),
+                        enabled: it.is_enabled(),
+                        selected: it.is_selected(),
+                        heading: it.is_group_label(),
+                        indent: it.is_group_child(),
+                    });
+                }
+            }
+            h.menus.borrow_mut().insert(id, menu.clone());
+            let _ = h.ev.unbounded_send(Ev::Select { id, items, x: rect.x(), y: rect.y(), w: rect.width(), h: rect.height() });
+            let h2 = h.clone();
+            menu.connect_close(move |_| {
+                h2.menus.borrow_mut().remove(&id);
+                let _ = h2.ev.unbounded_send(Ev::SelectClosed(id));
+            });
+            true
+        });
+        let h = host.clone();
+        view.connect_script_dialog(move |_v, dialog| {
+            use wpe_webkit::ScriptDialogType as T;
+            let kind = match dialog.dialog_type() {
+                T::Alert => 0,
+                T::Confirm => 1,
+                T::Prompt => 2,
+                _ => 3,
+            };
+            let message = dialog.message().map(|m| m.to_string()).unwrap_or_default();
+            let default_text = dialog.prompt_get_default_text().map(|m| m.to_string()).unwrap_or_default();
+            h.dialogs.borrow_mut().insert(id, dialog.clone());
+            let _ = h.ev.unbounded_send(Ev::Dialog { id, kind, message, default_text });
+            true
+        });
         let tx = send(host);
         view.connect_web_process_terminated(move |_v, _reason| {
             let _ = tx.unbounded_send(Ev::Crashed(id));
@@ -229,7 +363,8 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
         let tx = send(host);
         view.connect_mouse_target_changed(move |_v, hit, _mods| {
             let link = if hit.context_is_link() { hit.link_uri().map(|s| s.to_string()) } else { None };
-            let _ = tx.unbounded_send(Ev::Hover { id, link, editable: hit.context_is_editable() });
+            let image = if hit.context_is_image() { hit.image_uri().map(|s| s.to_string()) } else { None };
+            let _ = tx.unbounded_send(Ev::Hover { id, link, editable: hit.context_is_editable(), image, selection: hit.context_is_selection() });
         });
         // A page opening a window of its own: a tab, joined to its opener.
         let h = host.clone();
@@ -255,12 +390,15 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer",
         };
         eprintln!("cmd {name}");
     }
     let tab = |id: u64| host.tabs.borrow().get(&id).map(|t| (t.view.clone(), t.wpe.clone(), t.toplevel.clone()));
     let now = (glib::monotonic_time() / 1000) as u32;
+    if matches!(c, Cmd::Move { .. } | Cmd::Button { .. } | Cmd::Scroll { .. } | Cmd::Key { .. } | Cmd::Resize { .. } | Cmd::Load(..) | Cmd::Back(_) | Cmd::Forward(_) | Cmd::Reload(_)) {
+        host.interactive.set(std::time::Instant::now());
+    }
     match c {
         Cmd::New { id, url, w, h, scale } => {
             let view = tab_view(host, None);
@@ -345,6 +483,71 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         Cmd::Focus(id, on) => {
             if let Some((_, wv, _)) = tab(id) {
                 if on { wv.focus_in() } else { wv.focus_out() }
+            }
+        }
+        Cmd::Edit(id, command) => {
+            if let Some((v, _, _)) = tab(id) {
+                v.execute_editing_command(command);
+                if command == "Copy" || command == "Cut" {
+                    let h = host.clone();
+                    after(std::time::Duration::from_millis(80), move || {
+                        if std::env::var("BROWSER_DEBUG").is_ok() {
+                            eprintln!("clipboard read: has_clipboard={} text={:?}", h.display.clipboard().is_some(), h.display.clipboard().and_then(|c| c.content()).and_then(|c| c.text()));
+                        }
+                        if let Some(text) = h.display.clipboard().and_then(|c| c.content()).and_then(|c| c.text()) {
+                            let _ = h.ev.unbounded_send(Ev::Clipboard(text.to_string()));
+                        }
+                    });
+                }
+            }
+        }
+        Cmd::EditRead { id, command, reply } => {
+            match tab(id) {
+                Some((v, _, _)) => {
+                    v.execute_editing_command(command);
+                    let h = host.clone();
+                    after(std::time::Duration::from_millis(25), move || {
+                        let text = h.display.clipboard().and_then(|c| c.content()).and_then(|c| c.text()).map(|t| t.to_string());
+                        let _ = reply.send(text);
+                    });
+                }
+                None => {
+                    let _ = reply.send(None);
+                }
+            }
+        }
+        Cmd::SetClipboard(text) => {
+            if let Some(c) = host.display.clipboard() {
+                let content = wp::ClipboardContent::new();
+                content.set_text(&text);
+                c.set_content(Some(&content));
+            }
+        }
+        Cmd::SelectPick(id, pick) => {
+            let m = host.menus.borrow_mut().remove(&id);
+            if let Some(m) = m {
+                match pick {
+                    Some(i) => m.activate_item(i),
+                    None => m.close(),
+                }
+            }
+        }
+        Cmd::DialogAnswer { id, ok, text } => {
+            let d = host.dialogs.borrow_mut().remove(&id);
+            if let Some(d) = d {
+                use wpe_webkit::ScriptDialogType as T;
+                match d.dialog_type() {
+                    T::Confirm | T::BeforeUnloadConfirm => d.confirm_set_confirmed(ok),
+                    T::Prompt => {
+                        if ok {
+                            d.prompt_set_text(&text);
+                        } else {
+                            d.confirm_set_confirmed(false);
+                        }
+                    }
+                    _ => {}
+                }
+                d.close();
             }
         }
         Cmd::Visible(id, on) => {

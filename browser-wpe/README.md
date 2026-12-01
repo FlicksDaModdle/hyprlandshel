@@ -23,10 +23,20 @@ plugins (`gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav`): without
 `autoaudiosink` a page with a video crashes its web process (the tab then shows a
 "stopped working" card with a Reload button).
 
-What works: tabs (sidebar or top, pins, close, middle-click, reopen), the command field, back/forward/reload, links, popups, scrolling, typing, zoom, session
-restore, light/dark and colours from the shell's palette.
+What works: tabs (sidebar or top, pins, close, middle-click, reopen), the command field,
+back/forward/reload, links, popups, scrolling, typing, zoom, light/dark and colours from
+the shell's palette. Restored tabs are lazy (listed, with their saved titles, but nothing of
+them runs until you open one). Copy, cut and paste between pages and other apps; our own
+right-click menu in pages (link, image, selection, editing, navigation); `<select>`
+dropdowns; alert, confirm and prompt dialogs; downloads to ~/Downloads (files the engine
+cannot show, or marked as attachments); a "stopped working" card if a page crashes.
 
-Not yet: copy and paste between pages and other apps, text cursor shapes,
-context menus, `<select>` menus, JS dialogs, downloads, favicons, find in page,
-audio and video checks, Chrome extensions (WPE 2.54 can read a manifest but has
-no extension runtime in its public API yet).
+Frames are copied at most every 16 ms while you interact and every 33 ms when a page is only
+animating on its own; a page that is not shown stops painting. A page that never stops
+animating still costs about a third of a core; showing the engine's buffers on the GPU
+without a copy would remove most of that.
+
+Not yet: favicons, find in page, file pickers (`<input type=file>`), permission prompts
+(camera, location, notifications are refused), audio and video checks, ad blocking,
+reading mode, Chrome extensions (WPE 2.54 can read a manifest but has no extension
+runtime in its public API yet).
