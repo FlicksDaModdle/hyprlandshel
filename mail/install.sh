@@ -44,39 +44,12 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MISSING=0
 
 head1 "To build"
-for t in cmake make g++; do
-    if command -v "$t" >/dev/null 2>&1; then ok "$t"
-    else bad "$t" "sudo pacman -S --needed base-devel cmake"; MISSING=$((MISSING + 1)); fi
-done
 if command -v cargo >/dev/null 2>&1; then ok "cargo" "$(cargo --version 2>/dev/null | cut -d' ' -f2)"
-else bad "cargo" "sudo pacman -S --needed rust   (the mail service is Rust)"; MISSING=$((MISSING + 1)); fi
-
-# Qt is probed by configuring a throwaway project that asks for exactly the
-# components needed, as Files' and Tasks' installers do.
-qt_probe() {
-    local d rc
-    d="$(mktemp -d)" || return 1
-    cat > "$d/CMakeLists.txt" <<PROBE
-cmake_minimum_required(VERSION 3.16)
-project(probe LANGUAGES CXX)
-find_package(Qt6 6.5 REQUIRED COMPONENTS $1)
-PROBE
-    cmake -S "$d" -B "$d/b" >/dev/null 2>&1
-    rc=$?
-    rm -rf "$d"
-    return $rc
-}
-if qt_probe "Core Gui Qml Quick Network"; then
-    ok "Qt 6" "6.5 or newer, with Quick"
-else
-    bad "Qt 6" "sudo pacman -S --needed qt6-base qt6-declarative"
-    MISSING=$((MISSING + 1))
-fi
-if qt_probe "WebEngineQuick"; then
-    ok "Qt WebEngine" "formatted (HTML) mail shown in full"
-else
-    warn "Qt WebEngine" "not found — HTML mail simplified. sudo pacman -S qt6-webengine, then run this again"
-fi
+else bad "cargo" "sudo pacman -S --needed rust"; MISSING=$((MISSING + 1)); fi
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists fontconfig; then ok "fontconfig" "formatted mail"
+else warn "fontconfig" "sudo pacman -S --needed fontconfig pkgconf"; fi
+if [ -e /usr/lib/libvulkan.so.1 ] || [ -e /usr/lib64/libvulkan.so.1 ] || [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 ]; then ok "Vulkan" "the window draws on the GPU"
+else warn "Vulkan" "sudo pacman -S --needed vulkan-icd-loader, and your driver's Vulkan package"; fi
 
 head1 "To run"
 # Passwords and sign-ins live in the desktop keyring (the Secret Service).
@@ -101,18 +74,25 @@ if [ "$MISSING" -gt 0 ]; then
     exit 1
 fi
 
-head1 "Building (the first time takes a few minutes: the service's Rust crates)"
-BUILD="$SRC/build"
-cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_INSTALL_PREFIX="$PREFIX" || { echo "configure failed" >&2; exit 1; }
-cmake --build "$BUILD" --parallel || { echo "build failed" >&2; exit 1; }
+head1 "Building (the first time takes a few minutes)"
+TARGET="$SRC/../target-gpui"
+( cd "$SRC/app"  && cargo build --release ) || { echo "window build failed" >&2; exit 1; }
+( cd "$SRC/html" && cargo build --release --target-dir "$TARGET" ) || { echo "formatted-mail helper build failed" >&2; exit 1; }
+( cd "$SRC/core" && cargo build --release ) || { echo "service build failed" >&2; exit 1; }
+MAILD="$SRC/core/target/release/hyprshell-maild"
 
 head1 "Installing"
-cmake --install "$BUILD" || { echo "install failed" >&2; exit 1; }
-ok "app" "$PREFIX/bin/hyprshell-mail"
-ok "service" "$PREFIX/bin/hyprshell-maild"
+mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps" "$PREFIX/share/icons/hicolor/256x256/apps"
+# Written beside the old file and moved in, so a running copy is not disturbed.
+put() { install -m 755 "$1" "$2.new" && mv -f "$2.new" "$2"; }
+put "$TARGET/release/hyprshell-mail"      "$PREFIX/bin/hyprshell-mail"      && ok "app" "$PREFIX/bin/hyprshell-mail"
+put "$TARGET/release/hyprshell-mail-html" "$PREFIX/bin/hyprshell-mail-html" && ok "formatted mail" "$PREFIX/bin/hyprshell-mail-html"
+put "$MAILD" "$PREFIX/bin/hyprshell-maild" && ok "service" "$PREFIX/bin/hyprshell-maild"
+sed "s#@CMAKE_INSTALL_FULL_BINDIR@#$PREFIX/bin#g" "$SRC/hyprshell-mail.desktop.in" > "$PREFIX/share/applications/hyprshell-mail.desktop"
 ok "desktop entry" "$PREFIX/share/applications/hyprshell-mail.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" 2>/dev/null
+install -m 644 "$SRC/hyprshell-mail.svg" "$PREFIX/share/icons/hicolor/scalable/apps/hyprshell-mail.svg"
+install -m 644 "$SRC/hyprshell-mail.png" "$PREFIX/share/icons/hicolor/256x256/apps/hyprshell-mail.png"
 ok "icon" "$PREFIX/share/icons/hicolor/scalable/apps/hyprshell-mail.svg"
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null
 

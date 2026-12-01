@@ -5,6 +5,7 @@ mod client;
 mod compose;
 mod fmt;
 mod htmlview;
+mod launch;
 mod settings;
 mod setup;
 mod ui;
@@ -69,6 +70,9 @@ struct Place {
 }
 
 struct Mail {
+    /// What the launch asked for, until the accounts are known.
+    pending_launch: Option<Vec<String>>,
+    win: gpui::AnyWindowHandle,
     /// A tile too narrow for the full rail: icons only.
     compact: bool,
     /// The one account shown, and whether the account menu is open.
@@ -161,6 +165,8 @@ impl Mail {
         let _ = window;
         let later_input = cx.new(|cx| TextInput::new(cx, "2026-12-24 09:00", t.ink, t.ink3, t.accent, 13.0));
         Mail {
+            pending_launch: None,
+            win: window.window_handle(),
             compact: false,
             current: String::new(),
             acct_menu: false,
@@ -370,6 +376,30 @@ impl Mail {
             self.load_list(cx);
         }
         self.current = self.current_account();
+        if let Some(a) = self.pending_launch.take() {
+            self.apply_launch(a, cx);
+        }
+        cx.notify();
+    }
+
+    /// A launch's arguments: a new message from a mailto: link or --compose, on the account asked for.
+    fn apply_launch(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+        let l = launch::parse(&args);
+        if self.accounts.is_empty() {
+            self.pending_launch = Some(args);
+            return;
+        }
+        if let Some(a) = l.account.as_deref().filter(|a| self.accounts.iter().any(|x| x["id"].as_str() == Some(a))) {
+            self.current = a.to_string();
+            self.set_setting("viewAccount", json!(a), cx);
+        }
+        if let Some(mut c) = l.compose {
+            c["account"] = json!(self.current_account());
+            self.compose_from_request(&c, cx);
+        }
+        // Whoever launched it wants to see it.
+        let win = self.win;
+        let _ = cx.update_window(win, |_, w, _| w.activate_window());
         cx.notify();
     }
 
@@ -1595,6 +1625,14 @@ impl Render for Mail {
 }
 
 fn main() {
+    // A window is already open: give it what we were asked and go.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if launch::forward(&args) {
+        return;
+    }
+    let (launch_tx, launch_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    launch::listen(launch_tx);
+    let launch_rx = std::cell::RefCell::new(Some(launch_rx));
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
         hyprshell_gpui_kit::textarea::bind_keys(cx);
@@ -1610,9 +1648,27 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                let rx = launch_rx.borrow_mut().take();
+                let first = args.clone();
                 let m = cx.new(|cx| {
                     let mut m = Mail::new(window, cx);
                     m.start(cx);
+                    if first.iter().any(|a| a == "--compose" || a.starts_with("--account=") || a.to_ascii_lowercase().starts_with("mailto:")) {
+                        m.pending_launch = Some(first.clone());
+                    }
+                    // Later launches arrive here.
+                    if let Some(rx) = rx {
+                        cx.spawn(async move |this, cx| {
+                            use futures::StreamExt;
+                            let mut rx = rx;
+                            while let Some(a) = rx.next().await {
+                                if this.update(cx, |m: &mut Mail, cx| m.apply_launch(a, cx)).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
                     m
                 });
                 window.focus(&m.read(cx).focus);

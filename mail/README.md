@@ -23,11 +23,10 @@ It is two programs:
   every five minutes.
 - **Conversations**: replies grouped with what they answer, older messages
   folded to a line.
-- **Formatted mail shown in full, safely** (with Qt WebEngine): no scripts,
-  nothing fetched from the internet. Pictures that load from elsewhere — which
-  tell the sender you opened the message — stay hidden until you say *Show*,
-  or *Always from this sender*. Links open in your browser, never in the
-  message. Without WebEngine, formatted mail is shown simplified.
+- **Formatted mail drawn in full**: a helper process (`hyprshell-mail-html`, built on
+  Blitz) lays out the message's HTML and CSS and draws it, with no scripts
+  and no web engine. Text can be selected and copied; links open in your
+  browser, never in the message.
 - **Search** across all of it, instantly, from a local index:
   words, `"exact phrases"`, `from:carol`, `subject:report`, `has:attachment`,
   `is:unread`, `is:starred`, `is:invite`.
@@ -164,3 +163,9 @@ The service speaks JSON a line at a time on
 command. `HYPRSHELL_MAIL_SOCKET` points the app at another socket;
 `hyprshell-maild --socket PATH --data DIR` runs a separate instance.
 `HYPRSHELL_MAIL_SHOT=out.png` makes the app save a screenshot and quit.
+
+## Built with
+
+The window is Rust (GPUI, `app/`), the service is Rust (`core/`), and formatted mail is
+drawn by `html/`. `./install.sh` builds all three and installs them; it replaces the
+older Qt version of Mail.

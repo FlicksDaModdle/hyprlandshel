@@ -68,7 +68,7 @@ PARTS=(
     "terminal|term|Terminal|the terminal, in the shell's design|2–4 minutes (Rust + Qt)"
     "files|files|Files|the file manager|1–2 minutes"
     "images|images|Images|the image viewer, default for pictures|a few minutes"
-    "mail|mail|Mail|mail app and background service|3–5 minutes (Rust + Qt)"
+    "mail|mail|Mail|mail app and background service|3–5 minutes (Rust)"
     "tasks|tasks|Task manager|processes, performance, startup apps|1–2 minutes"
     "browser|browser|Browser|Firefox underneath, its own look and profile|a minute (uses your Firefox)"
     "apps|apps|Apps|ROG, Notes, Disks, Music, Videos, Chats and more|3–6 minutes (Rust, Go)"
@@ -337,7 +337,7 @@ pkgs_for() {
         terminal) echo "base-devel cmake rust qt6-base qt6-declarative" ;;
         files)    echo "base-devel cmake qt6-base qt6-declarative vulkan-headers" ;;
         images)   echo "rust base-devel vulkan-icd-loader wl-clipboard xdg-utils" ;;
-        mail)     echo "base-devel cmake rust qt6-base qt6-declarative qt6-webengine gnome-keyring libnotify xdg-utils" ;;
+        mail)     echo "rust base-devel fontconfig vulkan-icd-loader gnome-keyring libnotify xdg-utils" ;;
         tasks)    echo "base-devel cmake qt6-base qt6-declarative" ;;
         browser)  echo "firefox" ;;
         apps)     echo "rust base-devel go mpv pipewire-pulse udisks2 gnome-keyring xdg-utils opus noto-fonts-emoji wl-clipboard" ;;
