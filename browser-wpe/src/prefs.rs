@@ -54,6 +54,10 @@ pub struct Prefs {
     pub inspector_native: bool,
     /// Ads and trackers blocked.
     pub blocker: bool,
+    /// Offer to save logins; fill saved ones; ask for the face or password before using them.
+    pub pw_save: bool,
+    pub pw_fill: bool,
+    pub pw_lock: bool,
 }
 
 impl Default for Prefs {
@@ -82,6 +86,9 @@ impl Default for Prefs {
             dock_right: false,
             inspector_native: false,
             blocker: true,
+            pw_save: true,
+            pw_fill: true,
+            pw_lock: true,
         }
     }
 }
@@ -122,6 +129,9 @@ impl Prefs {
             dock_right: b("dockRight", d.dock_right),
             inspector_native: b("inspectorNative", d.inspector_native),
             blocker: b("blocker", d.blocker),
+            pw_save: b("pwSave", d.pw_save),
+            pw_fill: b("pwFill", d.pw_fill),
+            pw_lock: b("pwLock", d.pw_lock),
         }
     }
 
@@ -136,7 +146,7 @@ impl Prefs {
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
             "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
-            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker,
+            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
         let _ = std::fs::write(p, v.to_string());
     }

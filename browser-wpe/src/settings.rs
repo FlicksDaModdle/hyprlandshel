@@ -300,6 +300,19 @@ impl Browser {
             self.s_row("Filter lists", &note, upd),
         ]));
 
+        // Passwords.
+        let pw_save = self.s_switch("pw_save", p.pw_save, cx, |p, on| p.pw_save = on);
+        let pw_fill = self.s_switch("pw_fill", p.pw_fill, cx, |p, on| p.pw_fill = on);
+        let pw_lock = self.s_switch("pw_lock", p.pw_lock, cx, |p, on| p.pw_lock = on);
+        let pw_manage = self.s_button("pw_manage", "Passwords…", cx, |b, cx| b.pw_need(crate::passwords_ui::PwAction::Manager, cx));
+        let lock_note = if crate::passwords::face_available() { "Your face first, or your login password if it isn't recognised. Asked again after five minutes" } else { "Your login password. (Face unlock isn't set up on this computer.) Asked again after five minutes" };
+        page = page.child(self.s_section("Passwords", vec![
+            self.s_row("Offer to save passwords", "Kept in your login keyring, not in a file of the browser's", pw_save),
+            self.s_row("Fill in saved logins", "On a site you have a login for", pw_fill),
+            self.s_row("Ask before using them", lock_note, pw_lock),
+            self.s_row("Saved passwords", "See, copy, add or delete them", pw_manage),
+        ]));
+
         // Websites.
         let js = self.s_switch("js", p.javascript, cx, |p, on| p.javascript = on);
         let img = self.s_switch("img", p.images, cx, |p, on| p.images = on);

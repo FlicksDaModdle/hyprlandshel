@@ -11,6 +11,8 @@ mod dt;
 mod history;
 mod keys;
 mod pagepdf;
+mod passwords;
+mod passwords_ui;
 mod pdf;
 mod prefs;
 mod settings;
@@ -254,6 +256,17 @@ struct Browser {
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
     pdfs: HashMap<u64, pdf::PdfView>,
+    pw_until: Option<std::time::Instant>,
+    pw_pop: Option<passwords_ui::PwPop>,
+    pw_gate: Option<passwords_ui::GateUi>,
+    pw_open: bool,
+    pw_items: Vec<passwords::Login>,
+    pw_reveal: std::collections::HashSet<(String, String)>,
+    pw_search: Entity<TextInput>,
+    pw_add: Option<passwords_ui::PwAdd>,
+    pw_never: std::collections::HashSet<String>,
+    pw_last: Option<(std::time::Instant, String, String, String)>,
+    want_pw_focus: bool,
     tab_bounds: Rc<std::cell::RefCell<HashMap<u64, gpui::Bounds<Pixels>>>>,
     tab_drag: Option<TabDrag>,
     tab_drag_ended: std::time::Instant,
@@ -371,6 +384,7 @@ impl Browser {
         let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
         let (s_home, s_dir, s_custom) = (mk(cx, "https://example.com"), mk(cx, "~/Downloads"), mk(cx, "https://example.com/?q=%s"));
         let bm_search = mk(cx, "Search bookmarks");
+        let pw_search = mk(cx, "Search passwords");
         let bm_new_folder = mk(cx, "Folder name");
         let (engine, rx) = engine::start();
         let me = Browser {
@@ -398,6 +412,17 @@ impl Browser {
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
             pdfs: HashMap::new(),
+            pw_until: None,
+            pw_pop: None,
+            pw_gate: None,
+            pw_open: false,
+            pw_items: vec![],
+            pw_reveal: Default::default(),
+            pw_search,
+            pw_add: None,
+            pw_never: passwords_ui::load_never(),
+            pw_last: None,
+            want_pw_focus: false,
             tab_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             tab_drag: None,
             tab_drag_ended: std::time::Instant::now() - Duration::from_secs(5),
@@ -878,6 +903,8 @@ impl Browser {
                     tab.selection = selection;
                 }
             }
+            Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
+            Ev::PwSubmit { id, site, user, pass } => self.pw_submitted(id, site, user, pass, cx),
             Ev::Audio { id, playing } => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.audio = playing;
@@ -2215,6 +2242,7 @@ impl Browser {
             It::Row("New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
             It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
             It::Row("Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
             It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
             It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
@@ -2358,6 +2386,7 @@ impl Browser {
             "forward" => self.engine.send(Cmd::Forward(id)),
             "reload" => self.engine.send(Cmd::Reload(id)),
             "print" => self.print_page(cx),
+            "passwords" => self.pw_need(passwords_ui::PwAction::Manager, cx),
             "find" if self.pdf_current() => self.pdf_open_find(cx),
             "zoom_in" if self.pdf_current() => self.pdf_zoom(1.15, cx),
             "zoom_out" if self.pdf_current() => self.pdf_zoom(1.0 / 1.15, cx),
@@ -2449,6 +2478,21 @@ impl Browser {
                 }
             }
         }
+        if key == "escape" && self.pw_gate.is_some() {
+            self.pw_gate = None;
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.pw_pop.is_some() {
+            self.pw_pop = None;
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.pw_open {
+            if self.pw_add.is_some() { self.pw_add = None; } else { self.pw_open = false; self.want_page = true; }
+            cx.notify();
+            return;
+        }
         if key == "escape" && self.dl_open {
             self.dl_open = false;
             cx.notify();
@@ -2527,7 +2571,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.bm_open || self.bm_pop.is_some() {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.bm_open || self.bm_pop.is_some() || self.pw_open || self.pw_gate.is_some() {
             return;
         }
         if ctrl && !alt {
@@ -2572,6 +2616,19 @@ impl Render for Browser {
         if self.want_pdf_focus {
             self.want_pdf_focus = false;
             let h = self.pdfs.get(&self.current).and_then(|p| p.focus_target(cx));
+            if let Some(h) = h {
+                window.focus(&h);
+            }
+        }
+        if self.want_pw_focus {
+            self.want_pw_focus = false;
+            let h = if let Some(g) = &self.pw_gate {
+                (!g.face).then(|| g.input.read(cx).focus_handle.clone())
+            } else if self.pw_open {
+                Some(match &self.pw_add { Some(a) => a.site.read(cx).focus_handle.clone(), None => self.pw_search.read(cx).focus_handle.clone() })
+            } else {
+                None
+            };
             if let Some(h) = h {
                 window.focus(&h);
             }
@@ -2725,6 +2782,9 @@ impl Render for Browser {
         }
         if self.bm_open {
             page_overlays.push(self.bookmarks_view(cx));
+        }
+        if self.pw_open {
+            page_overlays.push(self.passwords_view(cx));
         }
         if self.finding {
             let input = self.find_input.clone();
@@ -2915,6 +2975,9 @@ impl Render for Browser {
         if self.bm_pop.is_some() {
             overlays.push(self.bookmark_pop_view(ww, cx));
         }
+        if self.pw_pop.is_some() {
+            overlays.push(self.pw_pop_view(ww, cx));
+        }
         if let Some((url, pos)) = self.bk_menu.clone() {
             let (u1, u2) = (url.clone(), url);
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
@@ -3079,6 +3142,9 @@ impl Render for Browser {
         }
         if self.editing {
             overlays.push(self.palette(ww, cx));
+        }
+        if self.pw_gate.is_some() {
+            overlays.push(self.pw_gate_view(cx));
         }
 
         let root = div()

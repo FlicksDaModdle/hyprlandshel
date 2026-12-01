@@ -76,6 +76,8 @@ pub enum Cmd {
     Capture(u64),
     /// Silence a tab, or let it sound again.
     Mute(u64, bool),
+    /// Put a saved login into the page's form.
+    PwFill { id: u64, user: String, pass: String },
     /// Show this HTML in the tab, as if it were the page at `base`.
     LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
@@ -211,6 +213,10 @@ pub enum Ev {
     CaptureFailed { id: u64 },
     /// Whether the tab is making sound.
     Audio { id: u64, playing: bool },
+    /// The page has a password field (the site).
+    PwSeen { id: u64, site: String },
+    /// A password was sent from a page's form.
+    PwSubmit { id: u64, site: String, user: String, pass: String },
     /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
     PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
@@ -354,6 +360,32 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let dl_counter = Rc::new(std::cell::Cell::new(0u64));
             attach_downloads(&session, ev_tx.clone(), dls.clone(), dl_counter.clone());
             let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            // Login forms: a script in a world of its own, and where its messages arrive.
+            {
+                let ucm = host.ucm.clone();
+                ucm.add_script(&wk::UserScript::for_world(include_str!("passwords.js"), wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::End, "hs-pw", &[], &[]));
+                ucm.register_script_message_handler("hsPw", Some("hs-pw"));
+                let h = host.clone();
+                ucm.connect_script_message_received(Some("hsPw"), move |_m, value| {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&value.to_str()) else { return };
+                    let href = v["href"].as_str().unwrap_or("");
+                    let clean = |u: &str| u.split('#').next().unwrap_or("").to_string();
+                    // Which tab it is: the one showing that address; one that is private is left out.
+                    let tabs = h.tabs.borrow();
+                    let hits: Vec<(u64, bool)> = tabs.iter().filter(|(_, t)| t.view.uri().is_some_and(|u| clean(&u) == clean(href))).map(|(id, t)| (*id, t.private)).collect();
+                    let Some((id, _)) = hits.iter().find(|(_, p)| !*p).copied() else { return };
+                    let site = v["site"].as_str().unwrap_or("").to_string();
+                    match v["t"].as_str() {
+                        Some("seen") => {
+                            let _ = h.ev.unbounded_send(Ev::PwSeen { id, site });
+                        }
+                        Some("submit") => {
+                            let _ = h.ev.unbounded_send(Ev::PwSubmit { id, site, user: v["user"].as_str().unwrap_or("").to_string(), pass: v["pass"].as_str().unwrap_or("").to_string() });
+                        }
+                        _ => {}
+                    }
+                });
+            }
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -839,7 +871,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1105,6 +1137,15 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
         }
         Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::PwFill { id, user, pass } => {
+            if let Some((v, _, _)) = tab(id) {
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let q = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+                    let script = format!("window.__hsFill?window.__hsFill({},{}):0", q(&user), q(&pass));
+                    let _ = v.evaluate_javascript_future(&script, Some("hs-pw"), None).await;
+                });
+            }
+        }
         Cmd::Mute(id, m) => {
             if let Some((v, _, _)) = tab(id) {
                 v.set_is_muted(m);
