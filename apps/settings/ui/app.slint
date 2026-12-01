@@ -565,19 +565,28 @@ component SettingsRow inherits Rectangle {
                             border-radius: Theme.r-sm;
                             background: oh.pressed ? Theme.sel : oh.has-hover ? Theme.hover : transparent;
                             animate background { duration: 110ms; easing: ease-out; }
-                            Text {
-                                // The row under the pointer leans in a little.
-                                x: oh.has-hover ? 12px : 9px;
-                                animate x { duration: 130ms; easing: ease-out; }
-                                width: parent.width - 38px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                text: o;
-                                font-size: Theme.fs(12);
-                                font-weight: i == item.pick ? 700 : 500;
-                                color: i == item.pick ? Theme.accent : Theme.ink;
+                            // Each row slides in a moment after the one above it.
+                            property <bool> shown: false;
+                            init => { self.shown = true; }
+                            Rectangle {
+                                x: parent.shown ? 0px : -16px;
+                                opacity: parent.shown ? 1 : 0;
+                                animate x { duration: 300ms; delay: min(i, 9) * 22ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                animate opacity { duration: 200ms; delay: min(i, 9) * 22ms; easing: ease-out; }
+                                Text {
+                                    // The row under the pointer leans in a little.
+                                    x: oh.has-hover ? 12px : 9px;
+                                    animate x { duration: 130ms; easing: ease-out; }
+                                    width: parent.width - 38px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    text: o;
+                                    font-size: Theme.fs(12);
+                                    font-weight: i == item.pick ? 700 : 500;
+                                    color: i == item.pick ? Theme.accent : Theme.ink;
+                                }
+                                if i == item.pick: Icon { x: parent.width - 25px; y: (parent.height - self.height) / 2; name: "check"; size: 16px; ink: Theme.accent; }
                             }
-                            if i == item.pick: Icon { x: parent.width - 25px; y: (parent.height - self.height) / 2; name: "check"; size: 16px; ink: Theme.accent; }
                             oh := TouchArea { mouse-cursor: pointer; clicked => { Prefs.set-index(root.index, i); } }
                         }
                     }

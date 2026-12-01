@@ -20,14 +20,17 @@ export component FrostSurface inherits Rectangle {
     border-width: 1px;
     border-color: Theme.edge;
     clip: true;
-    // A menu unfolds out of its control: it fades in and settles down into place. (A popup's
-    // contents are made when it opens, so this runs each time.)
+    // A menu unfolds out of its control: it slides down out of it, opening from its top edge as it
+    // goes, and fades in. (A popup's contents are made when it opens, so this runs each time.)
     property <bool> arrived: false;
     init => { self.arrived = true; }
     opacity: self.arrived ? 1 : 0;
-    y: self.arrived ? 0px : -8px;
-    animate opacity { duration: 140ms; easing: ease-out; }
-    animate y { duration: 220ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    y: self.arrived ? 0px : -18px;
+    transform-origin: { x: self.width / 2, y: 0px };
+    transform-scale-y: self.arrived ? 1 : 0.55;
+    animate opacity { duration: 160ms; easing: ease-out; }
+    animate y { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate transform-scale-y { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     if Frost.blurred: Image { x: 0; y: 0; width: root.width; height: root.height; source: Frost.image; image-fit: fill; }
     Rectangle { background: Theme.dialog.with-alpha(Frost.alpha); }
     @children
@@ -257,20 +260,29 @@ export component Choice inherits Rectangle {
                 for l[i] in root.labels: Rectangle {
                     height: 30px;
                     border-radius: Theme.r-sm;
-                    background: oh.has-hover ? Theme.hover : transparent;
+                    background: oh.pressed ? Theme.sel : oh.has-hover ? Theme.hover : transparent;
                     animate background { duration: 110ms; easing: ease-out; }
-                    Text {
-                        x: oh.has-hover ? 12px : 9px;
-                        width: parent.width - 36px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        text: l;
-                        font-size: Theme.fs(12.5);
-                        font-weight: i == root.current ? 700 : 500;
-                        color: i == root.current ? Theme.accent : Theme.ink;
-                        animate x { duration: 130ms; easing: ease-out; }
+                    // Each row slides in a moment after the one above it.
+                    property <bool> shown: false;
+                    init => { self.shown = true; }
+                    Rectangle {
+                        x: parent.shown ? 0px : -16px;
+                        opacity: parent.shown ? 1 : 0;
+                        animate x { duration: 300ms; delay: min(i, 9) * 22ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        animate opacity { duration: 200ms; delay: min(i, 9) * 22ms; easing: ease-out; }
+                        Text {
+                            x: oh.has-hover ? 12px : 9px;
+                            width: parent.width - 36px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            text: l;
+                            font-size: Theme.fs(12.5);
+                            font-weight: i == root.current ? 700 : 500;
+                            color: i == root.current ? Theme.accent : Theme.ink;
+                            animate x { duration: 130ms; easing: ease-out; }
+                        }
+                        if i == root.current: Icon { x: parent.width - 25px; y: 7px; name: "check"; size: 16px; ink: Theme.accent; }
                     }
-                    if i == root.current: Icon { x: parent.width - 25px; y: 7px; name: "check"; size: 16px; ink: Theme.accent; }
                     oh := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
                 }
             }
