@@ -1093,6 +1093,18 @@ impl Browser {
         }
     }
 
+    /// Send an address to Firefox: for sites that need what this browser does not have (paid streaming's DRM).
+    fn open_in_firefox(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if !uri.starts_with("http") {
+            self.say("Nothing to open: this page has no web address", cx);
+            return;
+        }
+        match std::process::Command::new("firefox").arg(uri).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            Ok(_) => self.say("Opening in Firefox…", cx),
+            Err(_) => self.say("Firefox isn't installed", cx),
+        }
+    }
+
     /// Which view the keyboard is for: the page, or the inspector when that was clicked last.
     fn input_target(&self) -> u64 {
         match (&self.dock, self.dock_focus) {
@@ -1681,6 +1693,7 @@ impl Browser {
             It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
             It::Zoom,
+            It::Row("Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
             It::Row("Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
             It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
@@ -1822,6 +1835,10 @@ impl Browser {
                 }
             }
             "view_source" => self.engine.send(Cmd::ViewSource(id)),
+            "open_firefox" => {
+                let uri = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default();
+                self.open_in_firefox(&uri, cx);
+            }
             "inspect" => self.toggle_inspector(cx),
             "bookmark" => self.toggle_bookmark(cx),
             "bookmarks_bar" => {
@@ -2334,6 +2351,8 @@ impl Render for Browser {
                 let (l2, l3) = (l.clone(), l.clone());
                 rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
                 rows.push(("Download linked file".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(l3.clone())))));
+                let l4 = l2.clone();
+                rows.push(("Open link in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&l4, cx))));
                 rows.push(("Copy link address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(l2.clone())))));
                 sep(&mut rows);
             }
@@ -2378,6 +2397,8 @@ impl Render for Browser {
                 rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
                 rows.push((if self.bookmarks.has(&page_uri) { "Remove bookmark".into() } else { "Bookmark this page".into() }, Box::new(|b, cx| b.toggle_bookmark(cx))));
                 if page_uri.starts_with("http") {
+                    let u3 = page_uri.clone();
+                    rows.push(("Open page in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&u3, cx))));
                     rows.push(("View page source".into(), Box::new(move |b, _cx| { let _ = &u2; b.engine.send(Cmd::ViewSource(id)); })));
                 }
                 rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
