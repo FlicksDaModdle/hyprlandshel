@@ -24,9 +24,15 @@ fn main() {
     });
     futures::executor::block_on(async {
         while let Some(ev) = rx.next().await {
-            if let engine::Ev::Frame(id) = ev {
-                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = e.take_frame(id);
+            match ev {
+                engine::Ev::Frame(id) => {
+                    n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = e.take_frame(id);
+                }
+                engine::Ev::Title(_, t) => println!("title: {t}"),
+                engine::Ev::Uri(_, u) => println!("uri: {u}"),
+                engine::Ev::Loading { loading, progress, .. } => println!("loading={loading} {progress:.2}"),
+                _ => {}
             }
         }
     });

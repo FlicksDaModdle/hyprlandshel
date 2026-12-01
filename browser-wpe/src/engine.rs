@@ -60,6 +60,8 @@ pub enum Ev {
     /// The pointer is over a link and/or somewhere text can be typed.
     Hover { id: u64, link: Option<String>, editable: bool },
     Download(String),
+    /// The page's process died (or ran out of memory): the tab needs a reload.
+    Crashed(u64),
 }
 
 #[derive(Clone)]
@@ -219,6 +221,10 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
         view.connect_is_loading_notify(move |v| {
             let _ = tx.unbounded_send(Ev::Loading { id, loading: v.is_loading(), progress: v.estimated_load_progress() });
             let _ = tx.unbounded_send(Ev::Nav { id, back: v.can_go_back(), forward: v.can_go_forward() });
+        });
+        let tx = send(host);
+        view.connect_web_process_terminated(move |_v, _reason| {
+            let _ = tx.unbounded_send(Ev::Crashed(id));
         });
         let tx = send(host);
         view.connect_mouse_target_changed(move |_v, hit, _mods| {
