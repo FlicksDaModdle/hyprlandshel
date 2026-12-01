@@ -52,6 +52,8 @@ pub struct Snap {
     pub greeter_installed: bool,
     pub lock_on: bool,
     pub greeter_on: bool,
+    /// Admin prompts and sudo look for the face first.
+    pub shell_on: bool,
     pub howdy_off: bool,
     pub cameras: Vec<Camera>,
     pub camera: String,
@@ -120,6 +122,7 @@ pub enum Cmd {
     Enable,
     Disable,
     SetHowdy(bool),
+    SetShellAuth(bool),
     SetCamera(String),
     SetWebcamCheck(bool),
     AddFace(bool),
@@ -194,6 +197,7 @@ pub struct Probed {
     // Read from files by the thread that probes:
     pub lock_on: bool,
     pub greeter_on: bool,
+    pub shell_on: bool,
     pub howdy_off: bool,
     pub config_text: String,
     pub models_text: Option<String>,
@@ -629,6 +633,7 @@ impl Face {
             let read = |f: PathBuf| std::fs::read_to_string(f).ok();
             p.lock_on = read(at("/etc/pam.d/hyprshell-lock", "pam-lock")).is_some_and(|t| t.contains("pam_howdy") || t.contains("pam_hyprshell_face"));
             p.greeter_on = read(at("/etc/pam.d/greetd", "greetd")).is_some_and(|t| t.contains("hyprshell-face"));
+            p.shell_on = read(at("/etc/pam.d/polkit-1", "polkit-1")).is_some_and(|t| t.contains("hyprshell-face"));
             p.howdy_off = at("/etc/hyprshell-face/no-howdy", "no-howdy").exists();
             p.config_text = if p.config_path.is_empty() { String::new() } else { read(PathBuf::from(&p.config_path)).unwrap_or_default() };
             p.models_text = if p.models_path.is_empty() { None } else { std::fs::read_to_string(&p.models_path).ok().or_else(|| if std::path::Path::new(&p.models_path).exists() { None } else { Some(String::new()) }) };
@@ -645,6 +650,7 @@ impl Face {
         s.greeter_installed = p.greeter_installed;
         s.lock_on = p.lock_on;
         s.greeter_on = p.greeter_on;
+        s.shell_on = p.shell_on;
         s.howdy_off = p.howdy_off;
         s.cameras = p.cameras.clone();
         s.camera = p.camera.clone();
@@ -693,6 +699,11 @@ impl Face {
                 &["--howdy", if on { "on" } else { "off" }],
                 if on { "Bringing Howdy back…" } else { "Leaving Howdy out…" },
                 if on { "Howdy is the fallback again" } else { "Hyprshell's own face recognition alone: Howdy is left out" },
+            ),
+            Cmd::SetShellAuth(on) => self.run(
+                &["--shell-auth", if on { "on" } else { "off" }],
+                if on { "Turning face on for admin prompts and sudo…" } else { "Turning face off for admin prompts and sudo…" },
+                if on { "Admin prompts and sudo look for your face first; the password always works too" } else { "Admin prompts and sudo ask for your password only" },
             ),
             Cmd::SetCamera(path) => {
                 let done = format!("Howdy uses {path}");

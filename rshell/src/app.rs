@@ -898,6 +898,8 @@ pub struct App {
     started: Instant,
     auth: Option<crate::polkit::Request>,
     auth_queue: Vec<crate::polkit::Request>,
+    /// A face is being looked for for the request showing: where the password goes if it isn't found.
+    auth_pw: Option<Sender<String>>,
     auth_user: usize,
     outcomes: std::sync::Arc<std::sync::Mutex<HashMap<String, bool>>>,
     polkit_rx: Receiver<crate::polkit::Event>,
@@ -1183,6 +1185,7 @@ impl App {
             started: Instant::now(),
             auth: None,
             auth_queue: Vec::new(),
+            auth_pw: None,
             auth_user: 0,
             outcomes,
             polkit_rx,
@@ -5673,7 +5676,12 @@ impl App {
                     self.prompt.set_failed(false);
                     self.prompt.set_note("".into());
                     let user = r.users.get(self.auth_user).map(|u| u.0.clone()).unwrap_or_default();
-                    crate::polkit::attempt(user, r.cookie.clone(), pw, self.said_tx.clone(), self.wake.try_clone().expect("wake"));
+                    if let Some(tx) = self.auth_pw.take() {
+                        // The face attempt that is waiting gets the password.
+                        let _ = tx.send(pw);
+                    } else {
+                        crate::polkit::attempt(user, r.cookie.clone(), crate::polkit::PwSource::Now(pw), self.said_tx.clone(), self.wake.try_clone().expect("wake"));
+                    }
                 }
                 -2 => self.end_auth(shell, false),
                 i => {
@@ -5686,6 +5694,7 @@ impl App {
             match said {
                 Said::Success => self.end_auth(shell, true),
                 Said::Failure(m) => {
+                    self.auth_pw = None;
                     self.prompt.set_busy(false);
                     self.prompt.set_failed(true);
                     self.prompt.set_note(m.into());
@@ -5708,6 +5717,15 @@ impl App {
             self.prompt.set_busy(false);
             self.prompt.set_failed(false);
             self.prompt.set_note("".into());
+            // The face first, when admin prompts are set up for it: looking starts as the prompt appears.
+            self.auth_pw = None;
+            if crate::polkit::face_first() {
+                let (ptx, prx) = std::sync::mpsc::channel::<String>();
+                let user = r.users.get(self.auth_user).map(|u| u.0.clone()).unwrap_or_default();
+                crate::polkit::attempt(user, r.cookie.clone(), crate::polkit::PwSource::Later(prx), self.said_tx.clone(), self.wake.try_clone().expect("wake"));
+                self.auth_pw = Some(ptx);
+                self.prompt.set_note("Looking for your face…".into());
+            }
             self.auth = Some(r);
             if self.prompt_surface.is_none() {
                 let bar = self.focused_bar();
@@ -5755,6 +5773,7 @@ impl App {
 
     /// Tells polkit how the request on the prompt ended, and takes it down.
     fn end_auth(&mut self, shell: &mut wl::Shell, ok: bool) {
+        self.auth_pw = None;
         if let Some(r) = self.auth.take() {
             if let Ok(mut o) = self.outcomes.lock() {
                 o.insert(r.cookie, ok);

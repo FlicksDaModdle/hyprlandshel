@@ -196,14 +196,30 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// Where an attempt's password comes from: already typed, or typed later (the face is tried first, and the
+/// password is asked for only if it isn't recognised).
+pub enum PwSource {
+    Now(String),
+    Later(std::sync::mpsc::Receiver<String>),
+}
+
+/// Whether admin prompts look for your face first: the polkit PAM file has the lines Settings puts there.
+pub fn face_first() -> bool {
+    std::fs::read_to_string("/etc/pam.d/polkit-1").is_ok_and(|t| t.contains("hyprshell-face"))
+}
+
 /// One attempt: the user, the cookie and the password to polkit's helper;
 /// what it says comes back over `tx`. Runs on a thread of its own.
-pub fn attempt(user: String, cookie: String, password: String, tx: Sender<Said>, mut wake: UnixStream) {
+pub fn attempt(user: String, cookie: String, password: PwSource, tx: Sender<Said>, mut wake: UnixStream) {
     // Tests (a build with test-hooks, HYPRSHELL_TEST_POLKIT set): the answer
     // without polkit, which a headless compositor has none of. The word
     // `testpw` is right, and what was tried is written where the test reads it.
     #[cfg(feature = "test-hooks")]
     if let Some(log) = std::env::var_os("HYPRSHELL_TEST_POLKIT") {
+        let password = match password {
+            PwSource::Now(p) => p,
+            PwSource::Later(rx) => rx.recv().unwrap_or_default(),
+        };
         let ok = password == "testpw";
         let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| writeln!(f, "{} {}", user, if ok { "ok" } else { "refused" }));
         let _ = tx.send(if ok { Said::Success } else { Said::Failure("Authentication failed".into()) });
@@ -261,9 +277,21 @@ pub fn attempt(user: String, cookie: String, password: String, tx: Sender<Said>,
             let l = unescape(&line);
             if let Some(p) = l.strip_prefix("PAM_PROMPT_ECHO_OFF ").or(l.strip_prefix("PAM_PROMPT_ECHO_ON ")) {
                 if !answered {
-                    // The password the user typed answers the first prompt.
+                    // The password the user typed answers the first prompt; when the face came first, it is
+                    // waited for now (a face that was found never gets here).
                     answered = true;
-                    let _ = writeln!(input, "{password}");
+                    let pw = match &password {
+                        PwSource::Now(p) => p.clone(),
+                        PwSource::Later(rx) => {
+                            said(Said::Info("Your face wasn't recognised. Type your password.".into()), &mut wake);
+                            match rx.recv() {
+                                Ok(p) => p,
+                                // The prompt went away: the attempt ends.
+                                Err(_) => return,
+                            }
+                        }
+                    };
+                    let _ = writeln!(input, "{pw}");
                     let _ = input.flush();
                 } else {
                     said(Said::Ask(p.to_string()), &mut wake);

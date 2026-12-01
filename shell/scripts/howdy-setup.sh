@@ -14,6 +14,7 @@
 #   sudo ./howdy-setup.sh --face-set threshold=0.5 …   Hyprshell's face service's (shell/face)
 #   sudo ./howdy-setup.sh --remove-face ID forget one look (the ID from --list-faces)
 #   pkexec … --serve                         Settings: one password for a while of changes
+#   sudo ./howdy-setup.sh --shell-auth on|off   your face for admin prompts (polkit) and sudo too
 #   sudo ./howdy-setup.sh --clear-faces    forget every face of yours
 #   sudo ./howdy-setup.sh --list-faces     the faces enrolled for you
 #
@@ -47,6 +48,9 @@ set -euo pipefail
 
 LOCK=/etc/pam.d/hyprshell-lock
 GREETD=/etc/pam.d/greetd
+POLKIT=/etc/pam.d/polkit-1
+POLKIT_PKG=/usr/lib/pam.d/polkit-1
+SUDOPAM=/etc/pam.d/sudo
 MARK="# hyprshell-face"
 # There: Howdy is left out — Hyprshell's own face recognition alone, at
 # the lock and login screens, and new faces added to it only.
@@ -56,10 +60,42 @@ say() { printf '  %s\n' "$*"; }
 die() { printf 'howdy-setup.sh: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run it with sudo"
 
+# Our lines out of a PAM file; a copy of polkit's own that is back to what the package ships goes.
+strip_face() {
+    local f=$1
+    [ -f "$f" ] && grep -q "$MARK" "$f" || return 0
+    grep -v "$MARK" "$f" > "$f.new"
+    chmod --reference="$f" "$f.new"
+    mv -f "$f.new" "$f"
+    if [ "$f" = "$POLKIT" ] && [ -f "$POLKIT_PKG" ] && cmp -s "$f" "$POLKIT_PKG"; then rm -f "$f"; fi
+}
+
+# The face lines, before the password is asked for, marked.
+put_face() {
+    local f=$1
+    [ -f "$f.before-hyprshell-face" ] || [ "$f" = "$POLKIT" ] || cp -p "$f" "$f.before-hyprshell-face"
+    grep -v "$MARK" "$f" | awk -v block="$face_lines" '
+        { lines[NR] = $0 }
+        /^[[:space:]]*-?auth[[:space:]]/ {
+            if (!first) first = NR
+            if (!at && ($0 ~ /[[:space:]](include|substack)[[:space:]]/ || $0 ~ /pam_unix/)) at = NR
+        }
+        END {
+            if (!at) at = first
+            for (i = 1; i <= NR; i++) { if (i == at) print block; print lines[i] }
+            if (!at) print block
+        }' > "$f.new"
+    chmod --reference="$f" "$f.new" 2>/dev/null || chmod 644 "$f.new"
+    mv -f "$f.new" "$f"
+}
+
 mode=install camera="" alt=0 id="" stills="" webcam=""
 settings=()
 case ${1:-} in
     --check) mode=check ;;
+    --shell-auth)
+        mode=shellauth; want=${2:-}
+        [ "$want" = on ] || [ "$want" = off ] || die "--shell-auth takes on or off" ;;
     --serve) mode=serve ;;
     --remove) mode=remove ;;
     --add-face)
@@ -299,6 +335,7 @@ if [ "$mode" = check ]; then
     say "Hyprshell's face service: $(ours_up && echo "installed ($ours)" || echo "not installed (shell/face/install.sh)")"
     say "lock screen service: $([ -f "$LOCK" ] && echo "$LOCK" || echo "not set up")"
     say "login screen: $(grep -q "$MARK" "$GREETD" 2>/dev/null && echo "face first" || echo "password only")"
+    say "admin prompts: $(grep -q "$MARK" "$POLKIT" 2>/dev/null && echo "face first" || echo "password only"); sudo: $(grep -q "$MARK" "$SUDOPAM" 2>/dev/null && echo "face first" || echo "password only")"
     command -v howdy >/dev/null 2>&1 && say "faces enrolled for ${SUDO_USER:-root}: $(howdy -U "${SUDO_USER:-root}" list 2>/dev/null | tail -n +2 | wc -l)"
     exit 0
 fi
@@ -314,12 +351,41 @@ if [ "$mode" = remove ]; then
         chmod --reference="$GREETD" "$GREETD.new"
         mv -f "$GREETD.new" "$GREETD"
     fi
+    strip_face "$SUDOPAM"
+    strip_face "$POLKIT"
     say "Face login is off: the lock screen and the login screen ask for your password only."
     exit 0
 fi
 
 ours_up || ours=""
 [ -n "$module" ] || [ -n "$ours" ] || die "neither Howdy 3's pam_howdy.so nor Hyprshell's face service is installed — paru -S howdy-git, or shell/face/install.sh"
+
+# Admin prompts (pkexec, the shell's password dialog) and sudo: the face first, then the password as
+# before. polkit has no file of its own in /etc/pam.d, so one is made from the package's.
+if [ "$mode" = shellauth ]; then
+    if [ "$want" = off ]; then
+        strip_face "$SUDOPAM"
+        strip_face "$POLKIT"
+        say "Admin prompts and sudo ask for your password only"
+        exit 0
+    fi
+    if [ -n "$ours" ] && [ -n "$module" ]; then
+        face_lines="auth       [success=done authinfo_unavail=ignore default=1]  pam_hyprshell_face.so $MARK
+auth       sufficient   pam_howdy.so $MARK"
+    elif [ -n "$ours" ]; then
+        face_lines="auth       [success=done default=ignore]  pam_hyprshell_face.so $MARK"
+    else
+        face_lines="auth       sufficient   pam_howdy.so $MARK"
+    fi
+    [ -f "$POLKIT" ] || { [ -f "$POLKIT_PKG" ] && cp -p "$POLKIT_PKG" "$POLKIT" || die "no $POLKIT_PKG (is polkit installed?)"; }
+    put_face "$POLKIT"
+    say "admin prompts: your face first, then the password ($POLKIT)"
+    if [ -f "$SUDOPAM" ]; then
+        put_face "$SUDOPAM"
+        say "sudo: your face first, then the password ($SUDOPAM; the old file is sudo.before-hyprshell-face)"
+    fi
+    exit 0
+fi
 
 # The lock screen's face-only service: ours, and Howdy only if ours can't
 # say; or whichever of them there is.

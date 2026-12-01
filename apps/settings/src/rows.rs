@@ -2991,6 +2991,18 @@ fn login(c: &Ctx) -> Vec<Spec> {
         f.on(),
         |c, v| face_cmd(c, if v { Cmd::Enable } else { Cmd::Disable }),
     ));
+    if f.on() {
+        r.push(toggle_with(
+            "Admin prompts and sudo",
+            if f.shell_on {
+                "Your face first for the shell's password dialog (pkexec, mounting, installing) and for sudo in a terminal; the password always works too. A face that isn't found costs a few seconds"
+            } else {
+                "Off: your password only. On, they look for your face first, like the lock screen. Turning it on asks for your password"
+            },
+            f.shell_on,
+            |c, v| face_cmd(c, Cmd::SetShellAuth(v)),
+        ));
+    }
     if f.engine_is_service() && f.howdy {
         r.push(toggle_with(
             "Use Howdy as a fallback",
