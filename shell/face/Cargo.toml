@@ -7,7 +7,7 @@
 #   hyprshell-face       its command line (faced/): add, list and remove
 #                        faces, try it, status
 #   pam_hyprshell_face   the PAM module (pam/): asks the service, and says
-#                        "unavailable" when it can't, so Howdy takes over
+#                        "unavailable" when it can't, so PAM goes on to the password
 [workspace]
 members = ["faced", "pam"]
 resolver = "2"

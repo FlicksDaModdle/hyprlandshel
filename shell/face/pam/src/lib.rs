@@ -9,10 +9,9 @@
 //!   PAM_AUTHINFO_UNAVAIL  it couldn't say: the service isn't running, no
 //!                         face of yours is enrolled with it, the camera
 //!                         wouldn't open, a remote login. PAM files set
-//!                         this to move on to Howdy:
+//!                         this to move on to the password:
 //!
-//!   auth [success=done authinfo_unavail=ignore default=die] pam_hyprshell_face.so
-//!   auth required pam_howdy.so
+//!   auth [success=done default=ignore] pam_hyprshell_face.so
 //!
 //! While it looks, the lock and login screens are told what the camera
 //! sees ("Come a little closer"), as PAM information messages that start
@@ -155,7 +154,7 @@ fn plain(name: &str) -> bool {
 
 /// The service's socket. If the service is installed but not answering
 /// yet (it's still loading, just after boot), it's given a few seconds,
-/// rather than handing the login to Howdy at once.
+/// rather than handing the login to the password at once.
 fn connect() -> Option<UnixStream> {
     let installed = std::path::Path::new("/usr/local/libexec/hyprshell-faced").exists();
     let until = std::time::Instant::now() + Duration::from_secs(if installed { 6 } else { 0 });

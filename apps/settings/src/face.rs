@@ -1,12 +1,12 @@
-//! Settings → Login screen: face unlock with Howdy and Hyprshell's own face
-//! service (services/FaceUnlock.qml).
+//! Settings → Login screen: face unlock with Hyprshell's own face service
+//! (shell/face).
 //!
-//! What is there is read without asking anyone for anything: Howdy and its
-//! PAM module, the lock screen's face service (/etc/pam.d/hyprshell-lock),
-//! greetd's PAM file, the cameras, the one Howdy is told to use and how many
-//! faces are enrolled. What changes anything goes through
-//! scripts/howdy-setup.sh under pkexec, which asks for your password: it
-//! writes PAM files and Howdy's config, and enrols faces (always yours). The
+//! What is there is read without asking anyone for anything: the face
+//! service, the lock screen's PAM service (/etc/pam.d/hyprshell-lock),
+//! greetd's PAM file, the cameras, the one the service is told to use and how
+//! many faces are enrolled. What changes anything goes through
+//! scripts/face-setup.sh under pkexec, which asks for your password: it
+//! writes PAM files and the service's settings, and enrols faces (always yours). The
 //! password is asked once, by pkexec, for the helper (`--serve`); changes
 //! after it go straight through until five minutes pass without one or it is
 //! locked again.
@@ -15,7 +15,6 @@
 //! on a pipe (nothing written to disk), and ends with this program.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -47,24 +46,18 @@ pub struct Look {
 #[derive(Clone, Default, Debug)]
 pub struct Snap {
     pub probed: bool,
-    pub howdy: bool,
-    pub pam_module: bool,
     pub greeter_installed: bool,
     pub lock_on: bool,
     pub greeter_on: bool,
     /// Admin prompts and sudo look for the face first.
     pub shell_on: bool,
-    pub howdy_off: bool,
     pub cameras: Vec<Camera>,
     pub camera: String,
     /// The face service's status, when it answers.
     pub service: Option<Value>,
-    /// Its looks, or Howdy's; None when they can't be read.
+    /// Its looks; None when they can't be read.
     pub looks: Option<Vec<Look>>,
-    pub listed_faces: i64,
     pub webcam_check: bool,
-    /// Howdy's settings as they are, with what is waiting to go in laid over.
-    pub config: BTreeMap<String, String>,
     pub unlocked: bool,
     pub busy: bool,
     pub status: String,
@@ -86,7 +79,7 @@ impl Snap {
     }
 
     pub fn installed(&self) -> bool {
-        (self.howdy && self.pam_module) || self.engine_is_service()
+        self.engine_is_service()
     }
 
     pub fn on(&self) -> bool {
@@ -95,23 +88,7 @@ impl Snap {
 
     /// How many looks you're known by; -1 while unknown.
     pub fn faces(&self) -> i64 {
-        self.looks.as_ref().map(|l| l.len() as i64).unwrap_or(self.listed_faces)
-    }
-
-    pub fn cfg(&self, name: &str, fallback: &str) -> String {
-        self.config.get(name).cloned().unwrap_or_else(|| fallback.to_string())
-    }
-
-    pub fn cfg_num(&self, name: &str, fallback: f64) -> f64 {
-        self.cfg(name, "").parse().unwrap_or(fallback)
-    }
-
-    pub fn cfg_bool(&self, name: &str, fallback: bool) -> bool {
-        self.config.get(name).map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(fallback)
-    }
-
-    pub fn service_str(&self, key: &str) -> Option<f64> {
-        self.service.as_ref().and_then(|s| s[key].as_f64())
+        self.looks.as_ref().map(|l| l.len() as i64).unwrap_or(-1)
     }
 }
 
@@ -121,7 +98,6 @@ pub enum Cmd {
     Refresh,
     Enable,
     Disable,
-    SetHowdy(bool),
     SetShellAuth(bool),
     SetCamera(String),
     SetWebcamCheck(bool),
@@ -129,11 +105,8 @@ pub enum Cmd {
     ClearFaces,
     RemoveLook(i64),
     SetService(String, String),
-    SetCfg(String, String),
     Lock,
     Test,
-    ApplyConfig,
-    DiscardConfig,
 }
 
 // ── reading what is there ────────────────────────────────────────────────
@@ -141,10 +114,6 @@ pub enum Cmd {
 /// The probe: the same shell script the Quickshell version runs, whose output
 /// is tab-separated lines. Nothing in it needs a password.
 const PROBE: &str = r#"
-command -v howdy >/dev/null 2>&1 && echo howdy
-for d in /usr/lib/security /lib/security /usr/lib64/security /lib64/security /usr/lib/x86_64-linux-gnu/security; do
-    [ -f "$d/pam_howdy.so" ] && { echo pam; break; }
-done
 [ -d /usr/share/hyprshell-greeter ] && echo greeter
 for v in /sys/class/video4linux/video*; do
     [ -e "$v/name" ] || continue
@@ -156,26 +125,9 @@ for v in /sys/class/video4linux/video*; do
     fi
     printf 'cam\t/dev/%s\t%s\t%s\n' "${v##*/}" "$(cat "$v/name")" "$ir"
 done
-for c in /etc/howdy/config.ini /usr/lib/security/howdy/config.ini /lib/security/howdy/config.ini; do
-    [ -r "$c" ] || continue
-    printf 'config\t%s\n' "$c"
-    sed -n -E 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*(.*)$/device\t\1/p' "$c" | head -n1
-    r=$(sed -n '/^\[rubberstamps\]/,/^\[/p' "$c")
-    printf '%s\n' "$r" | grep -Eq '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true' \
-        && printf '%s\n' "$r" | grep -Eq '^[[:space:]]+hyprshell_webcam' && echo webcamcheck
-    break
-done
-for m in /etc/howdy/models /usr/lib/security/howdy/models /lib/security/howdy/models; do
-    [ -d "$m" ] || continue
-    printf 'models\t%s\n' "$m/$USER.dat"
-    break
-done
 if command -v hyprshell-face >/dev/null 2>&1; then
     printf 'service\t%s\n' "$(hyprshell-face status 2>/dev/null | tr -d '\n')"
     printf 'servicelooks\t%s\n' "$(hyprshell-face list 2>/dev/null | tr -d '\n')"
-fi
-if command -v howdy >/dev/null 2>&1; then
-    out=$(howdy -U "$USER" list 2>/dev/null) && printf 'faces\t%s\n' "$(printf '%s\n' "$out" | grep -cE '^[[:space:]]*[0-9]+')"
 fi
 true
 "#;
@@ -183,34 +135,25 @@ true
 /// What the probe found, before the files are read.
 #[derive(Default, Debug)]
 pub struct Probed {
-    pub howdy: bool,
-    pub pam_module: bool,
+    pub webcam_check: bool,
     pub greeter_installed: bool,
     pub cameras: Vec<Camera>,
+    /// The infrared camera the service is told to use.
     pub camera: String,
-    pub listed_faces: i64,
-    pub models_path: String,
-    pub webcam_check: bool,
-    pub config_path: String,
     pub service: Option<Value>,
     pub service_looks: Option<Vec<Look>>,
     // Read from files by the thread that probes:
     pub lock_on: bool,
     pub greeter_on: bool,
     pub shell_on: bool,
-    pub howdy_off: bool,
-    pub config_text: String,
-    pub models_text: Option<String>,
 }
 
 pub fn parse_probe(text: &str) -> Probed {
-    let mut p = Probed { listed_faces: -1, ..Default::default() };
+    let mut p = Probed::default();
     let (mut service_text, mut looks_text) = (String::new(), String::new());
     for line in text.lines() {
         let t: Vec<&str> = line.split('\t').collect();
         match t[0] {
-            "howdy" => p.howdy = true,
-            "pam" => p.pam_module = true,
             "greeter" => p.greeter_installed = true,
             "cam" if t.len() >= 3 => {
                 let name = t[2].trim().to_string();
@@ -221,17 +164,14 @@ pub fn parse_probe(text: &str) -> Probed {
                     name,
                 });
             }
-            "device" => p.camera = t.get(1).unwrap_or(&"").trim().to_string(),
-            "faces" => p.listed_faces = t.get(1).and_then(|n| n.trim().parse().ok()).unwrap_or(-1),
-            "models" => p.models_path = t.get(1).unwrap_or(&"").trim().to_string(),
-            "webcamcheck" => p.webcam_check = true,
-            "config" => p.config_path = t.get(1).unwrap_or(&"").trim().to_string(),
             "service" => service_text = t[1..].join("\t").trim().to_string(),
             "servicelooks" => looks_text = t[1..].join("\t").trim().to_string(),
             _ => {}
         }
     }
     p.service = serde_json::from_str(&service_text).ok();
+    p.camera = p.service.as_ref().and_then(|s| s["ir_device"].as_str()).unwrap_or("").to_string();
+    p.webcam_check = p.service.as_ref().is_some_and(|s| s["webcam_check"] == true);
     if let Ok(v) = serde_json::from_str::<Value>(&looks_text) {
         if v["result"] == "ok" {
             p.service_looks = Some(
@@ -252,61 +192,12 @@ pub fn parse_probe(text: &str) -> Probed {
     p
 }
 
-/// Howdy's config.ini as `section.key` → value, with the webcam check's
-/// options out of its rubberstamps rule.
-pub fn parse_config(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut section = String::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
-            continue;
-        }
-        if let Some(head) = t.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-            section = head.to_string();
-            continue;
-        }
-        if section == "rubberstamps" && t.starts_with("hyprshell_webcam") {
-            for opt in t.split_whitespace().skip(1) {
-                if let Some((k, v)) = opt.split_once('=') {
-                    out.insert(format!("webcam.{k}"), v.to_string());
-                }
-            }
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let k = k.trim();
-            if !section.is_empty() && !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                out.insert(format!("{section}.{k}"), v.trim().to_string());
-            }
-        }
-    }
-    out
-}
-
-/// Howdy's own list of looks, from its models file.
-pub fn parse_howdy_looks(text: &str) -> Option<Vec<Look>> {
-    let all: Vec<Value> = serde_json::from_str(if text.trim().is_empty() { "[]" } else { text }).ok()?;
-    Some(
-        all.iter()
-            .map(|m| Look {
-                id: m["id"].as_i64().unwrap_or(0),
-                label: m["label"].as_str().filter(|s| !s.is_empty()).unwrap_or("Face").to_string(),
-                time: m["time"].as_i64().or_else(|| m["time"].as_f64().map(|f| f as i64)).unwrap_or(0),
-                webcam: false,
-            })
-            .collect(),
-    )
-}
-
-// ── the helper, through pkexec ───────────────────────────────────────────
-
 pub fn script_dir() -> PathBuf {
     hyprshell_kit::config_dir().join("hyprshell/scripts")
 }
 
 pub fn script() -> PathBuf {
-    script_dir().join("howdy-setup.sh")
+    script_dir().join("face-setup.sh")
 }
 
 /// What the helper's output stream says, line by line.
@@ -337,7 +228,7 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts it: `pkexec bash howdy-setup.sh --serve`, which asks for the
+    /// Starts it: `pkexec bash face-setup.sh --serve`, which asks for the
     /// password. Lines it prints go to `on_line` on a thread of their own.
     pub fn start(command: &[String], on_line: impl Fn(String) + Send + Sync + 'static, on_exit: impl FnOnce(i32) + Send + 'static) -> std::io::Result<Helper> {
         let mut child = Command::new(&command[0]).args(&command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -474,21 +365,21 @@ extern "C" {
     fn libc_kill(pid: i32, sig: i32) -> i32;
 }
 
-/// A device for the picture: a webcam beside Howdy's camera when there is
-/// one (an infrared picture is a grey ghost, and Howdy needs its camera to
-/// itself while it records), else Howdy's.
-pub fn preview_device(cameras: &[Camera], howdy_camera: &str) -> String {
-    let howdy = if !howdy_camera.is_empty() {
-        howdy_camera.to_string()
+/// A device for the picture: a webcam beside the face camera when there is
+/// one (an infrared picture is a grey ghost, and the service needs its camera
+/// to itself while it records), else the face camera.
+pub fn preview_device(cameras: &[Camera], face_camera: &str) -> String {
+    let face = if !face_camera.is_empty() {
+        face_camera.to_string()
     } else {
         cameras.iter().find(|c| c.ir).or(cameras.first()).map(|c| c.path.clone()).unwrap_or_default()
     };
-    cameras.iter().find(|c| !c.ir && c.path != howdy).map(|c| c.path.clone()).unwrap_or(howdy)
+    cameras.iter().find(|c| !c.ir && c.path != face).map(|c| c.path.clone()).unwrap_or(face)
 }
 
-pub fn preview_shared(cameras: &[Camera], howdy_camera: &str) -> bool {
-    let dev = preview_device(cameras, howdy_camera);
-    dev == howdy_camera || cameras.iter().any(|c| c.ir && c.path == dev)
+pub fn preview_shared(cameras: &[Camera], face_camera: &str) -> bool {
+    let dev = preview_device(cameras, face_camera);
+    dev == face_camera || cameras.iter().any(|c| c.ir && c.path == dev)
 }
 
 // ── the controller ───────────────────────────────────────────────────────
@@ -508,7 +399,6 @@ pub enum Msg {
     Still,
     StillsDone(bool),
     RetryAlone,
-    ApplySoon,
     ClearAdded,
     PreviewIdle,
     TestDone(bool, String),
@@ -530,9 +420,6 @@ pub struct Face {
     pub snap: Snap,
     notify: Option<Notify>,
     probed: Probed,
-    config: BTreeMap<String, String>,
-    pending: BTreeMap<String, String>,
-    applying: Vec<String>,
     helper: Option<Helper>,
     queued: Option<Vec<String>>,
     run: Run,
@@ -546,7 +433,6 @@ pub struct Face {
     add_alt: bool,
     retried_alone: bool,
     stills: Vec<Vec<u8>>,
-    apply_gen: u64,
     /// Overridable for tests.
     pub helper_command: Option<Vec<String>>,
 }
@@ -554,12 +440,9 @@ pub struct Face {
 impl Default for Face {
     fn default() -> Face {
         Face {
-            snap: Snap { listed_faces: -1, ..Default::default() },
+            snap: Snap::default(),
             notify: None,
             probed: Probed::default(),
-            config: BTreeMap::new(),
-            pending: BTreeMap::new(),
-            applying: Vec::new(),
             helper: None,
             queued: None,
             run: Run::default(),
@@ -573,7 +456,6 @@ impl Default for Face {
             add_alt: false,
             retried_alone: false,
             stills: Vec::new(),
-            apply_gen: 0,
             helper_command: None,
         }
     }
@@ -616,7 +498,7 @@ impl Face {
         let Some(n) = self.notify.clone() else { return };
         std::thread::spawn(move || {
             // The tests' own world: a folder standing in for the machine
-            // (HYPRSHELL_FACE_FIXTURE: probe.txt, pam-lock, greetd, no-howdy).
+            // (HYPRSHELL_FACE_FIXTURE: probe.txt, pam-lock, greetd, polkit-1).
             let fixture = std::env::var_os("HYPRSHELL_FACE_FIXTURE").map(PathBuf::from);
             let text = match &fixture {
                 Some(d) => std::fs::read_to_string(d.join("probe.txt")).unwrap_or_default(),
@@ -631,12 +513,9 @@ impl Face {
                 None => PathBuf::from(real),
             };
             let read = |f: PathBuf| std::fs::read_to_string(f).ok();
-            p.lock_on = read(at("/etc/pam.d/hyprshell-lock", "pam-lock")).is_some_and(|t| t.contains("pam_howdy") || t.contains("pam_hyprshell_face"));
+            p.lock_on = read(at("/etc/pam.d/hyprshell-lock", "pam-lock")).is_some_and(|t| t.contains("pam_hyprshell_face"));
             p.greeter_on = read(at("/etc/pam.d/greetd", "greetd")).is_some_and(|t| t.contains("hyprshell-face"));
             p.shell_on = read(at("/etc/pam.d/polkit-1", "polkit-1")).is_some_and(|t| t.contains("hyprshell-face"));
-            p.howdy_off = at("/etc/hyprshell-face/no-howdy", "no-howdy").exists();
-            p.config_text = if p.config_path.is_empty() { String::new() } else { read(PathBuf::from(&p.config_path)).unwrap_or_default() };
-            p.models_text = if p.models_path.is_empty() { None } else { std::fs::read_to_string(&p.models_path).ok().or_else(|| if std::path::Path::new(&p.models_path).exists() { None } else { Some(String::new()) }) };
             n(Msg::Probed(p));
         });
     }
@@ -645,24 +524,15 @@ impl Face {
         let p = &self.probed;
         let s = &mut self.snap;
         s.probed = true;
-        s.howdy = p.howdy;
-        s.pam_module = p.pam_module;
         s.greeter_installed = p.greeter_installed;
         s.lock_on = p.lock_on;
         s.greeter_on = p.greeter_on;
         s.shell_on = p.shell_on;
-        s.howdy_off = p.howdy_off;
         s.cameras = p.cameras.clone();
         s.camera = p.camera.clone();
         s.service = p.service.clone();
-        s.listed_faces = p.listed_faces;
-        s.webcam_check = if s.engine_is_service() { p.service.as_ref().is_some_and(|v| v["webcam_check"] == true) } else { p.webcam_check };
-        s.looks = if s.engine_is_service() { p.service_looks.clone() } else { p.models_text.as_deref().and_then(parse_howdy_looks) };
-        let mut c = self.config.clone();
-        for (k, v) in &self.pending {
-            c.insert(k.clone(), v.clone());
-        }
-        s.config = c;
+        s.webcam_check = p.webcam_check;
+        s.looks = p.service_looks.clone();
         s.unlocked = self.helper.as_ref().is_some_and(|h| h.ready);
         // Adding a face: recording now, or the webcam first (a moment to see yourself).
         s.adding = (s.busy && self.run.adding) || self.preparing;
@@ -679,10 +549,6 @@ impl Face {
         self.snap.clone()
     }
 
-    pub fn pending_count(&self) -> usize {
-        self.pending.len()
-    }
-
     /// Whether to look at the camera now (the panel is up and it's being used).
     pub fn picture(&self) -> bool {
         self.preview_ready && self.frame.is_some()
@@ -695,18 +561,13 @@ impl Face {
             Cmd::Refresh => self.refresh(),
             Cmd::Enable => self.run(&[], "Setting up face unlock…", "Face unlock is on: lock the screen to try it"),
             Cmd::Disable => self.run(&["--remove"], "Turning face unlock off…", "Face unlock is off"),
-            Cmd::SetHowdy(on) => self.run(
-                &["--howdy", if on { "on" } else { "off" }],
-                if on { "Bringing Howdy back…" } else { "Leaving Howdy out…" },
-                if on { "Howdy is the fallback again" } else { "Hyprshell's own face recognition alone: Howdy is left out" },
-            ),
             Cmd::SetShellAuth(on) => self.run(
                 &["--shell-auth", if on { "on" } else { "off" }],
                 if on { "Turning face on for admin prompts and sudo…" } else { "Turning face off for admin prompts and sudo…" },
                 if on { "Admin prompts and sudo look for your face first; the password always works too" } else { "Admin prompts and sudo ask for your password only" },
             ),
             Cmd::SetCamera(path) => {
-                let done = format!("Howdy uses {path}");
+                let done = format!("Face unlock uses {path}");
                 self.run(&["--camera", &path], "Switching camera…", &done);
             }
             Cmd::SetWebcamCheck(on) => {
@@ -724,7 +585,6 @@ impl Face {
                 let kv = format!("{k}={v}");
                 self.run(&["--face-set", &kv], "Changing the face service's settings…", "Changed");
             }
-            Cmd::SetCfg(k, v) => self.set_cfg(k, v),
             Cmd::Lock => {
                 if !self.snap.busy {
                     if let Some(h) = self.helper.take() {
@@ -733,37 +593,7 @@ impl Face {
                 }
             }
             Cmd::Test => self.test(),
-            Cmd::ApplyConfig => self.apply_config(),
-            Cmd::DiscardConfig => self.discard_config(),
         }
-    }
-
-    pub fn discard_config(&mut self) {
-        self.pending.clear();
-    }
-
-    pub fn apply_config(&mut self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let args: Vec<String> = self.pending.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        self.applying = args.clone();
-        let mut full = vec!["--set".to_string()];
-        full.extend(args);
-        self.run_vec(full, "Changing Howdy's settings…", "Howdy's settings are changed");
-    }
-
-    fn set_cfg(&mut self, name: String, value: String) {
-        if self.config.get(&name) == Some(&value) {
-            self.pending.remove(&name);
-        } else {
-            self.pending.insert(name, value);
-        }
-        // Made straight away (a moment later, so a few changes in a row go in together).
-        self.apply_gen += 1;
-        let g = self.apply_gen;
-        let _ = g;
-        self.later(400, || Msg::ApplySoon);
     }
 
     // ── changes, through pkexec ──────────────────────────────────────────
@@ -834,8 +664,8 @@ impl Face {
         self.refresh();
         let adding = std::mem::take(&mut self.run.adding);
         let said: Vec<String> = self.run.out.lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).collect();
-        // The webcam in Howdy's way (the camera busy, or no USB bandwidth left
-        // for it): again, with the webcam off. Not for anything else Howdy says
+        // The webcam in the way (the camera busy, or no USB bandwidth left
+        // for it): again, with the webcam off. Not for anything else the service says
         // — too dark, no face — which the webcam has nothing to do with.
         let joined = said.join(" ").to_lowercase();
         let camera_trouble = ["no space left on device", "device or resource busy", "failed to read camera", "failed to open camera", "failed to read the camera", "failed to open the camera"].iter().any(|m| joined.contains(m));
@@ -868,24 +698,8 @@ impl Face {
             self.snap.status = if code == 126 || code == 127 {
                 "Not changed: the password wasn't given".to_string()
             } else {
-                said.last().cloned().unwrap_or_else(|| "That didn't work".into()).replace("howdy-setup.sh: ", "").replace("howdy-config: ", "")
+                said.last().cloned().unwrap_or_else(|| "That didn't work".into()).replace("face-setup.sh: ", "")
             };
-        }
-        // What went in leaves what's waiting; anything changed meanwhile goes next.
-        if !self.applying.is_empty() {
-            if code == 0 {
-                for kv in std::mem::take(&mut self.applying) {
-                    if let Some((k, v)) = kv.split_once('=') {
-                        if self.pending.get(k).map(|x| x.as_str()) == Some(v) {
-                            self.pending.remove(k);
-                        }
-                    }
-                }
-                if !self.pending.is_empty() {
-                    self.later(400, || Msg::ApplySoon);
-                }
-            }
-            self.applying.clear();
         }
     }
 
@@ -902,7 +716,7 @@ impl Face {
         self.start_adding();
     }
 
-    /// The webcam first, as Windows Hello does: Howdy starts recording once
+    /// The webcam first, as Windows Hello does: the service starts recording once
     /// you can see yourself in the circle (or after five seconds without a
     /// picture), not before.
     fn start_adding(&mut self) {
@@ -1078,7 +892,7 @@ impl Face {
             let took = format!("{:.1} s", started.elapsed().as_secs_f64());
             n(Msg::TestDone(
                 ok,
-                if ok { format!("Recognised you in {took}") } else { format!("Didn't recognise you ({took}){}", if said.is_empty() { String::new() } else { format!(" · Howdy says: {said}") }) },
+                if ok { format!("Recognised you in {took}") } else { format!("Didn't recognise you ({took}){}", if said.is_empty() { String::new() } else { format!(" · {said}") }) },
             ));
         });
     }
@@ -1089,7 +903,6 @@ impl Face {
     pub fn on_msg(&mut self, m: Msg) -> bool {
         match m {
             Msg::Probed(p) => {
-                self.config = parse_config(&p.config_text);
                 self.probed = p;
                 true
             }
@@ -1193,14 +1006,6 @@ impl Face {
                 self.start_adding();
                 true
             }
-            Msg::ApplySoon => {
-                if self.snap.busy {
-                    self.later(400, || Msg::ApplySoon);
-                } else {
-                    self.apply_config();
-                }
-                true
-            }
             Msg::ClearAdded => {
                 self.snap.just_added = false;
                 self.snap.add_failed = false;
@@ -1232,7 +1037,7 @@ impl Face {
     }
 }
 
-/// The five webcam pictures, as JPEG files for howdy-setup.sh, which takes
+/// The five webcam pictures, as JPEG files for face-setup.sh, which takes
 /// them from nowhere but the user's own runtime folder.
 fn write_stills(frames: &[Vec<u8>]) -> bool {
     let dir = stills_dir();
@@ -1272,13 +1077,12 @@ mod tests {
 
     #[test]
     fn a_probe_is_read_as_the_script_writes_it() {
-        let text = "howdy\npam\ngreeter\ncam\t/dev/video0\tIntegrated Camera\t0\ncam\t/dev/video2\tIntegrated IR Camera\t1\nconfig\t/etc/howdy/config.ini\ndevice\t/dev/video2\nwebcamcheck\nmodels\t/etc/howdy/models/me.dat\nfaces\t2\nservice\t{\"result\":\"ok\",\"models\":3,\"threshold\":0.45}\nservicelooks\t{\"result\":\"ok\",\"looks\":[{\"id\":1,\"label\":\"Face 2026-01-01\",\"time\":1700000000,\"webcam\":5}]}\n";
+        let text = "greeter\ncam\t/dev/video0\tIntegrated Camera\t0\ncam\t/dev/video2\tIntegrated IR Camera\t1\nservice\t{\"result\":\"ok\",\"models\":3,\"threshold\":0.45,\"ir_device\":\"/dev/video2\",\"webcam_check\":true}\nservicelooks\t{\"result\":\"ok\",\"looks\":[{\"id\":1,\"label\":\"Face 2026-01-01\",\"time\":1700000000,\"webcam\":5}]}\n";
         let p = parse_probe(text);
-        assert!(p.howdy && p.pam_module && p.greeter_installed && p.webcam_check);
+        assert!(p.greeter_installed && p.webcam_check);
         assert_eq!(p.cameras.len(), 2);
         assert!(!p.cameras[0].ir && p.cameras[1].ir);
         assert_eq!(p.camera, "/dev/video2");
-        assert_eq!(p.listed_faces, 2);
         assert_eq!(p.service.as_ref().and_then(|s| s["threshold"].as_f64()), Some(0.45));
         let looks = p.service_looks.expect("the service's looks");
         assert_eq!(looks.len(), 1);
@@ -1288,16 +1092,7 @@ mod tests {
     #[test]
     fn an_empty_probe_finds_nothing() {
         let p = parse_probe("");
-        assert!(!p.howdy && p.cameras.is_empty() && p.service.is_none() && p.listed_faces == -1);
-    }
-
-    #[test]
-    fn howdys_config_is_read_with_the_webcam_rule() {
-        let c = parse_config("[core]\nabort_if_ssh = true\n\n[video]\n certainty = 3.5\ndevice_path = /dev/video2\n[rubberstamps]\nenabled = true\n  hyprshell_webcam min_light=45 timeout=3\n# a comment\n");
-        assert_eq!(c.get("video.certainty").map(|s| s.as_str()), Some("3.5"));
-        assert_eq!(c.get("core.abort_if_ssh").map(|s| s.as_str()), Some("true"));
-        assert_eq!(c.get("webcam.min_light").map(|s| s.as_str()), Some("45"));
-        assert_eq!(c.get("rubberstamps.enabled").map(|s| s.as_str()), Some("true"));
+        assert!(!p.greeter_installed && p.cameras.is_empty() && p.service.is_none() && p.camera.is_empty());
     }
 
     #[test]
@@ -1316,14 +1111,14 @@ mod tests {
         ];
         assert_eq!(preview_device(&cams, "/dev/video2"), "/dev/video0");
         assert!(!preview_shared(&cams, "/dev/video2"));
-        // With one camera, Howdy's own.
+        // With one camera, the face camera's own.
         assert_eq!(preview_device(&cams[1..], "/dev/video2"), "/dev/video2");
         assert!(preview_shared(&cams[1..], "/dev/video2"));
     }
 
     #[test]
     fn a_helper_answers_a_change_and_ends_when_closed() {
-        // A stand-in for `pkexec bash howdy-setup.sh --serve`: the same words.
+        // A stand-in for `pkexec bash face-setup.sh --serve`: the same words.
         let script = "printf '\\037READY\\n'; while IFS=$'\\t' read -r -a a; do echo \"did ${a[0]}\"; printf '\\037EXIT 0\\n'; done";
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let (g, ended) = (got.clone(), std::sync::Arc::new(std::sync::Mutex::new(None::<i32>)));

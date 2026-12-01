@@ -1,10 +1,10 @@
 #!/bin/bash
 # Hyprshell's face unlock service: the IR camera, two small face models,
-# kept loaded (see README.md). Howdy stays as its fallback.
+# kept loaded (see README.md).
 #
-#   sudo ./install.sh              build, install, start, and put it in
-#                                  front of Howdy at the lock and login screens
-#   sudo ./install.sh --uninstall  take it out again (Howdy alone, as before)
+#   sudo ./install.sh              build, install, start, and set it up at the
+#                                  lock and login screens
+#   sudo ./install.sh --uninstall  take it out again (the password alone)
 #   ./install.sh --status          what's installed and running
 #
 # It's built as you (your Rust toolchain), installed as root:
@@ -17,12 +17,11 @@
 #   /etc/systemd/system/hyprshell-faced.service
 #   /var/lib/hyprshell-face/               your faces, root only
 #
-# Then add your face again in Settings → Login screen: this service keeps
-# its own (Howdy's stay, for the fallback).
+# Then add your face in Settings → Login screen.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-SETUP="$HERE/../scripts/howdy-setup.sh"
+SETUP="$HERE/../scripts/face-setup.sh"
 SHARE=/usr/local/share/hyprshell-face
 PAMDIR=/usr/lib/security
 UNIT=/etc/systemd/system/hyprshell-faced.service
@@ -56,9 +55,8 @@ if [ "${1:-}" = --uninstall ]; then
     rm -f "$SHARE/yunet.onnx" "$SHARE/sface.onnx" "$SHARE/README.md"
     rmdir "$SHARE" 2>/dev/null || true
     systemctl daemon-reload
-    # The lock and login screens back to Howdy alone (or the password).
-    if [ -f "$SETUP" ] && command -v howdy >/dev/null 2>&1; then bash "$SETUP" >/dev/null || true
-    elif [ -f "$SETUP" ]; then bash "$SETUP" --remove >/dev/null || true; fi
+    # The lock and login screens back to the password alone.
+    if [ -f "$SETUP" ]; then bash "$SETUP" --remove >/dev/null || true; fi
     say "Removed. Your faces stay in /var/lib/hyprshell-face until you delete it (sudo rm -r /var/lib/hyprshell-face)."
     exit 0
 fi
@@ -103,16 +101,27 @@ install -D -m 644 -o root -g root "$HERE/hyprshell-faced.service" "$UNIT"
 printf '# Hyprshell face unlock: the camera driver, loaded before hyprshell-faced starts.\nuvcvideo\n' \
     > /etc/modules-load.d/hyprshell-face.conf
 
-# Settings, the first time: the cameras Howdy uses, if it's set up.
+# Settings, the first time: the infrared camera (a camera that only does grey pictures) and a plain webcam,
+# when there are such.
 if [ ! -f "$CONF" ]; then
-    ir=$(sed -n -E 's/^[[:space:]]*device_path[[:space:]]*=[[:space:]]*(\/dev\/video[0-9]+).*$/\1/p' /etc/howdy/config.ini 2>/dev/null | head -n1 || true)
-    web=$(sed -n -E 's/^.*hyprshell_webcam.*device=(\/dev\/video[0-9]+).*$/\1/p' /etc/howdy/config.ini 2>/dev/null | head -n1 || true)
+    ir="" web=""
+    for v in /sys/class/video4linux/video*; do
+        [ -e "$v/name" ] || continue
+        [ "$(cat "$v/index" 2>/dev/null || echo 0)" = 0 ] || continue
+        dev=/dev/${v##*/}
+        grey=0
+        if command -v v4l2-ctl >/dev/null 2>&1; then
+            f=$(v4l2-ctl -d "$dev" --list-formats 2>/dev/null)
+            printf '%s' "$f" | grep -q "'GREY'" && ! printf '%s' "$f" | grep -qE "'(YUYV|MJPG|NV12|RGB3)'" && grey=1
+        fi
+        if [ "$grey" = 1 ]; then [ -n "$ir" ] || ir=$dev; else [ -n "$web" ] || web=$dev; fi
+    done
     {
         echo "# Hyprshell's face unlock service (shell/face). Settings → Login screen"
         echo "# changes these; they're read at each unlock."
         echo "ir_device = ${ir}"
         echo "webcam_device = ${web}"
-        echo "webcam_check = $([ -n "$web" ] && grep -q '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true' <(sed -n '/^\[rubberstamps\]/,/^\[/p' /etc/howdy/config.ini 2>/dev/null) && echo true || echo false)"
+        echo "webcam_check = false"
         echo "threshold = 0.45"
         echo "webcam_threshold = 0.40"
         echo "timeout = 4"
@@ -130,10 +139,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 /usr/local/bin/hyprshell-face status >/dev/null 2>&1 || die "the service didn't start: journalctl -u hyprshell-faced"
 
-# The lock and login screens: this first, Howdy after it.
+# The lock and login screens.
 if [ -f "$SETUP" ]; then
     PKEXEC_UID=$(id -u "$PERSON") bash "$SETUP" | sed 's/^/  /'
 fi
 
-say "Installed. Add your face again in Settings → Login screen: this service keeps its own."
+say "Installed. Add your face in Settings → Login screen."
 say "Then lock the screen (Super+L) or press Try it; journalctl -u hyprshell-faced says how long it took."

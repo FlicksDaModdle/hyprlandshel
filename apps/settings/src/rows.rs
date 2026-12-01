@@ -63,8 +63,6 @@ pub struct Ui {
     /// The keyring section (keyring.rs): how it stands, and what its rows asked.
     pub keyring: crate::keyring::Snap,
     pub keyring_cmds: Vec<crate::keyring::Cmd>,
-    /// Howdy's settings waiting for the password.
-    pub face_pending: usize,
     /// A message for the toast.
     pub toast: Option<String>,
     /// A line for the shell's hyprshell.cmd.
@@ -2950,21 +2948,17 @@ fn login(c: &Ctx) -> Vec<Spec> {
         "Face unlock",
         &format!(
             "Your face, through the IR camera, at the lock screen and when you log in — {}",
-            if f.engine_is_service() {
-                if f.howdy_off || !f.howdy { "with Hyprshell's own face recognition" } else { "with Hyprshell's own face recognition, and Howdy as a fallback" }
-            } else {
-                "with Howdy"
-            }
+            "with Hyprshell's own face recognition"
         ),
     )];
     if !f.probed {
-        r.push(info("Looking…", "What is there: Howdy, the cameras, the lock screen's PAM file", ""));
+        r.push(info("Looking…", "What is there: the face service, the cameras, the lock screen's PAM file", ""));
         return r;
     }
     if !f.installed() {
         r.push(buttons(
-            "Howdy isn't installed",
-            "Install it, then check again: paru -S howdy-git — and linux-enable-ir-emitter if the camera's infrared light doesn't come on (sudo linux-enable-ir-emitter configure)",
+            "The face service isn't installed",
+            "Install it, then check again: sudo shell/face/install.sh in Hyprshell's folder — and linux-enable-ir-emitter if the camera's infrared light doesn't come on (paru -S linux-enable-ir-emitter, then sudo linux-enable-ir-emitter configure)",
             vec![btn("Check again", false, true, |c| face_cmd(c, Cmd::Refresh))],
         ));
         return r;
@@ -3003,18 +2997,6 @@ fn login(c: &Ctx) -> Vec<Spec> {
             |c, v| face_cmd(c, Cmd::SetShellAuth(v)),
         ));
     }
-    if f.engine_is_service() && f.howdy {
-        r.push(toggle_with(
-            "Use Howdy as a fallback",
-            if f.howdy_off {
-                "Off: Hyprshell's own face recognition alone. New faces are added to it only"
-            } else {
-                "When Hyprshell's face service can't answer (stopped, or no face of yours in it), Howdy looks instead. Off, it's Hyprshell's own recognition alone"
-            },
-            !f.howdy_off,
-            |c, v| face_cmd(c, Cmd::SetHowdy(v)),
-        ));
-    }
     if !f.cameras.is_empty() {
         let labels: Vec<String> = f.cameras.iter().map(|k| k.label()).collect();
         let cur = f.cameras.iter().find(|k| k.path == f.camera);
@@ -3025,7 +3007,7 @@ fn login(c: &Ctx) -> Vec<Spec> {
             match cur {
                 Some(k) if k.ir => "The infrared camera: works in the dark, and isn't fooled by a photo",
                 Some(_) => "Not an infrared camera: pick the IR one if there is one",
-                None => "Which camera Howdy looks through",
+                None => "Which camera the face service looks through",
             },
             labels,
             &cur.map(|k| k.label()).unwrap_or_default(),
@@ -3051,10 +3033,10 @@ fn login(c: &Ctx) -> Vec<Spec> {
             |c, v| face_cmd(c, Cmd::SetWebcamCheck(v)),
         ));
     }
-    r.push(header("Your face", "Howdy learns your face through the infrared camera while the webcam shows you, and the looks it knows you by"));
+    r.push(header("Your face", "The service learns your face through the infrared camera while the webcam shows you, and the looks it knows you by"));
     r.push(panel("face"));
     if f.faces() != 0 {
-        r.push(buttons("Forget my faces", "Every look Howdy knows you by; your password still works", vec![btn("Remove all", true, !f.busy && !f.adding, |c| face_cmd(c, Cmd::ClearFaces))]));
+        r.push(buttons("Forget my faces", "Every look the service knows you by; your password still works", vec![btn("Remove all", true, !f.busy && !f.adding, |c| face_cmd(c, Cmd::ClearFaces))]));
     }
     if f.lock_on {
         r.push(buttons(
@@ -3068,7 +3050,6 @@ fn login(c: &Ctx) -> Vec<Spec> {
         r.push(info(if f.busy { "Working…" } else if f.failed { "That didn't work" } else { "Done" }, &f.status, ""));
     }
     r.extend(face_service_rows(f));
-    r.extend(howdy_rows(c));
     r.extend(keyring_rows(&c.ui.keyring));
     r.push(header("Login screen", ""));
     r.push(info(
@@ -3089,7 +3070,7 @@ fn face_service_rows(f: &crate::face::Snap) -> Vec<Spec> {
                 if f.service.is_some() {
                     "Installed but not answering: sudo systemctl restart hyprshell-faced"
                 } else {
-                    "Keeps the face models loaded, so unlocking starts at the camera, not at loading them: sudo shell/face/install.sh in Hyprshell's folder. Howdy stays as its fallback"
+                    "Keeps the face models loaded, so unlocking starts at the camera, not at loading them: sudo shell/face/install.sh in Hyprshell's folder"
                 },
                 if f.service.is_some() { "Not running" } else { "Not installed" },
             ),
@@ -3104,7 +3085,7 @@ fn face_service_rows(f: &crate::face::Snap) -> Vec<Spec> {
             "Running",
             &format!(
                 "{}Each unlock, and how long it took: journalctl -u hyprshell-faced",
-                if f.looks.as_ref().is_some_and(|l| l.is_empty()) { "No face of yours added to it yet: add it below. Until then Howdy answers. " } else { "" }
+                if f.looks.as_ref().is_some_and(|l| l.is_empty()) { "No face of yours added to it yet: add it below. Until then the password is asked for. " } else { "" }
             ),
             "Ready",
         ),
@@ -3153,86 +3134,6 @@ fn face_service_rows(f: &crate::face::Snap) -> Vec<Spec> {
     r
 }
 
-fn howdy_rows(c: &Ctx) -> Vec<Spec> {
-    use crate::face::Cmd;
-    let f = &c.ui.face;
-    let mut r = vec![header(
-        if f.engine_is_service() { "Howdy (the fallback)" } else { "Howdy" },
-        if f.engine_is_service() { "Used only when the face service can't answer: it isn't running, or has no face of yours" } else { "Howdy's own settings, changed as you change them" },
-    )];
-    if f.config.is_empty() {
-        r.push(info("Howdy's settings", "Its config.ini wasn't found, or can't be read: sudo howdy config edits it by hand", "Not readable"));
-        return r;
-    }
-    let n = if f.busy { 0 } else { c.ui.face_pending };
-    let waiting = |busy: bool, n: usize| {
-        buttons(
-            &if n == 1 { "1 change not made yet".to_string() } else { format!("{n} changes not made yet") },
-            "Your password is needed for them",
-            vec![btn(if busy { "Applying…" } else { "Apply" }, false, !busy, |c| face_cmd(c, Cmd::ApplyConfig)), btn("Discard", true, !busy, |c| face_cmd(c, Cmd::DiscardConfig))],
-        )
-    };
-    if n > 0 {
-        r.push(waiting(f.busy, n));
-    }
-    let cfg = |k: &'static str| move |c: &mut Ctx, v: String| face_cmd(c, Cmd::SetCfg(k.into(), v));
-    let numv = |k: &'static str, round: bool| move |c: &mut Ctx, v: f64| face_cmd(c, Cmd::SetCfg(k.into(), if round { format!("{}", v.round() as i64) } else { format!("{v:.1}") }));
-    let flag = |k: &'static str| move |c: &mut Ctx, v: bool| face_cmd(c, Cmd::SetCfg(k.into(), v.to_string()));
-    r.push(slider_with("How close a match has to be", "Lower is stricter: harder to fool, but it may take you a second try. Howdy's default is 3.5; above 5 isn't recommended", 1.0, 6.0, 0.1, "", f.cfg_num("video.certainty", 3.5), numv("video.certainty", false)));
-    r.push(slider_with("Give up after", "How long it looks for you before the password is asked for", 1.0, 15.0, 1.0, "s", f.cfg_num("video.timeout", 4.0), numv("video.timeout", true)));
-    r.push(slider_with(
-        "Dark frames",
-        "How dark a frame can be and still be used (the IR light flashes, so some are black). Raise it if Howdy says all frames were too dark",
-        0.0,
-        100.0,
-        1.0,
-        "%",
-        f.cfg_num("video.dark_threshold", 60.0),
-        numv("video.dark_threshold", true),
-    ));
-    r.push(seg_with("Picture size for matching", "Smaller is faster; larger can be more precise", &[("240", "240"), ("320", "320"), ("480", "480"), ("720", "720")], &format!("{}", f.cfg_num("video.max_height", 320.0) as i64), cfg("video.max_height")));
-    r.push(toggle_with("More accurate face finding (CNN)", "Much slower without a GPU to run it on", f.cfg_bool("core.use_cnn", false), flag("core.use_cnn")));
-    r.push(toggle_with("Not with the lid closed", "Skip Howdy when the laptop is shut (an external screen, say)", f.cfg_bool("core.abort_if_lid_closed", true), flag("core.abort_if_lid_closed")));
-    r.push(toggle_with("Not over SSH", "Skip Howdy for logins from another computer", f.cfg_bool("core.abort_if_ssh", true), flag("core.abort_if_ssh")));
-    if f.webcam_check {
-        r.push(slider_with("Webcam: how close a match has to be", "For the webcam check. Lower is stricter; colour pictures vary more with the light than infrared", 2.0, 6.0, 0.1, "", f.cfg_num("webcam.certainty", 4.5), numv("webcam.certainty", false)));
-        r.push(slider_with("Webcam: too dark below", "Average brightness (0–255) under which the webcam is left out and infrared decides alone", 5.0, 150.0, 1.0, "", f.cfg_num("webcam.min_light", 45.0), numv("webcam.min_light", true)));
-    }
-    r.push(header("Howdy's camera and messages", ""));
-    r.push(seg_with("Recorder", "How frames are read. FFmpeg can help with grey or garbled pictures", &[("OpenCV", "opencv"), ("FFmpeg", "ffmpeg"), ("pyv4l2", "pyv4l2")], &f.cfg("video.recording_plugin", "opencv"), cfg("video.recording_plugin")));
-    r.push(toggle_with("Force Motion JPEG", "OpenCV only: fixes some cameras' broken raw frames", f.cfg_bool("video.force_mjpeg", false), flag("video.force_mjpeg")));
-    r.push(slider_with(
-        "Frame rate",
-        "Some IR emitters only light at one rate. 0 leaves it to the camera",
-        0.0,
-        60.0,
-        1.0,
-        "fps",
-        f.cfg_num("video.device_fps", -1.0).max(0.0),
-        |c, v| face_cmd(c, Cmd::SetCfg("video.device_fps".into(), if v.round() as i64 == 0 { "-1".into() } else { format!("{}", v.round() as i64) })),
-    ));
-    r.push(seg_with("Orientation", "For a camera mounted sideways", &[("Landscape", "0"), ("Both", "1"), ("Portrait", "2")], &f.cfg("video.rotate", "0"), cfg("video.rotate")));
-    r.push(toggle_with("Keep pictures of failed attempts", "In /var/log/howdy/snapshots, to see who tried", f.cfg_bool("snapshots.save_failed", false), flag("snapshots.save_failed")));
-    r.push(toggle_with("Keep pictures of successful ones too", "Same folder", f.cfg_bool("snapshots.save_successful", false), flag("snapshots.save_successful")));
-    r.push(toggle_with("In the terminal: say when it's looking", "For sudo and other password prompts in a terminal", f.cfg_bool("core.detection_notice", false), flag("core.detection_notice")));
-    r.push(toggle_with("In the terminal: say when it gives up", "", f.cfg_bool("core.timeout_notice", true), flag("core.timeout_notice")));
-    r.push(toggle_with("In the terminal: say when it recognises you", "", !f.cfg_bool("core.no_confirmation", false), |c, v| face_cmd(c, Cmd::SetCfg("core.no_confirmation".into(), (!v).to_string()))));
-    r.push(seg_with(
-        "In the terminal: face and password together",
-        "Off: press Enter after Howdy gives up. Input: it presses Enter for you. Native: stops the prompt itself (can be unstable)",
-        &[("Off", "off"), ("Input", "input"), ("Native", "native")],
-        &f.cfg("core.workaround", "off"),
-        cfg("core.workaround"),
-    ));
-    r.push(toggle_with("Timing report", "Howdy prints how long each step took (in a terminal; can upset some apps)", f.cfg_bool("debug.end_report", false), flag("debug.end_report")));
-    if n > 0 {
-        r.push(waiting(f.busy, n));
-    }
-    r
-}
-
-
-// Settings → Login screen → Keyring (Settings.qml's keyringRows).
 fn keyring_rows(k: &crate::keyring::Snap) -> Vec<Spec> {
     use crate::keyring::Cmd;
     let mut r = vec![header("Keyring", "Your saved passwords. A face login has no password to open them with, unless the laptop keeps it for you, sealed with its TPM")];
@@ -3292,7 +3193,7 @@ fn keyring_rows(k: &crate::keyring::Snap) -> Vec<Spec> {
     }
     r.push(info(
         "How safe it is",
-        "The sealed password opens only on this laptop, never from a copied disk or a backup. Programs running as you could unseal it, but they can already read an open keyring. It makes your saved passwords as safe as Howdy, which is easier to fool than a password",
+        "The sealed password opens only on this laptop, never from a copied disk or a backup. Programs running as you could unseal it, but they can already read an open keyring. It makes your saved passwords as safe as face unlock, which is easier to fool than a password",
         "",
     ));
     r

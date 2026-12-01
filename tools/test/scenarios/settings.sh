@@ -30,26 +30,16 @@ test_two_screens_map() {
 TT_TESTS+=(test_two_screens_map)
 
 # Settings → Login screen: face unlock, against a fixture folder standing in
-# for the machine (Howdy, two cameras, a face enrolled) and a stand-in for the
+# for the machine (the face service, two cameras, a face enrolled) and a stand-in for the
 # helper pkexec starts. Nothing of the real PAM, camera or password is touched.
 face_fixture() {
     local d="$TT_ROOT/face" s="$XDG_CONFIG_HOME/hyprshell/scripts"
     mkdir -p "$d" "$s"
-    cat > "$d/config.ini" <<'INI'
-[core]
-use_cnn = false
-abort_if_ssh = true
-[video]
-certainty = 3.5
-timeout = 4
-device_path = /dev/video2
-INI
-    printf '[{"id":0,"label":"Face 2026-11-01","time":1793500000}]' > "$d/models.dat"
-    printf 'howdy\npam\ngreeter\ncam\t/dev/video0\tIntegrated Camera\t0\ncam\t/dev/video2\tIntegrated IR Camera\t1\nconfig\t%s\ndevice\t/dev/video2\nmodels\t%s\nfaces\t1\n' "$d/config.ini" "$d/models.dat" > "$d/probe.txt"
-    echo 'auth sufficient pam_howdy.so' > "$d/pam-lock"
+    printf 'greeter\ncam\t/dev/video0\tIntegrated Camera\t0\ncam\t/dev/video2\tIntegrated IR Camera\t1\nservice\t{"result":"ok","models":3,"threshold":0.45,"ir_device":"/dev/video2","webcam_check":false}\nservicelooks\t{"result":"ok","looks":[{"id":1,"label":"Face 2026-11-01","time":1793500000,"webcam":0}]}\n' > "$d/probe.txt"
+    echo 'auth required pam_hyprshell_face.so' > "$d/pam-lock"
     echo '# hyprshell-face' > "$d/greetd"
     # What pkexec would start as root: the same words, answering "done".
-    cat > "$s/howdy-setup.sh" <<'SH'
+    cat > "$s/face-setup.sh" <<'SH'
 printf '\037READY\n'
 while IFS=$'\t' read -r -a a; do
     printf '%s\n' "${a[*]}" >> "$TT_LOGS/face-requests.log"

@@ -307,7 +307,7 @@ impl Greeter {
             prompt: String::new(),
             prompt_echo: false,
             password_sent: false,
-            face_enabled: crate::testhooks::face().unwrap_or_else(|| std::fs::read_to_string("/etc/pam.d/greetd").map(|t| t.contains("pam_howdy") || t.contains("pam_hyprshell_face")).unwrap_or(false)),
+            face_enabled: crate::testhooks::face().unwrap_or_else(|| std::fs::read_to_string("/etc/pam.d/greetd").map(|t| t.contains("pam_hyprshell_face")).unwrap_or(false)),
             info: String::new(),
             face_started: false,
             awaiting_password: false,
@@ -614,7 +614,7 @@ impl Greeter {
                     }
                     return;
                 }
-                let facey = ["face", "howdy", "timeout", "camera", "recogni", "frame", "infrared"].iter().any(|k| msg.to_lowercase().contains(k));
+                let facey = ["face", "timeout", "camera", "recogni", "frame", "infrared"].iter().any(|k| msg.to_lowercase().contains(k));
                 if self.face_started && !self.password_sent && (!error || facey) {
                     return;
                 }

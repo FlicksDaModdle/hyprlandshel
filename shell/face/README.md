@@ -1,18 +1,18 @@
 # Face unlock service
 
-Face unlock without Howdy's startup cost: a small Rust service,
-`hyprshell-faced`, keeps two face models loaded and opens the cameras only
-when the lock screen, the login screen or `sudo` asks. Howdy stays
-installed as its fallback.
+Face unlock that starts at the camera, not at loading models: a small Rust
+service, `hyprshell-faced`, keeps two face models loaded and opens the
+cameras only when the lock screen, the login screen, `sudo` or an admin
+prompt asks.
 
 ```
-sudo ./install.sh            build, install, start; ask it first at the lock and login screens
+sudo ./install.sh            build, install, start; set it up at the lock and login screens
 ./install.sh --status        what's installed and running
 sudo ./install.sh --uninstall
 ```
 
-Then add your face again in **Settings → Login screen**: the service keeps
-its own faces (Howdy's stay, for the fallback).
+Then add your face in **Settings → Login screen**. The service keeps its own
+faces, where only root can read them.
 
 ## How it works
 
@@ -37,15 +37,15 @@ its own faces (Howdy's stay, for the fallback).
 * **pam_hyprshell_face.so** asks the service over
   `/run/hyprshell-face/socket` and answers *you*, *not you*, or
   *unavailable*. On *unavailable* (the service isn't running, or you've no
-  face added to it), PAM moves on to Howdy:
+  face added to it), PAM moves on to the password:
 
   ```
-  auth [success=done authinfo_unavail=ignore default=die] pam_hyprshell_face.so
-  auth required pam_howdy.so
+  auth [success=done default=ignore] pam_hyprshell_face.so
   ```
 
-  `shell/scripts/howdy-setup.sh` writes these lines, for the lock
-  screen (`/etc/pam.d/hyprshell-lock`) and greetd.
+  `shell/scripts/face-setup.sh` writes this line, for the lock screen
+  (`/etc/pam.d/hyprshell-lock`), greetd, and (if you turn it on) `sudo` and
+  admin prompts (polkit).
 
 ## Who can ask what
 

@@ -2,7 +2,7 @@
 //!
 //! Started at boot (hyprshell-faced.service), it loads the two face models
 //! once and keeps them, so recognising you starts at the camera, not at
-//! loading Python and a model from disk as Howdy does each time. The
+//! loading a model from disk each time. The
 //! cameras are opened only while a request needs them.
 //!
 //! One request a line on /run/hyprshell-face/socket, JSON, answered with
@@ -68,7 +68,7 @@ fn main() {
     let engine = match Engine::load(&config) {
         Ok(e) => Some(e),
         Err(e) => {
-            // Still answers, with "unavailable": Howdy takes over.
+            // Still answers, with "unavailable": PAM goes on to the password.
             eprintln!("hyprshell-faced: no models ({e}); every request is answered \"unavailable\"");
             None
         }
@@ -558,7 +558,7 @@ fn verify(engine: &mut Engine, config: &Config, faces: &Faces, hints: &Hints) ->
 }
 
 /// A camera, tried again for a moment if it's busy (Settings' picture, a
-/// Howdy test letting go of it) or not there yet (just after boot or
+/// test letting go of it) or not there yet (just after boot or
 /// resume, while the kernel brings it back).
 fn open_patiently(device: &str, want: &Want, patience: Duration) -> std::io::Result<Camera> {
     let until = Instant::now() + patience;

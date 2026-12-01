@@ -143,7 +143,7 @@ fn face_enabled() -> bool {
     if let Some(on) = crate::testhooks::face() {
         return on;
     }
-    std::fs::read_to_string("/etc/pam.d/hyprshell-lock").map(|t| t.contains("pam_howdy") || t.contains("pam_hyprshell_face")).unwrap_or(false)
+    std::fs::read_to_string("/etc/pam.d/hyprshell-lock").map(|t| t.contains("pam_hyprshell_face")).unwrap_or(false)
 }
 
 /// BGRX, as the wallpaper is drawn, into an image; and a blurred, smaller

@@ -146,7 +146,6 @@ fn show(ui: &AppWindow, st: &mut State) {
         }
         st.c.ui.keyring = st.keyring.snap.clone();
         st.c.ui.face = st.face.snapshot();
-        st.c.ui.face_pending = st.face.pending_count();
     } else if st.face_started && !st.c.ui.face.busy {
         // Not left looking through the camera with nobody on the page.
         st.face.stop_preview();
@@ -1612,11 +1611,11 @@ fn publish_face(ui: &AppWindow, st: &mut State) {
         if f.just_added {
             "All set"
         } else if f.add_failed {
-            "Howdy didn't get a good look"
+            "That wasn't a good look"
         } else if f.adding {
             "Keep looking at the camera"
         } else if faces > 0 {
-            "Howdy knows your face"
+            "Your face is known"
         } else {
             "Set up your face"
         }
@@ -1641,7 +1640,7 @@ fn publish_face(ui: &AppWindow, st: &mut State) {
         } else if faces > 0 {
             "It unlocks for you at a glance. Wear glasses sometimes? Add that as an alternative look".to_string()
         } else {
-            "Add your face and Howdy unlocks for you at a glance".to_string()
+            "Add your face and it unlocks for you at a glance".to_string()
         }
         .into(),
     );
@@ -1667,8 +1666,8 @@ fn publish_face(ui: &AppWindow, st: &mut State) {
     g.set_looks(ModelRc::new(VecModel::from(looks)));
     g.set_foot(
         format!(
-            "{}An alternative look is another set of pictures of you that Howdy checks too, and it unlocks for whichever you match: add one with glasses or without, in a cap, with a beard, in daylight and in lamplight.",
-            if f.looks.is_none() && faces != 0 { "Howdy keeps your looks where only root can read them, so they can't be listed here. " } else { "" }
+            "{}An alternative look is another set of pictures of you that are checked too, and it unlocks for whichever you match: add one with glasses or without, in a cap, with a beard, in daylight and in lamplight.",
+            if f.looks.is_none() && faces != 0 { "Your looks are kept where only root can read them, so they can't be listed here. " } else { "" }
         )
         .into(),
     );
