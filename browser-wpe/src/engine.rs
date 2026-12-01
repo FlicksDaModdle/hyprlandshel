@@ -66,6 +66,10 @@ pub enum Cmd {
     Permission { id: u64, allow: bool },
     /// The inspector's look: a stylesheet built from the shell's palette.
     InspectorCss(String),
+    /// Ad and tracker blocking: compile and use these rules (JSON), use the ones compiled last time, or stop.
+    BlockerSet(String),
+    BlockerLoad,
+    BlockerOff,
     /// Stop a download.
     DlCancel(u64),
     /// Download an address (a link's file, an image).
@@ -204,6 +208,8 @@ pub enum Ev {
     /// The page's certificate: who issued it, when it ends, whether WebKit found it faulty. None for http.
     SiteInfo { id: u64, issuer: String, expires: String, faulty: bool, has_cert: bool },
     SiteCookies { id: u64, count: u32 },
+    /// The blocker is ready (or its rules were refused).
+    Blocker { ok: bool, note: String },
     /// A page's source, for the view-source tab.
     Source { uri: String, text: String },
     /// The site's icon, RGBA, `w` × `h`.
@@ -263,6 +269,9 @@ struct Host {
     downloads: Rc<RefCell<HashMap<u64, wk::Download>>>,
     /// The inspector's stylesheet, and the content managers of the inspector views that use it.
     insp_css: RefCell<String>,
+    /// The content manager every ordinary tab shares: where the blocker's rules are put.
+    ucm: wk::UserContentManager,
+    filters: wk::UserContentFilterStore,
     insp_ucms: RefCell<HashMap<u64, wk::UserContentManager>>,
     theme: RefCell<(String, String, String, String)>,
 }
@@ -349,7 +358,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                 });
             }
-            let host = Rc::new(Host { insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -713,7 +722,8 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
                 *n += 1;
                 *n
             };
-            let new = tab_view(&h, Some(wv), None);
+            let hu = h.ucm.clone();
+            let new = tab_view(&h, Some(wv), Some(&hu));
             h.slots.lock().unwrap().insert(pid, Arc::new(Mutex::new(None)));
             let tab = wire(&h, pid, &new);
             h.tabs.borrow_mut().insert(pid, tab);
@@ -729,7 +739,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -748,7 +758,8 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 host.insp_ucms.borrow_mut().insert(id, m.clone());
                 m
             });
-            let view = tab_view(host, None, ucm.as_ref());
+            let shared = host.ucm.clone();
+            let view = tab_view(host, None, ucm.as_ref().or(Some(&shared)));
             host.slots.lock().unwrap().insert(id, Arc::new(Mutex::new(None)));
             let t = wire(host, id, &view);
             if let Some(tl) = &t.toplevel {
@@ -960,6 +971,39 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             }
             *host.insp_css.borrow_mut() = css;
         }
+        Cmd::BlockerSet(json) => {
+            let h = host.clone();
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let bytes = glib::Bytes::from_owned(json.into_bytes());
+                let t0 = std::time::Instant::now();
+                match h.filters.save_future("ads", &bytes).await {
+                    Ok(f) => {
+                        h.ucm.remove_all_filters();
+                        h.ucm.add_filter(&f);
+                        let _ = h.ev.unbounded_send(Ev::Blocker { ok: true, note: format!("compiled in {:.1} s", t0.elapsed().as_secs_f32()) });
+                    }
+                    Err(e) => {
+                        let _ = h.ev.unbounded_send(Ev::Blocker { ok: false, note: e.to_string() });
+                    }
+                }
+            });
+        }
+        Cmd::BlockerLoad => {
+            let h = host.clone();
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                match h.filters.load_future("ads").await {
+                    Ok(f) => {
+                        h.ucm.remove_all_filters();
+                        h.ucm.add_filter(&f);
+                        let _ = h.ev.unbounded_send(Ev::Blocker { ok: true, note: "loaded".into() });
+                    }
+                    Err(e) => {
+                        let _ = h.ev.unbounded_send(Ev::Blocker { ok: false, note: e.to_string() });
+                    }
+                }
+            });
+        }
+        Cmd::BlockerOff => host.ucm.remove_all_filters(),
         Cmd::DlCancel(id) => {
             if let Some(d) = host.downloads.borrow().get(&id) {
                 d.cancel();

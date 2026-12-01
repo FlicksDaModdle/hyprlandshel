@@ -23,6 +23,13 @@ impl Browser {
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
+        if self.prefs.blocker != before.blocker {
+            self.blocker_asked_reload = self.prefs.blocker;
+            self.start_blocker(false);
+            if !self.prefs.blocker {
+                self.say("Blocking is off: reload a page to apply it", cx);
+            }
+        }
         cx.notify();
     }
 
@@ -199,6 +206,23 @@ impl Browser {
             self.s_row("History", "Pages you have visited, for suggestions", c_hist),
             self.s_row("Cookies and site data", "You will be signed out of sites", c_cook),
             self.s_row("Cached files", "Pictures and scripts kept to load pages faster", c_cache),
+        ]));
+
+        // Content blocking.
+        let blk = self.s_switch("blk", p.blocker, cx, |p, on| p.blocker = on);
+        let upd = self.s_button("blk_upd", "Update lists now", cx, |b, cx| {
+            b.start_blocker(true);
+            b.blocker_asked_reload = true;
+            b.say("Updating the filter lists…", cx);
+        });
+        let rules = std::fs::read_to_string(crate::adblock::dir().join("compiled")).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let note = match (&rules, self.blocker_note.is_empty()) {
+            (Some(n), _) => format!("{n} rules from uBlock Origin's lists, EasyList and EasyPrivacy; refreshed every 5 days"),
+            (None, _) => "Lists are downloaded the first time it is on".to_string(),
+        };
+        page = page.child(self.s_section("Content blocking", vec![
+            self.s_row("Block ads and trackers", "Stops advertising and tracking requests, and hides ad boxes. Takes effect on the next page load", blk),
+            self.s_row("Filter lists", &note, upd),
         ]));
 
         // Websites.

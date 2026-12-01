@@ -2,6 +2,7 @@
 //! page drawn from the frames WebKit paints.
 
 mod engine;
+mod adblock;
 mod bookmarks;
 mod devtools;
 mod downloads;
@@ -188,6 +189,8 @@ struct Browser {
     want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    blocker_note: String,
+    blocker_asked_reload: bool,
     /// Started with --inspect: open the inspector once the page showing has loaded.
     inspect_when_loaded: bool,
     dying: Vec<(Arc<RenderImage>, std::time::Instant)>,
@@ -298,6 +301,8 @@ impl Browser {
             want_open_palette: false,
             want_history_focus: false,
             site_open: false,
+            blocker_note: String::new(),
+            blocker_asked_reload: false,
             inspect_when_loaded: std::env::args().any(|a| a == "--inspect"),
             dying: vec![],
             dock: None,
@@ -444,6 +449,7 @@ impl Browser {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        self.start_blocker(false);
         self.send_theme();
         let (h, d, c) = (self.prefs.homepage.clone(), self.prefs.downloads.clone(), self.prefs.search_custom.clone());
         self.s_home.update(cx, |i, cx| i.set_text(&h, cx));
@@ -788,6 +794,21 @@ impl Browser {
                     self.drop_image(old, cx);
                 }
             }
+            Ev::Blocker { ok, note } => {
+                let marker = adblock::dir().join("compiled");
+                if ok {
+                    self.blocker_note = note.clone();
+                    if self.blocker_asked_reload {
+                        self.blocker_asked_reload = false;
+                        self.say("Blocking is on: reload a page to apply it", cx);
+                    }
+                } else {
+                    // What was compiled is gone or refused: start over next time.
+                    let _ = std::fs::remove_file(&marker);
+                    self.blocker_note = format!("failed: {note}");
+                }
+                eprintln!("blocker: {}", self.blocker_note);
+            }
             Ev::Source { uri, text } => {
                 // A new tab holding the text, in the browser's own colours.
                 let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
@@ -1103,6 +1124,33 @@ impl Browser {
             Ok(_) => self.say("Opening in Firefox…", cx),
             Err(_) => self.say("Firefox isn't installed", cx),
         }
+    }
+
+    /// Get the filter lists (when they are old), turn them into rules, and give them to the engine. A thread of its own: it downloads.
+    fn start_blocker(&self, force: bool) {
+        if !self.prefs.blocker {
+            self.engine.send(Cmd::BlockerOff);
+            return;
+        }
+        let engine = self.engine.clone();
+        std::thread::spawn(move || {
+            let dir = adblock::dir();
+            let marker = dir.join("compiled");
+            if force {
+                let _ = std::fs::remove_file(&marker);
+                for i in 0..adblock::LISTS.len() {
+                    let _ = std::fs::remove_file(dir.join(format!("{i}.txt")));
+                }
+            }
+            let (texts, changed) = adblock::fetch_lists(Duration::from_secs(5 * 86400));
+            if texts.is_empty() || (!changed && marker.exists()) {
+                engine.send(Cmd::BlockerLoad);
+                return;
+            }
+            let (json, n) = adblock::convert(&texts);
+            let _ = std::fs::write(&marker, format!("{n}"));
+            engine.send(Cmd::BlockerSet(json));
+        });
     }
 
     /// Which view the keyboard is for: the page, or the inspector when that was clicked last.

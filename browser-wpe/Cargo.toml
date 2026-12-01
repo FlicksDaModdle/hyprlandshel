@@ -16,6 +16,7 @@ image = "0.25"
 smallvec = "1"
 serde_json = "1"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+ureq = "2"
 
 [patch.crates-io]
 xattr = { path = "../kit-gpui/vendor/xattr" }

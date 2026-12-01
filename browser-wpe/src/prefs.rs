@@ -52,6 +52,8 @@ pub struct Prefs {
     pub dock_right: bool,
     /// The inspector drawn in the browser's own style, not WebKit's page.
     pub inspector_native: bool,
+    /// Ads and trackers blocked.
+    pub blocker: bool,
 }
 
 impl Default for Prefs {
@@ -79,6 +81,7 @@ impl Default for Prefs {
             bookmarks_bar: true,
             dock_right: false,
             inspector_native: false,
+            blocker: true,
         }
     }
 }
@@ -118,6 +121,7 @@ impl Prefs {
             bookmarks_bar: b("bookmarksBar", d.bookmarks_bar),
             dock_right: b("dockRight", d.dock_right),
             inspector_native: b("inspectorNative", d.inspector_native),
+            blocker: b("blocker", d.blocker),
         }
     }
 
@@ -132,7 +136,7 @@ impl Prefs {
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
             "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
-            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native,
+            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker,
         });
         let _ = std::fs::write(p, v.to_string());
     }
