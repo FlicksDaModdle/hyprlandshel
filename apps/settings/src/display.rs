@@ -251,17 +251,6 @@ pub fn rows(c: &Ctx) -> Vec<Spec> {
             move |c, v| set_main_display(c, if v { &n2 } else { "" }, &ms),
         ));
     }
-    let builtin = name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI");
-    let lid = std::fs::read_dir("/proc/acpi/button/lid").map(|mut d| d.next().is_some()).unwrap_or(false);
-    if builtin && lid {
-        r.push(toggle(
-            p,
-            "Turn off when the lid is closed",
-            "While another monitor is plugged in, as a docked laptop does; it comes back when the lid opens or the other monitor is unplugged",
-            "lidScreenOff",
-        ));
-    }
-
     // Modes, by resolution, rates deduped on the rounded value.
     let mut by_res: Vec<(String, Vec<f64>)> = vec![];
     for md in m["availableModes"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
