@@ -373,7 +373,39 @@ impl Browser {
         me
     }
 
+    /// The Web Inspector in the shell's colours: its own variables, set from the palette.
+    fn inspector_css(&self) -> String {
+        let c = |r: gpui::Rgba| format!("rgba({},{},{},{:.3})", (r.r * 255.0).round() as u8, (r.g * 255.0).round() as u8, (r.b * 255.0).round() as u8, r.a);
+        let t = &self.theme;
+        let mut css = format!(
+            ":root:root{{--hs-ground:{g};--hs-dialog:{dl};--hs-ink:{ink};--hs-ink2:{ink2};--hs-ink3:{ink3};--hs-accent:{ac};--hs-on:{on};--hs-hover:{hv};--hs-sel:{sl};--hs-rule:{ru};--hs-edge:{ed};}}",
+            g = c(t.ground), dl = c(t.dialog), ink = c(t.ink), ink2 = c(t.ink2), ink3 = c(t.ink3), ac = c(t.accent), on = c(t.on_accent), hv = c(t.hover), sl = c(t.sel), ru = c(t.rule), ed = c(t.edge)
+        );
+        // Surfaces, text, lines, selection, buttons and panels; the syntax colours stay WebKit's own,
+        // which follow light or dark.
+        css.push_str(":root:root{\
+--background-color:var(--hs-ground)!important;--background-color-content:var(--hs-ground)!important;--background-color-intermediate:var(--hs-dialog)!important;\
+--background-color-unfocused:var(--hs-ground)!important;--background-color-alternate:var(--hs-hover)!important;--background-color-selected:var(--hs-sel)!important;--background-color-pressed:var(--hs-hover)!important;\
+--panel-background-color:var(--hs-dialog)!important;--panel-background-color-light:var(--hs-dialog)!important;\
+--text-color:var(--hs-ink)!important;--text-color-active:var(--hs-ink)!important;--text-color-secondary:var(--hs-ink3)!important;--text-color-tertiary:color-mix(in srgb,var(--hs-ink3) 70%,transparent)!important;--text-color-quaternary:var(--hs-rule)!important;\
+--text-color-gray-dark:var(--hs-ink2)!important;--text-color-gray-medium:var(--hs-ink3)!important;--console-secondary-text-color:var(--hs-ink3)!important;\
+--separator-color:var(--hs-rule)!important;--border-color:var(--hs-edge)!important;--border-color-secondary:var(--hs-rule)!important;\
+--selected-background-color:var(--hs-accent)!important;--selected-foreground-color:var(--hs-on)!important;--selected-secondary-text-color:color-mix(in srgb,var(--hs-on) 75%,transparent)!important;\
+--selected-background-color-active:var(--hs-accent)!important;--selected-background-color-hover:color-mix(in srgb,var(--hs-accent) 45%,transparent)!important;--selected-background-color-unfocused:var(--hs-sel)!important;\
+--glyph-color:var(--hs-ink2)!important;--glyph-color-pressed:var(--hs-ink)!important;--glyph-color-disabled:var(--hs-ink3)!important;--glyph-color-active:var(--hs-accent)!important;--glyph-color-active-pressed:var(--hs-accent)!important;\
+--button-background-color:var(--hs-hover)!important;--button-background-color-hover:var(--hs-sel)!important;--button-background-color-pressed:var(--hs-sel)!important;\
+--link-text-color:var(--hs-accent)!important;--breakpoint-color:var(--hs-accent)!important;--gray-background-color:var(--hs-ink3)!important;\
+--timeline-even-background-color:var(--hs-dialog)!important;\
+}\
+html,body{font-family:'Inter',system-ui,sans-serif!important;}\
+.navigation-bar .item.button,.tab-bar>.item{border-radius:6px;}\
+::selection{background:color-mix(in srgb,var(--hs-accent) 40%,transparent);}\
+");
+        css
+    }
+
     fn send_theme(&self) {
+        self.engine.send(Cmd::InspectorCss(self.inspector_css()));
         let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
         let t = &self.theme;
         self.engine.send(Cmd::Theme { ground: c(t.ground), ink: c(t.ink), ink3: c(t.ink3), accent: c(t.accent), dark: match self.prefs.page_theme { 1 => false, 2 => true, _ => (0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b) < 0.5 } });

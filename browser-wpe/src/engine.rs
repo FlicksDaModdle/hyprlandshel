@@ -64,6 +64,8 @@ pub enum Cmd {
     FindStep { id: u64, forward: bool },
     /// Answer a permission prompt.
     Permission { id: u64, allow: bool },
+    /// The inspector's look: a stylesheet built from the shell's palette.
+    InspectorCss(String),
     /// Stop a download.
     DlCancel(u64),
     /// Download an address (a link's file, an image).
@@ -259,6 +261,9 @@ struct Host {
     prefs: RefCell<EnginePrefs>,
     context: wk::WebContext,
     downloads: Rc<RefCell<HashMap<u64, wk::Download>>>,
+    /// The inspector's stylesheet, and the content managers of the inspector views that use it.
+    insp_css: RefCell<String>,
+    insp_ucms: RefCell<HashMap<u64, wk::UserContentManager>>,
     theme: RefCell<(String, String, String, String)>,
 }
 
@@ -344,7 +349,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                 });
             }
-            let host = Rc::new(Host { downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -463,10 +468,13 @@ fn media_ok() -> bool {
     *OK.get_or_init(|| std::process::Command::new("gst-inspect-1.0").arg("autoaudiosink").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
 }
 
-fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>) -> wk::WebView {
+fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::UserContentManager>) -> wk::WebView {
     let mut b = glib::Object::builder::<wk::WebView>().property("network-session", &host.session).property("web-context", &host.context).property("display", &host.display);
     if let Some(r) = related {
         b = b.property("related-view", r);
+    }
+    if let Some(u) = ucm {
+        b = b.property("user-content-manager", u);
     }
     // The settings object goes in before the page exists: with the media plugins missing the web
     // process dies as soon as anything looks at media.
@@ -705,7 +713,7 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView) -> Tab {
                 *n += 1;
                 *n
             };
-            let new = tab_view(&h, Some(wv));
+            let new = tab_view(&h, Some(wv), None);
             h.slots.lock().unwrap().insert(pid, Arc::new(Mutex::new(None)));
             let tab = wire(&h, pid, &new);
             h.tabs.borrow_mut().insert(pid, tab);
@@ -721,7 +729,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -732,7 +740,15 @@ fn handle(host: &Rc<Host>, c: Cmd) {
     }
     match c {
         Cmd::New { id, url, w, h, scale } => {
-            let view = tab_view(host, None);
+            // The inspector is a page of its own, served by the engine: it gets the shell's look.
+            let inspector = url.as_deref().is_some_and(|u| u.contains("/Main.html?ws="));
+            let ucm = inspector.then(|| {
+                let m = wk::UserContentManager::new();
+                m.add_style_sheet(&wk::UserStyleSheet::new(&host.insp_css.borrow(), wk::UserContentInjectedFrames::AllFrames, wk::UserStyleLevel::Author, &[], &[]));
+                host.insp_ucms.borrow_mut().insert(id, m.clone());
+                m
+            });
+            let view = tab_view(host, None, ucm.as_ref());
             host.slots.lock().unwrap().insert(id, Arc::new(Mutex::new(None)));
             let t = wire(host, id, &view);
             if let Some(tl) = &t.toplevel {
@@ -747,6 +763,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             }
         }
         Cmd::Close(id) => {
+            host.insp_ucms.borrow_mut().remove(&id);
             host.tabs.borrow_mut().remove(&id);
             host.slots.lock().unwrap().remove(&id);
         }
@@ -934,6 +951,14 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         }
         Cmd::DownloadUri(uri) => {
             let _ = host.session.download_uri(&uri);
+        }
+        Cmd::InspectorCss(css) => {
+            // Inspectors already open take the new look as well.
+            for m in host.insp_ucms.borrow().values() {
+                m.remove_all_style_sheets();
+                m.add_style_sheet(&wk::UserStyleSheet::new(&css, wk::UserContentInjectedFrames::AllFrames, wk::UserStyleLevel::Author, &[], &[]));
+            }
+            *host.insp_css.borrow_mut() = css;
         }
         Cmd::DlCancel(id) => {
             if let Some(d) = host.downloads.borrow().get(&id) {
