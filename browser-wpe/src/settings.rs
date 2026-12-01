@@ -227,7 +227,7 @@ impl Browser {
             self.s_row("Start over", "Put every setting back as it was", reset),
         ]));
 
-        div().id("settings_pane").absolute().top_0().left_0().size_full().bg(t.ground).overflow_y_scroll().flex().justify_center().occlude().child(page).into_any_element()
+        div().id("settings_pane").absolute().top_0().left_0().size_full().bg(t.ground).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
     }
 }
 
