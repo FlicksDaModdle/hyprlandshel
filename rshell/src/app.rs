@@ -889,6 +889,9 @@ pub struct App {
     /// The compositor's blur rules for the shell's surfaces.
     blur: crate::blur::Blur,
     displays_at: Option<Instant>,
+    /// The lid: (there is one, it is shut); and when to look at the screens again.
+    lid: (bool, bool),
+    lid_at: Option<Instant>,
     auth: Option<crate::polkit::Request>,
     auth_queue: Vec<crate::polkit::Request>,
     auth_user: usize,
@@ -1170,6 +1173,8 @@ impl App {
             thumbs: crate::thumbs::Thumbs::start(wake.try_clone().expect("wake"), 640),
             blur: crate::blur::Blur::new(),
             displays_at: None,
+            lid: (false, false),
+            lid_at: None,
             auth: None,
             auth_queue: Vec::new(),
             auth_user: 0,
@@ -1399,6 +1404,10 @@ impl App {
             hypr_changed = true;
             // A reload puts hyprland.lua's values back under the battery saver.
             if line.starts_with("configreloaded") {
+                // A reload puts every screen back as the config says: the lid's rule is applied again.
+                if self.lid.0 {
+                    self.lid_at = Some(Instant::now() + Duration::from_millis(800));
+                }
                 self.saver.reloaded();
                 self.sync_saver();
             }
@@ -1414,6 +1423,11 @@ impl App {
             // what Settings holds for it (scale, colour, position) is sent again a moment after.
             if line.starts_with("monitoradded") || line.starts_with("monitorremoved") {
                 self.displays_at = Some(Instant::now() + Duration::from_millis(1500));
+                // A screen came or went: the lid's rule may need a different answer (the other
+                // screen unplugged with the lid shut brings the built-in one back).
+                if self.lid.0 {
+                    self.lid_at = Some(Instant::now() + Duration::from_millis(600));
+                }
             }
             if let Some(d) = line.strip_prefix("openwindow>>") {
                 if let Some(a) = d.split(',').next() {
@@ -1646,6 +1660,11 @@ impl App {
                     })
                     .collect();
                 self.launcher.file_results(&q, list);
+                continue;
+            }
+            if ev["ev"] == "lid" {
+                self.lid = (ev["present"] == true, ev["closed"] == true);
+                self.lid_at = Some(Instant::now() + Duration::from_millis(200));
                 continue;
             }
             if ev["ev"] == "usb-open" {
@@ -3166,6 +3185,12 @@ impl App {
         }
         let mode = theme::raw()["shellBlurMode"].as_str().unwrap_or("auto").to_string();
         self.blur.sync(&mode);
+        if self.lid_at.is_some_and(|t| Instant::now() >= t) {
+            self.lid_at = None;
+            if self.lid.0 && hypr::lid_policy(self.lid.1, theme::raw()["lidScreenOff"].as_bool().unwrap_or(true)) {
+                self.displays_at = Some(Instant::now() + Duration::from_millis(1500));
+            }
+        }
         if self.displays_at.is_some_and(|t| Instant::now() >= t) {
             self.displays_at = None;
             extras::spawn(&["hyprshell-settings", "--apply"]);
