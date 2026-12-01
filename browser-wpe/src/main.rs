@@ -185,6 +185,7 @@ struct Browser {
     /// The inspector, docked under the page: its own view, not a tab.
     dock: Option<Dock>,
     dock_h: f32,
+    dock_w: f32,
     dock_focus: bool,
     dock_drag: bool,
     keymap: keys::Keymap,
@@ -289,6 +290,7 @@ impl Browser {
             dying: vec![],
             dock: None,
             dock_h: 320.0,
+            dock_w: 560.0,
             dock_focus: false,
             dock_drag: false,
             keymap: keys::Keymap::load(),
@@ -2100,27 +2102,51 @@ impl Render for Browser {
                 .size_full(),
             );
             let close_over = self.hov("dock_x");
-            div().w_full().h(px(self.dock_h + 33.0)).flex_none().flex().flex_col().border_t_1().border_color(t.rule)
-                .child(div().id("dock_handle").w_full().h(px(5.0)).flex_none().cursor(CursorStyle::ResizeRow)
-                    .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+            let side_over = self.hov("dock_side");
+            let right = self.prefs.dock_right;
+            let header = div().h(px(28.0)).flex_none().px(px(12.0)).flex().items_center().gap(px(6.0)).bg(t.dialog)
+                .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Web Inspector"))
                 .child(
-                    div().h(px(28.0)).flex_none().px(px(12.0)).flex().items_center().bg(t.dialog)
-                        .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Web Inspector"))
-                        .child(
-                            div().id("dock_x").size(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
-                                .bg(if close_over { t.sel } else { gpui::rgba(0) })
-                                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
-                                    if *h { b.hovered = Some("dock_x".into()) } else if b.hov("dock_x") { b.hovered = None }
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.close_dock(cx)))
-                                .child("×"),
-                        ),
+                    div().id("dock_side").h(px(22.0)).px(px(9.0)).rounded(px(5.0)).flex().items_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                        .bg(if side_over { t.sel } else { gpui::rgba(0) })
+                        .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                            if *h { b.hovered = Some("dock_side".into()) } else if b.hov("dock_side") { b.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { let r = !b.prefs.dock_right; b.set_prefs(|p| p.dock_right = r, cx); }))
+                        .child(if right { "Move to bottom" } else { "Move to right" }),
                 )
-                .child(pane)
+                .child(
+                    div().id("dock_x").size(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_size(px(14.0)).text_color(t.ink2).cursor(CursorStyle::PointingHand)
+                        .bg(if close_over { t.sel } else { gpui::rgba(0) })
+                        .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                            if *h { b.hovered = Some("dock_x".into()) } else if b.hov("dock_x") { b.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.close_dock(cx)))
+                        .child("×"),
+                );
+            if right {
+                // Beside the page: a handle at the left edge, the title bar over the view.
+                div().h_full().w(px(self.dock_w)).flex_none().flex().flex_row().border_l_1().border_color(t.rule)
+                    .child(div().id("dock_handle").h_full().w(px(5.0)).flex_none().cursor(CursorStyle::ResizeColumn)
+                        .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(pane))
+            } else {
+                div().w_full().h(px(self.dock_h + 33.0)).flex_none().flex().flex_col().border_t_1().border_color(t.rule)
+                    .child(div().id("dock_handle").w_full().h(px(5.0)).flex_none().cursor(CursorStyle::ResizeRow)
+                        .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dock_drag = true; cx.notify(); })))
+                    .child(header)
+                    .child(pane)
+            }
         });
-        let top = div().w_full().flex_1().min_h_0().relative().overflow_hidden().child(page).child(load_line);
-        let mut column = div().size_full().flex().flex_col().child(top);
+        let dock_right = self.prefs.dock_right && self.dock.is_some();
+        let top = if dock_right {
+            div().h_full().flex_1().min_w_0().relative().overflow_hidden().child(page).child(load_line)
+        } else {
+            div().w_full().flex_1().min_h_0().relative().overflow_hidden().child(page).child(load_line)
+        };
+        let mut column = if dock_right { div().size_full().flex().flex_row().child(top) } else { div().size_full().flex().flex_col().child(top) };
         if let Some(block) = dock_block {
             column = column.child(block);
         }
@@ -2128,7 +2154,11 @@ impl Render for Browser {
             .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, cx| {
                 if b.dock_drag {
                     if e.pressed_button == Some(MouseButton::Left) {
-                        b.dock_h = (wh - f32::from(e.position.y) - 33.0).clamp(120.0, (wh - 260.0).max(120.0));
+                        if b.prefs.dock_right {
+                            b.dock_w = (ww - f32::from(e.position.x)).clamp(280.0, (ww - 300.0).max(280.0));
+                        } else {
+                            b.dock_h = (wh - f32::from(e.position.y) - 33.0).clamp(120.0, (wh - 260.0).max(120.0));
+                        }
                         cx.notify();
                     } else {
                         b.dock_drag = false;

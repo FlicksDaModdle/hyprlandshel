@@ -48,6 +48,8 @@ pub struct Prefs {
     pub inspector: bool,
     pub link_new_tab_in_back: bool,
     pub bookmarks_bar: bool,
+    /// The inspector beside the page, not under it.
+    pub dock_right: bool,
 }
 
 impl Default for Prefs {
@@ -73,6 +75,7 @@ impl Default for Prefs {
             inspector: false,
             link_new_tab_in_back: false,
             bookmarks_bar: true,
+            dock_right: false,
         }
     }
 }
@@ -110,6 +113,7 @@ impl Prefs {
             inspector: b("inspector", d.inspector),
             link_new_tab_in_back: b("linkInBack", d.link_new_tab_in_back),
             bookmarks_bar: b("bookmarksBar", d.bookmarks_bar),
+            dock_right: b("dockRight", d.dock_right),
         }
     }
 
@@ -124,7 +128,7 @@ impl Prefs {
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
             "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
-            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar,
+            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right,
         });
         let _ = std::fs::write(p, v.to_string());
     }
