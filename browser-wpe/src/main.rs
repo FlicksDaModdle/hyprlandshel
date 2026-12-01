@@ -890,7 +890,7 @@ impl Browser {
     /// Safari's tab bar: flat, equal-width tabs under the toolbar; pinned ones compact at the left.
     fn tabbar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let want = self.layout == Layout::Bar && self.tabs.len() > 1;
+        let want = self.layout == Layout::Bar;
         let h = self.springs.get("tabbar_h", if want { TABS_H as f64 } else { 0.0 }, 200.0, 0.5) as f32;
         if h < 1.0 {
             return div().into_any_element();

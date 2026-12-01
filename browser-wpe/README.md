@@ -4,7 +4,7 @@ A browser whose web engine is WPE WebKit (the embeddable WebKit, no GTK or Qt)
 and whose whole interface is GPUI, in the shell's design, laid out like Safari: one
 toolbar (sidebar button, back and forward at the left; the address field in the middle
 with the host centred, a lock and reload inside it; new tab, settings and the window's
-buttons at the right), a flat tab bar under it (shown when there is more than one tab),
+buttons at the right), a flat tab bar under it (always shown),
 and the page edge to edge. Ctrl+B (or the sidebar button) swaps the tab bar for a tab
 sidebar. The window's buttons are only ever at the top right. Ctrl+L or a click on the
 address opens it in place, with tabs and pages you have visited listed under it. Right-click
