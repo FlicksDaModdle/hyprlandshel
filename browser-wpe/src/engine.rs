@@ -66,6 +66,10 @@ pub enum Cmd {
     Permission { id: u64, allow: bool },
     /// Stop a download.
     DlCancel(u64),
+    /// Download an address (a link's file, an image).
+    DownloadUri(String),
+    /// The page's own source text (answered with `Source`).
+    ViewSource(u64),
     /// Ask about the page's connection and its cookies (answered with `SiteInfo` and `SiteCookies`).
     SiteInfo(u64),
     /// Delete the cookies the page's site has.
@@ -194,6 +198,8 @@ pub enum Ev {
     /// The page's certificate: who issued it, when it ends, whether WebKit found it faulty. None for http.
     SiteInfo { id: u64, issuer: String, expires: String, faulty: bool, has_cert: bool },
     SiteCookies { id: u64, count: u32 },
+    /// A page's source, for the view-source tab.
+    Source { uri: String, text: String },
     /// The site's icon, RGBA, `w` × `h`.
     Favicon { id: u64, w: u32, h: u32, rgba: Vec<u8> },
     /// The page asked to close itself (window.close()).
@@ -711,7 +717,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -908,6 +914,22 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     });
                 }
             }
+        }
+        Cmd::ViewSource(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                if let Some(res) = v.main_resource() {
+                    let tx = host.ev.clone();
+                    let uri = v.uri().map(|u| u.to_string()).unwrap_or_default();
+                    glib::MainContext::ref_thread_default().spawn_local(async move {
+                        if let Ok(bytes) = res.data_future().await {
+                            let _ = tx.unbounded_send(Ev::Source { uri, text: String::from_utf8_lossy(&bytes).to_string() });
+                        }
+                    });
+                }
+            }
+        }
+        Cmd::DownloadUri(uri) => {
+            let _ = host.session.download_uri(&uri);
         }
         Cmd::DlCancel(id) => {
             if let Some(d) = host.downloads.borrow().get(&id) {

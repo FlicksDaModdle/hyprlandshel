@@ -30,6 +30,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use wpe_platform::Modifiers;
 
+/// Where WebKit's remote inspector listens, when developer tools are on.
+pub const INSPECTOR_PORT: u16 = 9222;
+
 pub const BAR_H: f32 = 46.0;
 const TABS_H: f32 = 34.0;
 const SIDE_W: f32 = 232.0;
@@ -655,6 +658,19 @@ impl Browser {
                 if let Some(Some(old)) = self.icons.insert(host, Some(ri)) {
                     self.drop_image(old, cx);
                 }
+            }
+            Ev::Source { uri, text } => {
+                // A new tab holding the text, in the browser's own colours.
+                let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
+                let esc = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let t = &self.theme;
+                let page = format!(
+                    "<!doctype html><meta charset=utf-8><title>Source of {h}</title><style>html{{background:{g};color:{i}}}body{{margin:0;padding:18px 22px;font:13px/1.5 'Noto Sans Mono',monospace}}pre{{margin:0;white-space:pre-wrap;word-break:break-all;tab-size:4}}</style><pre>{esc}</pre>",
+                    h = web::split_uri(&uri).0, g = c(t.ground), i = c(t.ink)
+                );
+                self.new_tab(Some("about:blank".into()), cx);
+                let id = self.current;
+                self.engine.send(Cmd::Html(id, page));
             }
             Ev::SiteInfo { id, issuer, expires, faulty, has_cert } => {
                 if id == self.current {
@@ -1491,6 +1507,11 @@ impl Browser {
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
         let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(220.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, (label, run)) in rows.into_iter().enumerate() {
+            // A row called "-" is a line between groups.
+            if label == "-" {
+                m = m.child(div().h(px(1.0)).mx(px(8.0)).my(px(5.0)).bg(t.rule));
+                continue;
+            }
             let hid: SharedString = format!("{prefix}{i}").into();
             let hid2 = hid.clone();
             let run = Rc::new(run);
@@ -1906,24 +1927,48 @@ impl Render for Browser {
             let id = self.current;
             type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
             let mut rows: Vec<Row> = vec![];
+            let sep = |rows: &mut Vec<Row>| {
+                if rows.last().is_some_and(|r| r.0 != "-") {
+                    rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                }
+            };
+            let page_uri = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default();
+            let engine_name = self.prefs.search_name();
             if let Some(l) = link {
-                let l2 = l.clone();
+                let (l2, l3) = (l.clone(), l.clone());
                 rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
+                rows.push(("Download linked file".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(l3.clone())))));
                 rows.push(("Copy link address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(l2.clone())))));
+                sep(&mut rows);
             }
             if let Some(i) = image {
-                let i2 = i.clone();
+                let (i2, i3) = (i.clone(), i.clone());
                 rows.push(("Open image in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(i.clone()), cx))));
+                rows.push(("Save image".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(i3.clone())))));
                 rows.push(("Copy image address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(i2.clone())))));
+                sep(&mut rows);
             }
             if editable {
                 rows.push(("Cut".into(), Box::new(|b, cx| b.edit("Cut", cx))));
                 rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
                 rows.push(("Paste".into(), Box::new(|b, cx| b.edit("Paste", cx))));
-            } else if selection {
-                rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
+            } else {
+                if selection {
+                    rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+                    rows.push((format!("Search {engine_name} for the selection"), Box::new(|b, cx| {
+                        // Copied first, then read back: the text is on the clipboard a moment later.
+                        b.edit("Copy", cx);
+                        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+                        if !text.is_empty() {
+                            b.new_tab(Some(web::normalize(&text)), cx);
+                        }
+                    })));
+                }
+                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
             }
-            rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
+            sep(&mut rows);
             if back {
                 rows.push(("Back".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Back(id)))));
             }
@@ -1931,7 +1976,19 @@ impl Render for Browser {
                 rows.push(("Forward".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Forward(id)))));
             }
             rows.push(("Reload".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Reload(id)))));
-            let n = rows.len() as f32;
+            if !web::is_newtab(&page_uri) {
+                sep(&mut rows);
+                let (u1, u2) = (page_uri.clone(), page_uri.clone());
+                rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
+                rows.push((if self.bookmarks.has(&page_uri) { "Remove bookmark".into() } else { "Bookmark this page".into() }, Box::new(|b, cx| b.toggle_bookmark(cx))));
+                if page_uri.starts_with("http") {
+                    rows.push(("View page source".into(), Box::new(move |b, _cx| { let _ = &u2; b.engine.send(Cmd::ViewSource(id)); })));
+                }
+                if self.prefs.inspector {
+                    rows.push(("Inspect element".into(), Box::new(|b, cx| b.new_tab(Some(format!("http://127.0.0.1:{}", INSPECTOR_PORT)), cx))));
+                }
+            }
+            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 0.35;
             let x = f32::from(pos.x).min(ww - 232.0);
             let y = f32::from(pos.y).min(wh - (n * 34.0 + 20.0));
             overlays.push(self.menu_rows(rows, x, y, "pm_", cx));
@@ -2036,6 +2093,13 @@ impl Render for Browser {
 }
 
 fn main() {
+    // Developer tools: WebKit's inspector served on this machine only, for "Inspect element".
+    if prefs::Prefs::load().inspector {
+        #[allow(unused_unsafe)]
+        unsafe {
+            std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{INSPECTOR_PORT}"));
+        }
+    }
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
