@@ -210,6 +210,7 @@ struct Host {
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
     prefs: RefCell<EnginePrefs>,
+    context: wk::WebContext,
     theme: RefCell<(String, String, String, String)>,
 }
 
@@ -234,6 +235,14 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let _ = std::fs::create_dir_all(&data);
             let _ = std::fs::create_dir_all(&cache);
             let session = wk::NetworkSession::new(Some(&data), Some(&cache));
+            // A smaller memory budget than WebKit assumes for a desktop: caches are let go early.
+            let mut mp = wk::MemoryPressureSettings::new();
+            mp.set_memory_limit(768);
+            mp.set_poll_interval(5.0);
+            mp.set_conservative_threshold(0.45);
+            mp.set_strict_threshold(0.65);
+            let context = wk::WebContext::builder().memory_pressure_settings(&mp).build();
+            context.set_cache_model(wk::CacheModel::DocumentViewer);
             {
                 let ev = ev_tx.clone();
                 session.connect_download_started(move |_s, download| {
@@ -273,7 +282,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                 });
             }
-            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -343,7 +352,7 @@ fn media_ok() -> bool {
 }
 
 fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>) -> wk::WebView {
-    let mut b = glib::Object::builder::<wk::WebView>().property("network-session", &host.session).property("display", &host.display);
+    let mut b = glib::Object::builder::<wk::WebView>().property("network-session", &host.session).property("web-context", &host.context).property("display", &host.display);
     if let Some(r) = related {
         b = b.property("related-view", r);
     }

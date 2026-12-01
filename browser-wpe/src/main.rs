@@ -191,7 +191,7 @@ impl Browser {
         let (engine, rx) = engine::start();
         let me = Browser {
             prefs,
-            settings_open: false,
+            settings_open: std::env::var("BROWSER_SETTINGS").is_ok(),
             s_home,
             s_dir,
             s_custom,
