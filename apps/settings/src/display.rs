@@ -607,6 +607,7 @@ pub fn rows(c: &Ctx) -> Vec<Spec> {
             .adv(),
         );
     }
+    r.extend(picture_rows(c, &name));
     {
         let n2 = name.clone();
         r.push(
@@ -739,6 +740,161 @@ pub fn night_rows(p: &crate::prefs::Prefs) -> Vec<Spec> {
                 }
             },
         ));
+    }
+    r
+}
+
+// ── picture (the daemon's gamma module: per display, like a monitor's own menu) ──
+
+/// colourCal: each display's picture settings, by connector.
+fn cal_map(c: &Ctx) -> Map<String, Value> {
+    serde_json::from_str::<Value>(&c.p.s("colourCal")).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// The keys and their neutral values.
+const CAL_KEYS: [(&str, f64); 7] = [("temp", 6500.0), ("contrast", 1.0), ("gamma", 2.2), ("black", 0.0), ("r", 1.0), ("g", 1.0), ("b", 1.0)];
+
+/// Ready-made looks, as a monitor's picture modes: name, then temp, contrast, gamma, black.
+const PICTURE_MODES: [(&str, f64, f64, f64, f64); 6] = [
+    ("Standard", 6500.0, 1.0, 2.2, 0.0),
+    ("Vivid", 7200.0, 1.12, 2.3, 0.0),
+    ("Cinema", 6500.0, 1.0, 2.4, 0.0),
+    ("Warm", 5500.0, 1.0, 2.2, 0.0),
+    ("Reading", 5000.0, 0.92, 2.1, 0.02),
+    ("Cool", 7800.0, 1.0, 2.2, 0.0),
+];
+
+fn cal_get(c: &Ctx, name: &str, k: &str) -> f64 {
+    let def = CAL_KEYS.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(0.0);
+    cal_map(c).get(name).and_then(|m| m[k].as_f64()).unwrap_or(def)
+}
+
+/// One setting of one display; a display back at neutral is taken out of the file.
+fn cal_set(c: &mut Ctx, name: &str, patch: &[(&str, f64)]) {
+    let mut all = cal_map(c);
+    let mut m = all.get(name).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    for (k, v) in patch {
+        let def = CAL_KEYS.iter().find(|x| x.0 == *k).map(|x| x.1).unwrap_or(0.0);
+        if (v - def).abs() < 1e-4 {
+            m.remove(*k);
+        } else {
+            m.insert(k.to_string(), json!((v * 1000.0).round() / 1000.0));
+        }
+    }
+    if m.is_empty() {
+        all.remove(name);
+    } else {
+        all.insert(name.to_string(), Value::Object(m));
+    }
+    let text = if all.is_empty() { String::new() } else { serde_json::to_string(&Value::Object(all)).unwrap_or_default() };
+    c.set("colourCal", json!(text));
+}
+
+/// The picture mode the settings match, or "Custom".
+fn picture_mode(c: &Ctx, name: &str) -> &'static str {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let rgb_plain = ["r", "g", "b"].iter().all(|k| near(cal_get(c, name, k), 1.0));
+    PICTURE_MODES
+        .iter()
+        .find(|m| rgb_plain && near(cal_get(c, name, "temp"), m.1) && near(cal_get(c, name, "contrast"), m.2) && near(cal_get(c, name, "gamma"), m.3) && near(cal_get(c, name, "black"), m.4))
+        .map(|m| m.0)
+        .unwrap_or("Custom")
+}
+
+pub fn picture_rows(c: &Ctx, name: &str) -> Vec<Spec> {
+    let mut r = vec![header(
+        "Picture",
+        "Tune how this screen looks, as with a monitor's own picture menu. Night light and dimming work on top of it",
+    )];
+    let mode = picture_mode(c, name);
+    {
+        let n2 = name.to_string();
+        let mut opts: Vec<(&str, &str)> = PICTURE_MODES.iter().map(|m| (m.0, m.0)).collect();
+        if mode == "Custom" {
+            opts.push(("Custom", "Custom"));
+        }
+        r.push(seg_with(
+            "Picture mode",
+            match mode {
+                "Standard" => "As the panel shows it, untouched",
+                "Vivid" => "Cooler white, more contrast and deeper mid-tones, like a monitor's showroom mode",
+                "Cinema" => "Gamma 2.4, the curve films are graded for: richer shadows in a dim room",
+                "Warm" => "A warmer white, easier in the evening",
+                "Reading" => "Warm, soft contrast and lifted blacks for long stretches of text",
+                "Cool" => "A bluer white, as many monitors come set",
+                _ => "Your own settings below",
+            },
+            &opts,
+            mode,
+            move |c, v| {
+                if let Some(m) = PICTURE_MODES.iter().find(|m| m.0 == v) {
+                    cal_set(c, &n2, &[("temp", m.1), ("contrast", m.2), ("gamma", m.3), ("black", m.4), ("r", 1.0), ("g", 1.0), ("b", 1.0)]);
+                }
+            },
+        ));
+    }
+    let n2 = name.to_string();
+    r.push(slider_with(
+        "Colour temperature",
+        "The white point: lower is warmer (yellower), higher is cooler (bluer). 6500 K is neutral",
+        3000.0,
+        10000.0,
+        100.0,
+        " K",
+        cal_get(c, name, "temp").round(),
+        move |c, v| cal_set(c, &n2, &[("temp", (v / 100.0).round() * 100.0)]),
+    ));
+    let n2 = name.to_string();
+    r.push(slider_with(
+        "Contrast",
+        "Above 100%, darks get darker and lights lighter; below it, softer",
+        50.0,
+        150.0,
+        1.0,
+        "%",
+        (cal_get(c, name, "contrast") * 100.0).round(),
+        move |c, v| cal_set(c, &n2, &[("contrast", v.round() / 100.0)]),
+    ));
+    let n2 = name.to_string();
+    r.push(slider_with(
+        "Gamma",
+        "How the mid-tones sit. 2.2 is standard; higher is deeper and richer, lower is brighter and flatter",
+        1.6,
+        3.0,
+        0.05,
+        "",
+        (cal_get(c, name, "gamma") * 20.0).round() / 20.0,
+        move |c, v| cal_set(c, &n2, &[("gamma", (v * 20.0).round() / 20.0)]),
+    ));
+    let n2 = name.to_string();
+    r.push(slider_with(
+        "Black level",
+        "Lifts the darkest shades, for a panel that crushes shadow detail. 0% leaves black alone",
+        0.0,
+        15.0,
+        1.0,
+        "%",
+        (cal_get(c, name, "black") * 100.0).round(),
+        move |c, v| cal_set(c, &n2, &[("black", v.round() / 100.0)]),
+    ));
+    for (k, label) in [("r", "Red"), ("g", "Green"), ("b", "Blue")] {
+        let n2 = name.to_string();
+        r.push(slider_with(
+            label,
+            &format!("{label} gain: fine-tunes the white point. Turn a channel down to take a tint out"),
+            50.0,
+            100.0,
+            1.0,
+            "%",
+            (cal_get(c, name, k) * 100.0).round(),
+            move |c, v| cal_set(c, &n2, &[(k, v.round() / 100.0)]),
+        ));
+    }
+    if mode != "Standard" {
+        let n2 = name.to_string();
+        r.push(action("Reset the picture", "Every setting above back to how the panel shows it", "Reset", move |c| {
+            cal_set(c, &n2, &CAL_KEYS);
+        }));
     }
     r
 }

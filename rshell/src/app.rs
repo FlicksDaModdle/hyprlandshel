@@ -758,6 +758,8 @@ pub struct App {
     ddc_asked: usize,
     gamma_refused: bool,
     gamma_sent: String,
+    /// Settings → Display → Picture, as last sent (colourCal).
+    cal_sent: Option<String>,
     extra_dim: f64,
     dim_panel: String,
     dim_restored: bool,
@@ -1275,6 +1277,7 @@ impl App {
             ddc_asked: usize::MAX,
             gamma_refused: false,
             gamma_sent: String::new(),
+            cal_sent: None,
             extra_dim: 1.0,
             dim_panel: String::new(),
             dim_restored: false,
@@ -2658,6 +2661,15 @@ impl App {
                 extras::sh("pkill -x hyprsunset; pkill -x wlsunset; true");
             }
             self.daemon.send(msg);
+        }
+        // Each display's picture settings: the whole set, whenever it changes (and once at the start).
+        let cal = raw["colourCal"].as_str().unwrap_or("").to_string();
+        if self.cal_sent.as_deref() != Some(cal.as_str()) && !self.gamma_refused {
+            let parsed: serde_json::Value = serde_json::from_str(&cal).unwrap_or_else(|_| json!({}));
+            if self.cal_sent.is_some() || parsed.as_object().is_some_and(|o| !o.is_empty()) {
+                self.daemon.send(json!({ "cmd": "gamma-calib", "cal": parsed }));
+            }
+            self.cal_sent = Some(cal);
         }
         if self.dim_panel.is_empty() {
             self.dim_panel = hypr::json("j/monitors")

@@ -138,9 +138,9 @@ var icons = {
         acc: "M8.5 9L12 5.5L15.5 9"
     },
     bluetooth: {
-        // The Bluetooth rune: its two arrowheads in ink, the upright in the accent.
-        ink: "M7 7.5L17 16.5L12 21 M7 16.5L17 7.5L12 3",
-        acc: "M12 3V21"
+        // The Bluetooth rune, in one stroke (an accent part would vanish on the lit badge).
+        ink: "M6.5 7.5L17 16.75L12 21.5V2.5L17 7.25L6.5 16.5",
+        acc: ""
     },
     image: {
         ink: join(rrect(3.5, 5, 17, 14, 2), "M3.5 15.5L8.5 11.5L12.5 15L15.5 12.5L20.5 16.5"),

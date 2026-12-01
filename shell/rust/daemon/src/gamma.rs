@@ -14,8 +14,14 @@
 //! program holds the gamma (hyprsunset, wlsunset), the compositor says so
 //! and that is reported rather than fought.
 //!
+//! Each display can also be calibrated, as a monitor's own picture menu does it: colour temperature,
+//! contrast, gamma, black level and red/green/blue gains (Settings → Display → Picture). It is folded
+//! into the same ramps as night light and dimming, so they work together.
+//!
 //! Commands:  gamma-config {mode: "off"|"on"|"sun"|"times", temp,
 //!                          from: "HH:MM", to: "HH:MM", lat?, lon?}
+//!            gamma-calib {cal: {OUTPUT: {temp, contrast, gamma, black, r, g, b}}}   every display's,
+//!                          at once (a display not named is left as it comes)
 //!            gamma-override {on}     the tile: until the next scheduled change
 //! Events:    gamma {available, active, temp, target, mode, sunrise?,
 //!                   sunset?, place?, next?, error?}
@@ -53,16 +59,75 @@ pub fn whitepoint(k: f64) -> [f64; 3] {
     [(w[0] / n[0]).min(1.0), (w[1] / n[1]).min(1.0), (w[2] / n[2]).min(1.0)]
 }
 
+/// A display's picture settings, as a monitor's menu has them. The neutral one changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cal {
+    /// Its white, in kelvin (6500 neutral).
+    pub temp: f64,
+    /// 1 neutral; above it, darks darker and lights lighter, around the middle grey.
+    pub contrast: f64,
+    /// The display's effective gamma; content is made for 2.2.
+    pub gamma: f64,
+    /// Black lifted to this share of white (0 neutral): for panels that crush shadows.
+    pub black: f64,
+    /// Each channel's gain, 0.5..1.
+    pub rgb: [f64; 3],
+}
+
+impl Default for Cal {
+    fn default() -> Self {
+        Cal { temp: NEUTRAL, contrast: 1.0, gamma: 2.2, black: 0.0, rgb: [1.0; 3] }
+    }
+}
+
+impl Cal {
+    pub fn from_json(v: &Value) -> Cal {
+        let d = Cal::default();
+        let f = |k: &str, def: f64, lo: f64, hi: f64| v[k].as_f64().unwrap_or(def).clamp(lo, hi);
+        Cal {
+            temp: f("temp", d.temp, 3000.0, 10000.0),
+            contrast: f("contrast", d.contrast, 0.5, 1.5),
+            gamma: f("gamma", d.gamma, 1.6, 3.0),
+            black: f("black", d.black, 0.0, 0.15),
+            rgb: [f("r", 1.0, 0.5, 1.0), f("g", 1.0, 0.5, 1.0), f("b", 1.0, 0.5, 1.0)],
+        }
+    }
+    pub fn neutral(&self) -> bool {
+        let d = Cal::default();
+        (self.temp - d.temp).abs() < 1.0
+            && (self.contrast - 1.0).abs() < 1e-3
+            && (self.gamma - 2.2).abs() < 1e-3
+            && self.black < 1e-4
+            && self.rgb.iter().all(|c| (c - 1.0).abs() < 1e-3)
+    }
+    /// What a channel's ramp makes of an input level `v` (0..1), before the white point and gains.
+    pub fn tone(&self, v: f64) -> f64 {
+        // Gamma first: content encoded for 2.2, shown as if the display were `gamma`.
+        let mut y = v.powf(self.gamma / 2.2);
+        y = ((y - 0.5) * self.contrast + 0.5).clamp(0.0, 1.0);
+        self.black + y * (1.0 - self.black)
+    }
+}
+
+/// A display's calibration: by its connector, or for a laptop's panel by any panel's (it is eDP-1 with one
+/// GPU in charge and eDP-2 with the other).
+pub fn cal_for<'a>(name: &str, cals: &'a HashMap<String, Cal>) -> Option<&'a Cal> {
+    let builtin = |n: &str| ["eDP", "LVDS", "DSI"].iter().any(|p| n.starts_with(p));
+    cals.get(name).or_else(|| if builtin(name) { cals.iter().find(|(k, _)| builtin(k)).map(|(_, c)| c) } else { None })
+}
+
 /// The three ramps, red then green then blue, as the protocol wants them,
 /// at a temperature and scaled by `dim` (1 is full brightness): software
-/// dimming for a monitor that takes no brightness over DDC/CI.
-fn ramps(size: usize, k: f64, dim: f64) -> Vec<u8> {
-    let wp = whitepoint(k).map(|c| c * dim);
+/// dimming for a monitor that takes no brightness over DDC/CI. Then the display's own calibration.
+fn ramps(size: usize, k: f64, dim: f64, cal: &Cal) -> Vec<u8> {
+    let night = whitepoint(k);
+    let own = whitepoint(cal.temp);
     let mut out = Vec::with_capacity(size * 6);
-    for c in wp {
+    for ch in 0..3 {
+        let c = night[ch] * own[ch] * cal.rgb[ch] * dim;
         for i in 0..size {
             let v = if size > 1 { i as f64 / (size - 1) as f64 } else { 1.0 };
-            let x = (v * c * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            let x = (cal.tone(v) * c * 65535.0).round().clamp(0.0, 65535.0) as u16;
             out.extend_from_slice(&x.to_ne_bytes());
         }
     }
@@ -230,6 +295,7 @@ struct State {
     /// What is on the screens now, in kelvin, and each one's dimming.
     applied: f64,
     applied_dims: HashMap<String, f64>,
+    applied_cals: HashMap<String, Cal>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -300,7 +366,7 @@ impl Wl {
         if manager.is_none() {
             return Err("the compositor has no gamma control (wlr-gamma-control)".into());
         }
-        let mut st = State { outputs: HashMap::new(), manager, applied: NEUTRAL, applied_dims: HashMap::new() };
+        let mut st = State { outputs: HashMap::new(), manager, applied: NEUTRAL, applied_dims: HashMap::new(), applied_cals: HashMap::new() };
         for g in globals.contents().clone_list() {
             if g.interface == "wl_output" {
                 let output = globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, g.version.min(4), &qh, g.name);
@@ -319,7 +385,7 @@ impl Wl {
     /// The temperature on every display, and each one's software dimming;
     /// a display at 6500 K and full brightness is let go, which gives the
     /// compositor's own ramps back.
-    fn apply(&mut self, k: f64, dims: &HashMap<String, f64>) -> Option<String> {
+    fn apply(&mut self, k: f64, dims: &HashMap<String, f64>, cals: &HashMap<String, Cal>) -> Option<String> {
         self.pump();
         let neutral = (k - NEUTRAL).abs() < 1.0;
         let dim_of = |o: &Out| dims.get(&o.name).copied().unwrap_or(1.0).clamp(0.05, 1.0);
@@ -328,7 +394,8 @@ impl Wl {
         for name in names {
             let o = self.st.outputs.get_mut(&name).unwrap();
             let d = dims.get(&o.name).copied().unwrap_or(1.0);
-            if neutral && d >= 0.999 {
+            let plain = cal_for(&o.name, cals).is_none_or(|c| c.neutral());
+            if neutral && d >= 0.999 && plain {
                 if let Some(c) = o.control.take() {
                     c.destroy();
                 }
@@ -353,7 +420,8 @@ impl Wl {
             if size == 0 {
                 continue;
             }
-            let bytes = ramps(size, k, dim_of(o));
+            let cal = cal_for(&o.name, cals).copied().unwrap_or_default();
+            let bytes = ramps(size, k, dim_of(o), &cal);
             let fd = unsafe { libc::memfd_create(c"hyprshell-gamma".as_ptr(), libc::MFD_CLOEXEC) };
             if fd < 0 {
                 continue;
@@ -369,6 +437,7 @@ impl Wl {
         let _ = self.conn.flush();
         self.st.applied = k;
         self.st.applied_dims = dims.clone();
+        self.st.applied_cals = cals.clone();
         busy.then(|| match rival() {
             Some(name) => format!("{name} is already setting the screen colours — stop it to use this"),
             None => "the compositor would not hand over this display's colours (no gamma support?)".to_string(),
@@ -410,6 +479,8 @@ fn run(rx: Receiver<Value>) {
     // Software dimming, per output (0.05..1), for monitors that take no
     // brightness over DDC/CI: gamma-dim {output, value 0..100}.
     let mut dims: HashMap<String, f64> = HashMap::new();
+    // Each display's picture settings (gamma-calib); the neutral ones are left out.
+    let mut cals: HashMap<String, Cal> = HashMap::new();
     loop {
         let tick = if fade.is_some() { Duration::from_millis(40) } else { Duration::from_secs(30) };
         let mut quick = false;
@@ -425,6 +496,17 @@ fn run(rx: Receiver<Value>) {
                         cfg.lon = c["lon"].as_f64();
                         override_on = None;
                         configured = true;
+                    }
+                    "gamma-calib" => {
+                        cals = c["cal"]
+                            .as_object()
+                            .map(|o| o.iter().map(|(k, v)| (k.clone(), Cal::from_json(v))).filter(|(_, c)| !c.neutral()).collect())
+                            .unwrap_or_default();
+                        // Like dimming: needs no night-light schedule to apply.
+                        if !configured {
+                            configured = true;
+                            cfg.mode = "off".into();
+                        }
                     }
                     "gamma-override" => {
                         let p = plan(&cfg);
@@ -467,8 +549,12 @@ fn run(rx: Receiver<Value>) {
 
         // Only hold a Wayland connection while there is something to warm
         // or dim.
-        let dimming = !dims.is_empty();
-        if (target - NEUTRAL).abs() >= 1.0 || (current - NEUTRAL).abs() >= 1.0 || dimming || wl.as_ref().map(|w| !w.st.applied_dims.is_empty()).unwrap_or(false) {
+        let dimming = !dims.is_empty() || !cals.is_empty();
+        if (target - NEUTRAL).abs() >= 1.0
+            || (current - NEUTRAL).abs() >= 1.0
+            || dimming
+            || wl.as_ref().map(|w| !w.st.applied_dims.is_empty() || !w.st.applied_cals.is_empty()).unwrap_or(false)
+        {
             if wl.is_none() {
                 match Wl::connect() {
                     Ok(w) => {
@@ -497,10 +583,10 @@ fn run(rx: Receiver<Value>) {
             }
         }
         if let Some(w) = &mut wl {
-            if (w.st.applied - current).abs() >= 1.0 || w.st.applied_dims != dims {
-                error = w.apply(current, &dims);
+            if (w.st.applied - current).abs() >= 1.0 || w.st.applied_dims != dims || w.st.applied_cals != cals {
+                error = w.apply(current, &dims, &cals);
             }
-            if fade.is_none() && (current - NEUTRAL).abs() < 1.0 && dims.is_empty() {
+            if fade.is_none() && (current - NEUTRAL).abs() < 1.0 && dims.is_empty() && cals.is_empty() {
                 // Nothing to hold: let the connection go.
                 wl = None;
             }
@@ -544,8 +630,41 @@ mod tests {
         assert!((n[0] - 1.0).abs() < 1e-9 && (n[1] - 1.0).abs() < 1e-9 && (n[2] - 1.0).abs() < 1e-9);
         let w = whitepoint(3400.0);
         assert!(w[0] > 0.99 && w[1] > 0.7 && w[1] < 0.85 && w[2] > 0.45 && w[2] < 0.65, "{w:?}");
-        let r = ramps(4, 3400.0, 1.0);
+        let r = ramps(4, 3400.0, 1.0, &Cal::default());
         assert_eq!(r.len(), 4 * 2 * 3);
+    }
+    #[test]
+    fn calibration() {
+        let n = Cal::default();
+        assert!(n.neutral());
+        for v in [0.0, 0.25, 0.5, 1.0] {
+            assert!((n.tone(v) - v).abs() < 1e-9);
+        }
+        // A neutral calibration leaves the ramps as they were: identity at 6500 K.
+        let r = ramps(3, NEUTRAL, 1.0, &n);
+        let mid = u16::from_ne_bytes([r[2], r[3]]);
+        assert!((mid as i32 - 32768).abs() <= 1, "{mid}");
+        // Higher gamma darkens the mid-tones; contrast spreads them; black lifts the floor.
+        let darker = Cal { gamma: 2.4, ..n };
+        assert!(darker.tone(0.5) < 0.5 && (darker.tone(1.0) - 1.0).abs() < 1e-9);
+        let punchy = Cal { contrast: 1.2, ..n };
+        assert!(punchy.tone(0.25) < 0.25 && punchy.tone(0.75) > 0.75 && (punchy.tone(0.5) - 0.5).abs() < 1e-9);
+        let lifted = Cal { black: 0.05, ..n };
+        assert!((lifted.tone(0.0) - 0.05).abs() < 1e-9 && (lifted.tone(1.0) - 1.0).abs() < 1e-9);
+        // Cooler white: red comes down, blue stays.
+        let cool = ramps(2, NEUTRAL, 1.0, &Cal { temp: 9000.0, ..n });
+        let (r_top, b_top) = (u16::from_ne_bytes([cool[2], cool[3]]), u16::from_ne_bytes([cool[10], cool[11]]));
+        assert!(r_top < 65000 && b_top == 65535, "{r_top} {b_top}");
+        let c = Cal::from_json(&json!({ "temp": 99999, "contrast": 1.1, "r": 0.9 }));
+        assert_eq!((c.temp, c.contrast, c.rgb), (10000.0, 1.1, [0.9, 1.0, 1.0]));
+    }
+    #[test]
+    fn laptop_panel_keeps_its_calibration_across_gpu_modes() {
+        let mut cals = HashMap::new();
+        cals.insert("eDP-2".to_string(), Cal { gamma: 2.4, ..Cal::default() });
+        assert!(cal_for("eDP-1", &cals).is_some());
+        assert!(cal_for("eDP-2", &cals).is_some());
+        assert!(cal_for("HDMI-A-1", &cals).is_none());
     }
     #[test]
     fn sun() {

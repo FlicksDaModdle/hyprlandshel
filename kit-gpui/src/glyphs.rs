@@ -18,7 +18,7 @@ pub const GLYPHS: &[Glyph] = &[
     Glyph { name: "cpu", ink: "M4 19.5H20", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "download", ink: "M12 4.5V13.5 M4.5 17V19.5H19.5V17", acc: "M8.5 10.5L12 14L15.5 10.5", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "upload", ink: "M12 14.5V5.5 M4.5 17V19.5H19.5V17", acc: "M8.5 9L12 5.5L15.5 9", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
-    Glyph { name: "bluetooth", ink: "M7 7.5L17 16.5L12 21 M7 16.5L17 7.5L12 3", acc: "M12 3V21", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
+    Glyph { name: "bluetooth", ink: "M6.5 7.5L17 16.75L12 21.5V2.5L17 7.25L6.5 16.5", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "image", ink: "M5.5 5H18.5A2 2 0 0 1 20.5 7V17A2 2 0 0 1 18.5 19H5.5A2 2 0 0 1 3.5 17V7A2 2 0 0 1 5.5 5Z M3.5 15.5L8.5 11.5L12.5 15L15.5 12.5L20.5 16.5", acc: "", fill: "", fill_ink: "", dot: (8.5, 9.5, 1.75), dot_acc: true },
     Glyph { name: "folderOpen", ink: "M4 11L12 4.5L20 11 M6.5 10.5V19.5H17.5V10.5", acc: "M10.5 19.5V14.5H13.5V19.5", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "file", ink: "M7 3.5H17A2 2 0 0 1 19 5.5V18.5A2 2 0 0 1 17 20.5H7A2 2 0 0 1 5 18.5V5.5A2 2 0 0 1 7 3.5Z M12 10H16 M12 14.5H16", acc: "M9.5 9.5L8 12L9.5 14.5", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
