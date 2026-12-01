@@ -188,6 +188,8 @@ struct Browser {
     want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    /// Started with --inspect: open the inspector once the page showing has loaded.
+    inspect_when_loaded: bool,
     dying: Vec<(Arc<RenderImage>, std::time::Instant)>,
     /// The inspector, docked under the page: its own view, not a tab.
     dock: Option<Dock>,
@@ -296,6 +298,7 @@ impl Browser {
             want_open_palette: false,
             want_history_focus: false,
             site_open: false,
+            inspect_when_loaded: std::env::args().any(|a| a == "--inspect"),
             dying: vec![],
             dock: None,
             dt: None,
@@ -704,6 +707,10 @@ impl Browser {
                     tab.loading = loading;
                     tab.progress = progress;
                 }
+                if !loading && id == self.current && self.inspect_when_loaded && self.prefs.inspector {
+                    self.inspect_when_loaded = false;
+                    self.toggle_inspector(cx);
+                }
             }
             Ev::Nav { id, back, forward } => {
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
@@ -1107,6 +1114,24 @@ impl Browser {
         cx.notify();
     }
 
+    /// Turn developer tools on and start the browser again: tabs come back as they were, and the
+    /// inspector opens on the page that is showing (`--inspect`).
+    fn enable_devtools_and_restart(&mut self, cx: &mut Context<Self>) {
+        self.say("Turning on developer tools: restarting…", cx);
+        self.prefs.inspector = true;
+        self.prefs.save();
+        self.save();
+        if let Ok(exe) = std::env::current_exe() {
+            if std::process::Command::new(exe).arg("--inspect").spawn().is_ok() {
+                cx.spawn(async move |_this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        }
+    }
+
     /// Open the inspector under the page (or close it, if it is there).
     fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         if self.dock.is_some() || self.dt.is_some() {
@@ -1114,7 +1139,9 @@ impl Browser {
             return;
         }
         if !self.prefs.inspector {
-            self.say("Developer tools are off: turn them on in Settings, then restart", cx);
+            // Developer tools are switched on when the browser starts, so: turn them on, start again
+            // with the same tabs, and open the inspector on the page that was showing.
+            self.enable_devtools_and_restart(cx);
             return;
         }
         let uri = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.uri.clone()).unwrap_or_default();
@@ -2353,9 +2380,7 @@ impl Render for Browser {
                 if page_uri.starts_with("http") {
                     rows.push(("View page source".into(), Box::new(move |b, _cx| { let _ = &u2; b.engine.send(Cmd::ViewSource(id)); })));
                 }
-                if self.prefs.inspector {
-                    rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
-                }
+                rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
             }
             let n = rows.iter().filter(|r| r.0 != "-").count() as f32 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 0.35;
             let x = f32::from(pos.x).min(ww - 232.0);
