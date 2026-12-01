@@ -207,6 +207,8 @@ component DevicePicker inherits Rectangle {
         x: 0;
         y: root.height + 4px;
         width: 340px;
+        // A popup takes clicks only inside its own box.
+        height: lst.preferred-height;
         FrostSurface {
             height: lst.preferred-height;
             lst := VerticalLayout {

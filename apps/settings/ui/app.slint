@@ -520,7 +520,8 @@ component SettingsRow inherits Rectangle {
             width: clamp(sizer.preferred-width + 46px, 168px, 320px);
             height: 32px;
             border-radius: Theme.r-sm;
-            background: mh.has-hover ? Theme.sel : Theme.hover;
+            background: mh.pressed ? Theme.rule : mh.has-hover ? Theme.sel : Theme.hover;
+            animate background { duration: 120ms; easing: ease-out; }
             border-width: 1px;
             border-color: Theme.rule;
             sizer := VerticalLayout {
@@ -537,12 +538,23 @@ component SettingsRow inherits Rectangle {
                 font-weight: 600;
                 color: Theme.ink;
             }
-            Icon { x: parent.width - 27px; y: (parent.height - self.height) / 2; name: "chevronDown"; size: 17px; ink: Theme.ink3; }
+            Icon {
+                x: parent.width - 27px;
+                // The chevron dips when the control is pointed at.
+                y: (parent.height - self.height) / 2 + (mh.has-hover ? 1.5px : 0px);
+                animate y { duration: 140ms; easing: ease-out; }
+                name: "chevronDown";
+                size: 17px;
+                ink: mh.has-hover ? Theme.ink2 : Theme.ink3;
+            }
             mh := TouchArea { mouse-cursor: pointer; clicked => { Frost.request(self.absolute-position.x, self.absolute-position.y + parent.height + 4px, parent.width, item.options.length * 30px + 8px); pop.show(); } }
             pop := PopupWindow {
                 x: 0;
                 y: parent.height + 4px;
                 width: parent.width;
+                // Its own height: a popup takes clicks only inside its box, and without one the box
+                // is next to nothing — the list showed, but every click on it counted as outside.
+                height: opts.preferred-height;
                 FrostSurface {
                     height: opts.preferred-height;
                     opts := VerticalLayout {
@@ -551,15 +563,19 @@ component SettingsRow inherits Rectangle {
                         for o[i] in item.options: Rectangle {
                             height: 29px;
                             border-radius: Theme.r-sm;
-                            background: oh.has-hover ? Theme.hover : transparent;
+                            background: oh.pressed ? Theme.sel : oh.has-hover ? Theme.hover : transparent;
+                            animate background { duration: 110ms; easing: ease-out; }
                             Text {
-                                x: 9px;
+                                // The row under the pointer leans in a little.
+                                x: oh.has-hover ? 12px : 9px;
+                                animate x { duration: 130ms; easing: ease-out; }
                                 width: parent.width - 38px;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 text: o;
                                 font-size: Theme.fs(12);
-                                color: Theme.ink;
+                                font-weight: i == item.pick ? 700 : 500;
+                                color: i == item.pick ? Theme.accent : Theme.ink;
                             }
                             if i == item.pick: Icon { x: parent.width - 25px; y: (parent.height - self.height) / 2; name: "check"; size: 16px; ink: Theme.accent; }
                             oh := TouchArea { mouse-cursor: pointer; clicked => { Prefs.set-index(root.index, i); } }
@@ -614,7 +630,9 @@ component SettingsRow inherits Rectangle {
                     x: -220px;
                     y: 40px;
                     close-policy: close-on-click-outside;
-                    HexBox {
+                    width: hexbox.preferred-width;
+                    height: hexbox.preferred-height;
+                    hexbox := HexBox {
                         value: item.value;
                         start: item.colours[item.colours.length - 1];
                         changed(t) => { Prefs.set-text(root.index, t); }
@@ -761,7 +779,9 @@ component SettingsRow inherits Rectangle {
                 x: -176px;
                 y: 36px;
                 close-policy: close-on-click-outside;
-                HexBox {
+                width: cbox.preferred-width;
+                height: cbox.preferred-height;
+                cbox := HexBox {
                     value: item.value;
                     picked(t) => { Prefs.set-text(root.index, t); cpop.close(); }
                 }
