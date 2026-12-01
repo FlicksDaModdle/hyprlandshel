@@ -43,12 +43,14 @@ struct Dock {
 }
 
 /// The socket path of the inspector for the page open at `page_uri` ("/socket/1/1/WebPage").
-fn inspector_socket(page_uri: &str) -> Option<String> {
-    inspector_target(page_uri).and_then(|u| u.split_once("ws=127.0.0.1:").map(|x| x.1.split_once('/').map(|y| format!("/{}", y.1)).unwrap_or_default()))
+fn inspector_socket(page_uri: &str, title: &str) -> Option<String> {
+    inspector_target(page_uri, title).and_then(|u| u.split_once("ws=127.0.0.1:").map(|x| x.1.split_once('/').map(|y| format!("/{}", y.1)).unwrap_or_default()))
 }
 
-/// The address of the inspector for the page open at `page_uri`, from the inspector server's list.
-fn inspector_target(page_uri: &str) -> Option<String> {
+/// The address of the inspector for the page open at `page_uri` (with this title), from the inspector server's list.
+/// Pages change their own address after loading, so the page is found by its address, then by the address
+/// without its query, then by its title, and last by being the only page there is.
+fn inspector_target(page_uri: &str, title: &str) -> Option<String> {
     use std::io::{Read, Write};
     let addr: std::net::SocketAddr = format!("127.0.0.1:{INSPECTOR_PORT}").parse().ok()?;
     let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
@@ -61,21 +63,33 @@ fn inspector_target(page_uri: &str) -> Option<String> {
         let j = t[i..].find(b)? + i;
         Some(t[i..j].to_string())
     };
+    let unesc = |t: String| t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+    // (address, title, socket path), without the inspector's own pages.
+    let mut rows: Vec<(String, String, String)> = vec![];
     for row in body.split("<tr>").skip(1) {
-        let url = between(row, "class=\"targeturl\">", "</div>")?.replace("&amp;", "&");
-        if url == page_uri {
-            let sock = between(row, "/socket/", "/WebPage")?;
-            return Some(format!("http://127.0.0.1:{INSPECTOR_PORT}/Main.html?ws=127.0.0.1:{INSPECTOR_PORT}/socket/{sock}/WebPage"));
+        let (Some(url), Some(sock)) = (between(row, "class=\"targeturl\">", "</div>"), between(row, "/socket/", "/WebPage")) else { continue };
+        let name = between(row, "class=\"targetname\">", "</div>").unwrap_or_default();
+        let url = unesc(url);
+        if url.contains("/Main.html?ws=") {
+            continue;
         }
+        rows.push((url, unesc(name), sock));
     }
-    None
+    let bare = |u: &str| u.split(['?', '#']).next().unwrap_or(u).trim_end_matches('/').to_string();
+    let pick = rows
+        .iter()
+        .find(|r| r.0 == page_uri)
+        .or_else(|| rows.iter().find(|r| bare(&r.0) == bare(page_uri)))
+        .or_else(|| rows.iter().find(|r| !title.is_empty() && r.1 == title))
+        .or_else(|| if rows.len() == 1 { rows.first() } else { None })?;
+    Some(format!("http://127.0.0.1:{INSPECTOR_PORT}/Main.html?ws=127.0.0.1:{INSPECTOR_PORT}/socket/{}/WebPage", pick.2))
 }
 
 /// Where WebKit's remote inspector listens, when developer tools are on.
 pub const INSPECTOR_PORT: u16 = 9222;
 
 pub const BAR_H: f32 = 46.0;
-const TABS_H: f32 = 34.0;
+const TABS_H: f32 = 40.0;
 const SIDE_W: f32 = 232.0;
 /// The width of each end of the toolbar (equal, so the address field sits in the middle).
 pub const CLUSTER: f32 = 186.0;
@@ -118,6 +132,8 @@ struct DialogState {
 }
 
 struct Tab {
+    /// A page the browser draws itself (Settings), with no web view behind it.
+    internal: bool,
     /// A private tab: nothing of it is kept (no history, no saved session, cookies gone with it).
     private: bool,
     id: u64,
@@ -304,7 +320,7 @@ impl Browser {
         let (engine, rx) = engine::start();
         let me = Browser {
             prefs,
-            settings_open: std::env::var("BROWSER_SETTINGS").is_ok(),
+            settings_open: false,
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
             want_find: false,
             want_open_palette: false,
@@ -459,6 +475,9 @@ impl Browser {
     fn start(&mut self, cx: &mut Context<Self>) {
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
         self.start_blocker(false);
+        if std::env::var("BROWSER_SETTINGS").is_ok() {
+            self.open_settings_tab(cx);
+        }
         self.send_theme();
         let (h, d, c) = (self.prefs.homepage.clone(), self.prefs.downloads.clone(), self.prefs.search_custom.clone());
         self.s_home.update(cx, |i, cx| i.set_text(&h, cx));
@@ -538,7 +557,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
     }
 
     /// Start a tab that was waiting.
@@ -558,6 +577,20 @@ impl Browser {
 
     fn new_tab(&mut self, url: Option<String>, cx: &mut Context<Self>) {
         self.new_tab_in(url, false, cx);
+    }
+
+    /// Settings, in a tab of its own: the one that is open, or a new one.
+    fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
+        self.gear = false;
+        if let Some(t) = self.tabs.iter().find(|t| t.internal) {
+            let id = t.id;
+            self.select(id, cx);
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab { private: false, internal: true, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.select(id, cx);
     }
 
     fn new_private_tab(&mut self, url: Option<String>, cx: &mut Context<Self>) {
@@ -584,7 +617,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -600,6 +633,7 @@ impl Browser {
             self.engine.send(Cmd::Visible(old, false));
         }
         self.current = id;
+        self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal);
         self.engine.send(Cmd::Visible(id, true));
         self.engine.send(Cmd::Focus(id, true));
         self.editing = false;
@@ -610,6 +644,19 @@ impl Browser {
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
         let t = self.tabs.remove(ix);
+        if t.internal {
+            // Nothing was running for it.
+            self.settings_open = false;
+            if self.tabs.is_empty() {
+                self.new_tab(None, cx);
+            }
+            if self.current == id {
+                let next = self.tabs.get(ix).or_else(|| self.tabs.get(ix.saturating_sub(1))).map(|t| t.id).unwrap_or(0);
+                self.select(next, cx);
+            }
+            cx.notify();
+            return;
+        }
         if !web::is_newtab(&t.uri) {
             if !t.private {
                 self.closed.push(t.uri.clone());
@@ -803,7 +850,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, internal: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1297,15 +1344,16 @@ impl Browser {
             return;
         }
         let uri = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.uri.clone()).unwrap_or_default();
+        let title = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.title.clone()).unwrap_or_default();
         if self.prefs.inspector_native {
-            let Some(socket) = inspector_socket(&uri) else {
+            let Some(socket) = inspector_socket(&uri, &title) else {
                 self.say("Couldn't reach the inspector for this page", cx);
                 return;
             };
             self.open_native_inspector(socket, cx);
             return;
         }
-        let Some(url) = inspector_target(&uri) else {
+        let Some(url) = inspector_target(&uri, &title) else {
             self.say("Couldn't reach the inspector for this page", cx);
             return;
         };
@@ -1361,7 +1409,7 @@ impl Browser {
                     act(b, w, cx);
                 }
             }))
-            .child(icons::icon(glyph, 17.0, ink, ink, true, false))
+            .child(icons::icon(glyph, 17.0, ink, if enabled && !danger { t.accent } else { ink }, false, false))
     }
 
     /// The window's buttons: always at the top right.
@@ -1387,11 +1435,17 @@ impl Browser {
     }
 
     /// A tab's icon: the site's, or for a private tab a lock, so it can be told apart.
-    fn tab_icon(&mut self, private: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
+    fn tab_icon(&mut self, private: bool, internal: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
+        if internal {
+            let t = self.theme;
+            return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
+                .child(icons::icon("settings", size * 0.66, t.ink2, t.accent, false, false))
+                .into_any_element();
+        }
         if private {
             let t = self.theme;
             return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
-                .child(icons::icon("lock", size * 0.62, t.accent, t.accent, true, false))
+                .child(icons::icon("lock", size * 0.62, t.accent, t.accent, false, false))
                 .into_any_element();
         }
         self.site_icon(uri, size, radius, letter, text_px, loading)
@@ -1434,6 +1488,7 @@ impl Browser {
         let loading = tab.loading;
         let tab_uri = tab.uri.clone();
         let tab_private = tab.private;
+        let tab_internal = tab.internal;
         let active = id == self.current;
         let hid = format!("pin{id}");
         let over = self.hov(&hid);
@@ -1455,7 +1510,7 @@ impl Browser {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
-            .child(self.tab_icon(tab_private, &tab_uri, 26.0, 7.0, initial, 14.0, loading))
+            .child(self.tab_icon(tab_private, tab_internal, &tab_uri, 26.0, 7.0, initial, 14.0, loading))
             .into_any_element()
     }
 
@@ -1467,6 +1522,7 @@ impl Browser {
         let host = if web::is_newtab(&tab.uri) { String::new() } else { web::split_uri(&tab.uri).0 };
         let tab_uri = tab.uri.clone();
         let tab_private = tab.private;
+        let tab_internal = tab.internal;
         let loading = tab.loading;
         let lazy = tab.lazy;
         let active = id == self.current;
@@ -1498,13 +1554,13 @@ impl Browser {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
             .children((act > 0.02).then(|| div().absolute().left(px(-8.0)).top(px(9.0 + 10.0 * (1.0 - act))).w(px(3.0)).h(px(20.0 * act.max(0.0))).rounded(px(2.0)).bg(t.accent)))
-            .child(self.tab_icon(tab_private, &tab_uri, 20.0, 6.0, initial, 11.0, loading))
+            .child(self.tab_icon(tab_private, tab_internal, &tab_uri, 20.0, 6.0, initial, 11.0, loading))
             .children((!small).then(|| {
                 div().flex_1().min_w_0().flex().flex_col().justify_center()
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(if loading || !active { t.ink2 } else { t.ink }).opacity(if lazy { 0.6 } else { 1.0 }).child(title.clone()))
                     .children(((active && false) && !host.is_empty()).then(|| div().child(host.clone())))
             }))
-            .children((!small && over).then(|| {
+            .children((!small && (over || close_over)).then(|| {
                 div().id(SharedString::from(format!("x{id}"))).size(px(24.0)).flex_none().rounded(px(6.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -1513,7 +1569,7 @@ impl Browser {
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.close_tab(id, cx)))
-                    .child(icons::icon("x", 13.0, t.ink2, t.ink2, true, false))
+                    .child(icons::icon("x", 13.0, t.ink2, t.accent, false, false))
             }))
             .into_any_element()
     }
@@ -1572,7 +1628,7 @@ impl Browser {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
-                    .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, true, false))
+                    .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, false, false))
             }))
             .children((!host.is_empty() && uri.starts_with("http")).then(|| {
                 let over = self.hov("addr_reader");
@@ -1584,7 +1640,7 @@ impl Browser {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
-                    .child(icons::icon("file", 14.0, t.ink2, t.ink2, true, false))
+                    .child(icons::icon("file", 14.0, t.ink2, t.accent, false, false))
             }))
             .children((!host.is_empty()).then(|| {
                 let marked = self.bookmarks.has(&uri);
@@ -1597,7 +1653,7 @@ impl Browser {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_bookmark(cx)))
-                    .child(icons::icon("star", 14.0, if marked { t.accent } else { t.ink2 }, t.accent, true, false))
+                    .child(icons::icon("star", 14.0, if marked { t.accent } else { t.ink2 }, t.accent, false, false))
             }))
             .child(
                 div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
@@ -1611,7 +1667,7 @@ impl Browser {
                         b.engine.send(Cmd::Reload(cid));
                         cx.notify();
                     }))
-                    .child(icons::icon(if loading { "x" } else { "rotateCw" }, 14.0, t.ink2, t.ink2, true, false)),
+                    .child(icons::icon(if loading { "x" } else { "rotateCw" }, 14.0, t.ink2, t.accent, false, false)),
             );
         div().id("bar").h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
@@ -1629,7 +1685,6 @@ impl Browser {
             .child(div().flex_1().flex().justify_center().child(field))
             .child(
                 div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
-                    .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
                     .children((!self.downloads.is_empty()).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx))))
                     .child(self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
                         if b.scrim_closed.elapsed() > Duration::from_millis(300) {
@@ -1701,6 +1756,7 @@ impl Browser {
             let title = Self::label_of(tab);
             let tab_uri = tab.uri.clone();
         let tab_private = tab.private;
+        let tab_internal = tab.internal;
             let loading = tab.loading;
             let lazy = tab.lazy;
             let active = id == self.current;
@@ -1712,7 +1768,7 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            let mut el = div().id(SharedString::from(hid)).relative().h(px(26.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(31.0)).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
                 .children((act > 0.02).then(|| div().absolute().left(px(if pinned { 12.0 } else { 33.0 })).right(px(if pinned { 12.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
@@ -1733,10 +1789,10 @@ impl Browser {
             let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
             el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
-            el = el.child(self.tab_icon(tab_private, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
+            el = el.child(self.tab_icon(tab_private, tab_internal, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
             if !pinned {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
-                    .children((over || active).then(|| {
+                    .children((over || close_over || active).then(|| {
                         div().id(SharedString::from(format!("x{id}"))).size(px(18.0)).flex_none().rounded(px(4.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -1745,11 +1801,14 @@ impl Browser {
                                 cx.notify();
                             }))
                             .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.close_tab(id, cx)))
-                            .child(icons::icon("x", 11.0, t.ink2, t.ink2, true, false))
+                            .child(icons::icon("x", 11.0, t.ink2, t.accent, false, false))
                     }));
             }
             row = row.child(el);
         }
+        // New tab: right after the last tab, and not pushed along as tabs share the row.
+        let plus = self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); });
+        row = row.child(plus);
         div().h(px(h)).flex_none().overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
     }
 
@@ -1785,7 +1844,7 @@ impl Browser {
                     b.new_tab(None, cx);
                     b.open_palette("", w, cx);
                 }))
-                .child(div().w(px(20.0)).flex_none().flex().justify_center().child(icons::icon("plus", 16.0, t.ink3, t.ink3, true, false)))
+                .child(div().w(px(20.0)).flex_none().flex().justify_center().child(icons::icon("plus", 16.0, t.ink3, t.accent, false, false)))
                 .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink3).child("New tab")),
         );
         div().w(px(w)).h_full().flex_none().overflow_hidden().border_r_1().border_color(t.rule).child(
@@ -1820,7 +1879,7 @@ impl Browser {
                         b.sel = i;
                         b.pick(cx);
                     }))
-                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe" }, 15.0, if on { t.accent } else { t.ink3 }, t.accent, true, false))
+                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe" }, 15.0, if on { t.accent } else { t.ink3 }, t.accent, false, false))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col().justify_center()
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(r.label.clone()))
@@ -1835,7 +1894,7 @@ impl Browser {
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .child(
                         div().h(px(36.0)).px(px(14.0)).flex().items_center().gap(px(9.0)).border_b_1().border_color(t.rule)
-                            .child(icons::icon("search", 15.0, t.ink3, t.accent, true, false))
+                            .child(icons::icon("search", 15.0, t.ink3, t.accent, false, false))
                             .child(div().flex_1().min_w_0().child(self.address.clone())),
                     )
                     .child(list),
@@ -1870,7 +1929,7 @@ impl Browser {
             It::Sep,
             It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
             It::Sep,
-            It::Row("Settings…".into(), self.keymap.hint("settings"), Box::new(|b, cx| { b.settings_open = true; cx.notify(); })),
+            It::Row("Settings…".into(), self.keymap.hint("settings"), Box::new(|b, cx| b.open_settings_tab(cx))),
         ];
         let mut m = div().absolute().left(px(ww - 288.0)).top(px(BAR_H - 4.0 + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, it) in items.into_iter().enumerate() {
@@ -2035,8 +2094,11 @@ impl Browser {
             }
             "fullscreen" => window.toggle_fullscreen(),
             "settings" => {
-                self.settings_open = !self.settings_open;
-                self.gear = false;
+                if self.settings_open {
+                    self.done(cx);
+                } else {
+                    self.open_settings_tab(cx);
+                }
             }
             d if d.starts_with("tab_") => {
                 let n = d[4..].parse::<usize>().unwrap_or(1).saturating_sub(1);
@@ -2324,7 +2386,7 @@ impl Render for Browser {
             let fv = self.springs.enter("e:find", 220.0, 0.6) as f32;
             page_overlays.push(
                 div().absolute().top(px(10.0 - (1.0 - fv) * 14.0)).right(px(16.0)).opacity(quick(fv)).h(px(40.0)).px(px(10.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).flex().items_center().gap(px(8.0)).occlude()
-                    .child(icons::icon("search", 15.0, t.ink3, t.ink3, true, false))
+                    .child(icons::icon("search", 15.0, t.ink3, t.accent, false, false))
                     .child(div().w(px(180.0)).child(input))
                     .child(div().min_w(px(64.0)).text_size(px(12.0)).text_color(t.ink3).child(count))
                     .child(self.tool("f_prev", "chevronUp", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::FindStep { id: fid, forward: false })))

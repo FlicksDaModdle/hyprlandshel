@@ -63,7 +63,7 @@ impl Browser {
         let mut col = div().flex().flex_col()
             .child(
                 div().flex().items_center().gap(px(10.0)).pb(px(8.0))
-                    .child(div().size(px(34.0)).rounded_full().bg(t.hover).flex().items_center().justify_center().child(icons::icon(if secure && !faulty { "lock" } else { "globe" }, 17.0, if secure && !faulty { t.accent } else { t.ink2 }, t.ink2, true, false)))
+                    .child(div().size(px(34.0)).rounded_full().bg(t.hover).flex().items_center().justify_center().child(icons::icon(if secure && !faulty { "lock" } else { "globe" }, 17.0, if secure && !faulty { t.accent } else { t.ink2 }, t.ink2, false, false)))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col()
                             .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).overflow_hidden().whitespace_nowrap().text_ellipsis().child(host.clone()))

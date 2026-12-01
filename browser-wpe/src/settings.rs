@@ -112,7 +112,11 @@ impl Browser {
         div().w(px(300.0)).max_w_full().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(input.clone()).into_any_element()
     }
 
+    /// Close the Settings tab.
     pub fn done(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.iter().find(|t| t.internal).map(|t| t.id) {
+            self.close_tab(id, cx);
+        }
         self.settings_open = false;
         self.want_page = true;
         cx.notify();

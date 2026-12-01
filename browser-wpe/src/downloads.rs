@@ -96,7 +96,7 @@ impl Browser {
                 div().py(px(9.0)).border_t_1().border_color(t.rule).flex().flex_col().gap(px(6.0))
                     .child(
                         div().flex().items_center().gap(px(10.0))
-                            .child(icons::icon("download", 16.0, if state == 2 { t.ink3 } else { t.accent }, t.ink3, true, false))
+                            .child(icons::icon("download", 16.0, if state == 2 { t.ink3 } else { t.accent }, t.ink3, false, false))
                             .child(div().flex_1().min_w_0().flex().flex_col()
                                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(name))
                                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.ink3).child(status))),

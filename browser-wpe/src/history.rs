@@ -31,7 +31,6 @@ fn clock(secs: u64) -> String {
 impl Browser {
     pub fn toggle_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.history_open = !self.history_open;
-        self.settings_open = false;
         self.want_history_focus = self.history_open;
         self.want_page = !self.history_open;
         cx.notify();
