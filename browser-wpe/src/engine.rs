@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use wpe_platform as wp;
 use wpe_platform::{BufferExt, ClipboardExt, DisplayExt, ToplevelExt, ViewExt};
 use wpe_webkit as wk;
+use gio::prelude::TlsCertificateExt as _;
 use wpe_webkit::{PolicyDecisionExt, WebViewExt};
 
 extern "C" {
@@ -63,6 +64,10 @@ pub enum Cmd {
     FindStep { id: u64, forward: bool },
     /// Answer a permission prompt.
     Permission { id: u64, allow: bool },
+    /// Ask about the page's connection and its cookies (answered with `SiteInfo` and `SiteCookies`).
+    SiteInfo(u64),
+    /// Delete the cookies the page's site has.
+    ClearSiteCookies(u64),
     /// The settings that reach into the engine.
     Prefs(EnginePrefs),
     /// Forget site data: 0 cookies and site storage, 1 cached files, 2 both.
@@ -183,6 +188,9 @@ pub enum Ev {
     /// A `<select>` wants a menu at this rectangle (page pixels).
     Select { id: u64, items: Vec<SelectItem>, x: i32, y: i32, w: i32, h: i32 },
     SelectClosed(u64),
+    /// The page's certificate: who issued it, when it ends, whether WebKit found it faulty. None for http.
+    SiteInfo { id: u64, issuer: String, expires: String, faulty: bool, has_cert: bool },
+    SiteCookies { id: u64, count: u32 },
     /// The page asked to close itself (window.close()).
     CloseRequest(u64),
     /// How many places the text was found.
@@ -629,7 +637,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -787,6 +795,44 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                     _ => {}
                 }
                 d.close();
+            }
+        }
+        Cmd::SiteInfo(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                let (mut issuer, mut expires, mut faulty, mut has_cert) = (String::new(), String::new(), false, false);
+                if let Some((cert, flags)) = v.tls_info() {
+                    has_cert = true;
+                    faulty = !flags.is_empty();
+                    let dn = cert.issuer_name().map(|s| s.to_string()).unwrap_or_default();
+                    // "C=GB,O=Sectigo Limited,CN=…": the organisation reads best; else the common name.
+                    let part = |k: &str| dn.split(',').find_map(|p| p.trim().strip_prefix(k).map(str::to_string));
+                    issuer = part("O=").or_else(|| part("CN=")).unwrap_or(dn.clone());
+                    expires = cert.not_valid_after().and_then(|d| d.format("%b %-d, %Y").ok()).map(|s| s.to_string()).unwrap_or_default();
+                }
+                let _ = host.ev.unbounded_send(Ev::SiteInfo { id, issuer, expires, faulty, has_cert });
+                if let (Some(uri), Some(cm)) = (v.uri(), host.session.cookie_manager()) {
+                    let tx = host.ev.clone();
+                    glib::MainContext::ref_thread_default().spawn_local(async move {
+                        let n = cm.cookies_future(&uri).await.map(|c| c.len() as u32).unwrap_or(0);
+                        let _ = tx.unbounded_send(Ev::SiteCookies { id, count: n });
+                    });
+                }
+            }
+        }
+        Cmd::ClearSiteCookies(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                if let (Some(uri), Some(cm)) = (v.uri(), host.session.cookie_manager()) {
+                    let tx = host.ev.clone();
+                    glib::MainContext::ref_thread_default().spawn_local(async move {
+                        if let Ok(list) = cm.cookies_future(&uri).await {
+                            for c in list.iter() {
+                                let _ = cm.delete_cookie_future(c).await;
+                            }
+                        }
+                        let n = cm.cookies_future(&uri).await.map(|c| c.len() as u32).unwrap_or(0);
+                        let _ = tx.unbounded_send(Ev::SiteCookies { id, count: n });
+                    });
+                }
             }
         }
         Cmd::Prefs(p) => {

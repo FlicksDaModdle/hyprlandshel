@@ -4,6 +4,8 @@
 mod engine;
 mod prefs;
 mod settings;
+mod siteinfo;
+mod sites;
 mod web;
 
 use engine::{Cmd, Engine, Ev, SelectItem};
@@ -25,11 +27,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use wpe_platform::Modifiers;
 
-const BAR_H: f32 = 46.0;
+pub const BAR_H: f32 = 46.0;
 const TABS_H: f32 = 34.0;
 const SIDE_W: f32 = 232.0;
 /// The width of each end of the toolbar (equal, so the address field sits in the middle).
-const CLUSTER: f32 = 186.0;
+pub const CLUSTER: f32 = 186.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
@@ -135,6 +137,11 @@ struct Browser {
     scrim_closed: std::time::Instant,
     want_find: bool,
     want_open_palette: bool,
+    /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
+    site_open: bool,
+    site_cert: Option<(String, String, bool, bool)>,
+    site_cookies: Option<u32>,
+    sites: sites::Sites,
     s_home: Entity<TextInput>,
     s_dir: Entity<TextInput>,
     s_custom: Entity<TextInput>,
@@ -204,6 +211,10 @@ impl Browser {
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
             want_find: false,
             want_open_palette: false,
+            site_open: false,
+            site_cert: None,
+            site_cookies: None,
+            sites: sites::Sites::load(),
             s_home,
             s_dir,
             s_custom,
@@ -569,6 +580,16 @@ impl Browser {
                 self.select(id, cx);
             }
             Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
+            Ev::SiteInfo { id, issuer, expires, faulty, has_cert } => {
+                if id == self.current {
+                    self.site_cert = Some((issuer, expires, faulty, has_cert));
+                }
+            }
+            Ev::SiteCookies { id, count } => {
+                if id == self.current {
+                    self.site_cookies = Some(count);
+                }
+            }
             Ev::CloseRequest(id) => self.close_tab(id, cx),
             Ev::Found { id, count } => {
                 if id == self.current {
@@ -587,10 +608,12 @@ impl Browser {
                 }
             }
             Ev::Permission { id, what, .. } => {
-                if id == self.current {
-                    self.permission = Some((id, what));
-                } else {
-                    self.engine.send(Cmd::Permission { id, allow: false });
+                let host = self.tabs.iter().find(|x| x.id == id).map(|x| web::split_uri(&x.uri).0).unwrap_or_default();
+                match self.sites.get(&host, sites::kind_of(&what)) {
+                    // Decided before for this site: no question.
+                    Some(allow) => self.engine.send(Cmd::Permission { id, allow }),
+                    None if id == self.current => self.permission = Some((id, what)),
+                    None => self.engine.send(Cmd::Permission { id, allow: false }),
                 }
             }
             Ev::MediaOff => {
@@ -978,12 +1001,11 @@ impl Browser {
                 div().text_size(px(13.0)).text_color(t.ink3).child("Search or enter website name").into_any_element()
             } else {
                 div().flex().items_center().gap(px(7.0)).overflow_hidden()
-                    .child(icons::icon(if secure { "lock" } else { "globe" }, 13.0, t.ink3, t.ink3, true, false))
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host.clone()))
                     .into_any_element()
             })
             .children((zoom_pct != 100).then(|| {
-                div().id("addr_zoom").absolute().left(px(5.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_zoom").absolute().right(px(34.0)).top(px(3.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -992,6 +1014,19 @@ impl Browser {
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.zoom(0.0); cx.notify(); }))
                     .child(format!("{zoom_pct}%"))
+            }))
+            .children((!host.is_empty()).then(|| {
+                let on = self.site_open;
+                let over = self.hov("addr_info");
+                div().id("addr_info").absolute().left(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if on || over { t.sel } else { gpui::rgba(0) })
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_info".into()) } else if b.hov("addr_info") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.toggle_site_info(cx)))
+                    .child(icons::icon(if secure { "lock" } else { "globe" }, 14.0, if secure { t.ink2 } else { t.accent }, t.ink2, true, false))
             }))
             .child(
                 div().id("addr_reload").absolute().right(px(4.0)).top(px(3.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
@@ -1321,6 +1356,11 @@ impl Browser {
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
         }
+        if key == "escape" && self.site_open {
+            self.site_open = false;
+            cx.notify();
+            return;
+        }
         if key == "escape" && self.settings_open {
             self.done(cx);
             return;
@@ -1588,15 +1628,20 @@ impl Render for Browser {
         }
         if let Some((pid, what)) = self.permission.clone() {
             let host = web::split_uri(&self.tabs.iter().find(|x| x.id == pid).map(|x| x.uri.clone()).unwrap_or_default()).0;
+            let kind = sites::kind_of(&what);
+            let host_a = host.clone();
             let allow = self.dbtn_like("perm_allow", "Allow", cx, move |b, cx| {
                 b.permission = None;
+                b.sites.set(&host_a, kind, Some(true));
                 b.engine.send(Cmd::Permission { id: pid, allow: true });
                 cx.notify();
             });
+            let host_b = host.clone();
             let block = div().id("perm_block").h(px(36.0)).px(px(18.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand).bg(t.hover)
                 .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
                 .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                     b.permission = None;
+                    b.sites.set(&host_b, kind, Some(false));
                     b.engine.send(Cmd::Permission { id: pid, allow: false });
                     cx.notify();
                 }))
@@ -1644,6 +1689,9 @@ impl Render for Browser {
         }
         if self.gear {
             overlays.push(self.hamburger(ww, cx));
+        }
+        if self.site_open {
+            overlays.push(self.site_view(ww, cx));
         }
         if let Some(pos) = self.page_menu {
             let tab = self.tabs.iter().find(|x| x.id == self.current);
