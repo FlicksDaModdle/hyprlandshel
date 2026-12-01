@@ -64,6 +64,8 @@ pub enum Cmd {
     FindStep { id: u64, forward: bool },
     /// Answer a permission prompt.
     Permission { id: u64, allow: bool },
+    /// Stop a download.
+    DlCancel(u64),
     /// Ask about the page's connection and its cookies (answered with `SiteInfo` and `SiteCookies`).
     SiteInfo(u64),
     /// Delete the cookies the page's site has.
@@ -180,9 +182,10 @@ pub enum Ev {
     Popup { id: u64, opener: u64 },
     /// The pointer is over a link and/or somewhere text can be typed.
     Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
-    Downloading(String),
-    Download(String),
-    DownloadFailed(String),
+    /// A download: it began (name, where it is saved), how far it is, how it ended.
+    DlStart { id: u64, name: String, path: String },
+    DlProgress { id: u64, got: u64, total: u64 },
+    DlEnd { id: u64, ok: bool, why: String },
     /// Text a page copied: for the system clipboard.
     Clipboard(String),
     /// A `<select>` wants a menu at this rectangle (page pixels).
@@ -245,6 +248,7 @@ struct Host {
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
     prefs: RefCell<EnginePrefs>,
     context: wk::WebContext,
+    downloads: Rc<RefCell<HashMap<u64, wk::Download>>>,
     theme: RefCell<(String, String, String, String)>,
 }
 
@@ -280,9 +284,15 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             mp.set_strict_threshold(0.65);
             let context = wk::WebContext::builder().memory_pressure_settings(&mp).build();
             context.set_cache_model(wk::CacheModel::DocumentViewer);
+            let dls: Rc<RefCell<HashMap<u64, wk::Download>>> = Rc::new(RefCell::new(HashMap::new()));
             {
                 let ev = ev_tx.clone();
+                let dls = dls.clone();
+                let counter = Rc::new(std::cell::Cell::new(0u64));
                 session.connect_download_started(move |_s, download| {
+                    counter.set(counter.get() + 1);
+                    let did = counter.get();
+                    dls.borrow_mut().insert(did, download.clone());
                     download.connect_decide_destination(|d, suggested| {
                         let dir = {
                             let d = DOWNLOADS.read().unwrap().clone();
@@ -305,21 +315,26 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     });
                     let e1 = ev.clone();
                     download.connect_created_destination(move |_d, dest| {
-                        let _ = e1.unbounded_send(Ev::Downloading(dest.rsplit('/').next().unwrap_or("").to_string()));
+                        let _ = e1.unbounded_send(Ev::DlStart { id: did, name: dest.rsplit('/').next().unwrap_or("").to_string(), path: dest.to_string() });
+                    });
+                    let e_p = ev.clone();
+                    download.connect_received_data(move |d, _len| {
+                        let total = d.response().map(|r| r.content_length()).unwrap_or(0);
+                        let _ = e_p.unbounded_send(Ev::DlProgress { id: did, got: d.received_data_length(), total });
                     });
                     let e2 = ev.clone();
-                    download.connect_finished(move |d| {
-                        let name = d.destination().map(|p| p.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
-                        let _ = e2.unbounded_send(Ev::Download(name));
+                    let dls2 = dls.clone();
+                    download.connect_finished(move |_d| {
+                        dls2.borrow_mut().remove(&did);
+                        let _ = e2.unbounded_send(Ev::DlEnd { id: did, ok: true, why: String::new() });
                     });
                     let e3 = ev.clone();
-                    download.connect_failed(move |d, err| {
-                        let name = d.destination().map(|p| p.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
-                        let _ = e3.unbounded_send(Ev::DownloadFailed(format!("{name}: {err}")));
+                    download.connect_failed(move |_d, err| {
+                        let _ = e3.unbounded_send(Ev::DlEnd { id: did, ok: false, why: err.to_string() });
                     });
                 });
             }
-            let host = Rc::new(Host { display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -696,7 +711,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -892,6 +907,11 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                         let _ = tx.unbounded_send(Ev::SiteCookies { id, count: n });
                     });
                 }
+            }
+        }
+        Cmd::DlCancel(id) => {
+            if let Some(d) = host.downloads.borrow().get(&id) {
+                d.cancel();
             }
         }
         Cmd::Prefs(p) => {

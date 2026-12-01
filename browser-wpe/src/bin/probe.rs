@@ -33,9 +33,9 @@ fn main() {
                 engine::Ev::Uri(_, u) => println!("uri: {u}"),
                 engine::Ev::Loading { loading, progress, .. } => println!("loading={loading} {progress:.2}"),
                 engine::Ev::Crashed(_) => println!("CRASHED"),
-                engine::Ev::Downloading(n) => println!("downloading {n}"),
-                engine::Ev::Download(n) => println!("downloaded {n}"),
-                engine::Ev::DownloadFailed(n) => println!("download failed {n}"),
+                engine::Ev::DlStart { name, .. } => println!("downloading {name}"),
+                engine::Ev::DlEnd { ok, .. } => println!("download ended ok={ok}"),
+                engine::Ev::DlProgress { .. } => {}
                 _ => {}
             }
         }

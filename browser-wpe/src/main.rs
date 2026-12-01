@@ -3,6 +3,7 @@
 
 mod engine;
 mod bookmarks;
+mod downloads;
 mod history;
 mod prefs;
 mod settings;
@@ -144,6 +145,8 @@ struct Browser {
     want_history_focus: bool,
     /// The site-info popover: open, the page's certificate (issuer, expiry, faulty, has one), its cookie count.
     site_open: bool,
+    downloads: Vec<downloads::Dl>,
+    dl_open: bool,
     bookmarks: bookmarks::Bookmarks,
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(usize, gpui::Point<Pixels>)>,
@@ -238,6 +241,8 @@ impl Browser {
             want_open_palette: false,
             want_history_focus: false,
             site_open: false,
+            downloads: vec![],
+            dl_open: false,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
             icons: std::collections::HashMap::new(),
@@ -589,8 +594,27 @@ impl Browser {
                     tab.selection = selection;
                 }
             }
-            Ev::Downloading(name) => self.say(&format!("Downloading {name}…"), cx),
-            Ev::DownloadFailed(why) => self.say(&format!("Download failed: {why}"), cx),
+            Ev::DlStart { id, name, path } => {
+                self.downloads.push(downloads::Dl { id, name, path, got: 0, total: 0, state: 0, why: String::new() });
+                // The list opens, as Safari's does, so the start is seen.
+                self.dl_open = true;
+                self.gear = false;
+                cx.notify();
+            }
+            Ev::DlProgress { id, got, total } => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    d.got = got;
+                    d.total = total;
+                }
+            }
+            Ev::DlEnd { id, ok, why } => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    if d.state == 0 {
+                        d.state = if ok { 1 } else { 2 };
+                        d.why = why;
+                    }
+                }
+            }
             Ev::Clipboard(text) => {
                 if std::env::var("BROWSER_DEBUG").is_ok() {
                     eprintln!("writing {} bytes to the system clipboard", text.len());
@@ -616,7 +640,6 @@ impl Browser {
                 self.tabs.push(Tab { id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
                 self.select(id, cx);
             }
-            Ev::Download(name) => self.say(&format!("Downloaded {name}"), cx),
             Ev::Favicon { id, w, h, rgba } => {
                 let host = self.tabs.iter().find(|x| x.id == id).map(|x| web::split_uri(&x.uri).0).unwrap_or_default();
                 if host.is_empty() {
@@ -1160,6 +1183,7 @@ impl Browser {
             .child(
                 div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0))
                     .child(self.tool("t_newtab", "plus", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }))
+                    .children((!self.downloads.is_empty()).then(|| self.tool("t_dl", "download", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx))))
                     .child(self.tool("t_gear", "menu", true, false, self.gear, cx, |b, _w, cx| {
                         if b.scrim_closed.elapsed() > Duration::from_millis(300) {
                             b.gear = !b.gear;
@@ -1502,6 +1526,11 @@ impl Browser {
         let id = self.current;
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
+        }
+        if key == "escape" && self.dl_open {
+            self.dl_open = false;
+            cx.notify();
+            return;
         }
         if key == "escape" && self.site_open {
             self.site_open = false;
@@ -1864,6 +1893,9 @@ impl Render for Browser {
         }
         if self.site_open {
             overlays.push(self.site_view(ww, cx));
+        }
+        if self.dl_open {
+            overlays.push(self.downloads_view(ww, cx));
         }
         if let Some(pos) = self.page_menu {
             let tab = self.tabs.iter().find(|x| x.id == self.current);
