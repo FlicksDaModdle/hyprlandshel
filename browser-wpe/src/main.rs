@@ -252,6 +252,10 @@ struct Browser {
     pub s_page: u8,
     /// The Settings drop-down that is open.
     pub s_drop: Option<String>,
+    /// Where each Settings drop-down's button is in the window, and the window's height: its list goes
+    /// right under the button (over it only if there is no room below or above).
+    pub dd_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
+    pub win_h: f32,
     /// Scrolling with momentum: which view, where the pointer is, the touchpad's last speed (pixels a
     /// frame), what a mouse wheel's notches still have to travel, and whether the frames are running.
     scroll: Scroll,
@@ -427,6 +431,8 @@ impl Browser {
             settings_open: false,
             s_page: 0,
             s_drop: None,
+            dd_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            win_h: 800.0,
             scroll: Scroll::default(),
             site_data: None,
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
@@ -3049,6 +3055,7 @@ impl Render for Browser {
         window.set_window_title("Hyprshell Browser");
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
+        self.win_h = wh;
         let scale = window.scale_factor();
         if self.want_dialog {
             self.want_dialog = false;

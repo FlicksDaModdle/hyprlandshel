@@ -4,7 +4,7 @@ use crate::engine::Cmd;
 use crate::prefs::{Prefs, AGENTS, ENGINES};
 use crate::keys::{self, ACTS};
 use crate::{theme, Browser, Layout, Style};
-use gpui::{anchored, deferred, div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
+use gpui::{anchored, canvas, deferred, div, point, prelude::*, px, ClickEvent, Context, Corner, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 
 type Els = Vec<gpui::AnyElement>;
 
@@ -109,7 +109,9 @@ impl Browser {
         let over = self.hov(&bid);
         let key = id.to_string();
         let width = 220.0;
-        let button = div().id(bid).w(px(width)).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+        let cell = self.dd_bounds.clone();
+        let key2 = id.to_string();
+        let button = div().id(bid).relative().w(px(width)).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
             .bg(if open { t.sel } else if over { theme::mix(t.hover, t.sel, 0.6) } else { t.hover }).border_1().border_color(if open { t.accent } else { t.edge })
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -120,11 +122,26 @@ impl Browser {
                 b.s_drop = if b.s_drop.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
                 cx.notify();
             }))
+            .child(canvas(move |b, _w, _c| { cell.borrow_mut().insert(key2.clone(), b); }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(current))
             .child(div().flex_none().top(px(v * 1.5)).child(crate::icons::icon(if open { "chevronUp" } else { "chevronDown" }, 14.0, if open { t.accent } else { t.ink3 }, t.accent, false, false)));
         let mut wrap = div().flex().flex_col().flex_none().child(button);
         if v > 0.01 {
-            let mut list = div().w(px(width)).mt(px(6.0 - (1.0 - v) * 10.0)).p(px(5.0)).rounded(px(t.r_sm + 4.0)).bg(crate::with_alpha(t.dialog, 0.97)).border_1().border_color(t.edge)
+            // Right under the button; above it when the window has no room below.
+            let list_h = options.len() as f32 * 33.0 + 12.0;
+            let at = self.dd_bounds.borrow().get(id).copied();
+            let (pos, corner, drop) = match at {
+                Some(b) => {
+                    let (top, bottom, left) = (f32::from(b.origin.y), f32::from(b.origin.y + b.size.height), f32::from(b.origin.x));
+                    if bottom + 6.0 + list_h <= self.win_h - 8.0 || top - 6.0 - list_h < 8.0 {
+                        (point(px(left), px(bottom + 6.0)), Corner::TopLeft, -1.0)
+                    } else {
+                        (point(px(left), px(top - 6.0)), Corner::BottomLeft, 1.0)
+                    }
+                }
+                None => (point(px(0.0), px(0.0)), Corner::TopLeft, -1.0),
+            };
+            let mut list = div().w(px(width)).mt(px(drop * (1.0 - v) * 10.0)).p(px(5.0)).rounded(px(t.r_sm + 4.0)).bg(crate::with_alpha(t.dialog, 0.97)).border_1().border_color(t.edge)
                 .shadow_lg().opacity(crate::quick(v)).flex().flex_col().gap(px(1.0)).occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()));
             for (i, (label, on)) in options.iter().enumerate() {
@@ -151,7 +168,7 @@ impl Browser {
                         .children(on.then(|| crate::icons::icon("check", 14.0, t.accent, t.accent, false, false))),
                 );
             }
-            wrap = wrap.child(deferred(anchored().snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2));
+            wrap = wrap.child(deferred(anchored().position(pos).anchor(corner).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2));
         }
         wrap.into_any_element()
     }
