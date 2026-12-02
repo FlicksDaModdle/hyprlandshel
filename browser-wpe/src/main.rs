@@ -713,6 +713,18 @@ impl Browser {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        // Tests: a drop, made up (HS_TEST_DROP="x,y,path|path…"; with BROWSER_DEBUG only).
+        if let (Ok(spec), Ok(_)) = (std::env::var("HS_TEST_DROP"), std::env::var("BROWSER_DEBUG")) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                let mut it = spec.splitn(3, ',');
+                let x: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let y: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let paths: Vec<std::path::PathBuf> = it.next().unwrap_or("").split('|').map(std::path::PathBuf::from).collect();
+                let _ = this.update(cx, |b: &mut Browser, cx| b.dropped(paths, gpui::point(px(x), px(y)), cx));
+            })
+            .detach();
+        }
         // Privacy & data → "Start each session signed out": before any page loads.
         if self.prefs.fresh_start {
             self.engine.send(Cmd::ClearData(0));
@@ -1306,6 +1318,16 @@ impl Browser {
                     self.open_pdf_tab(origin, path, uri, cx);
                 }
             }
+            Ev::Dropped { taken, paths } => {
+                if taken {
+                    self.say(if paths.len() == 1 { "Handed the file to the page" } else { "Handed the files to the page" }, cx);
+                } else {
+                    for p in paths {
+                        self.new_tab(Some(format!("file://{p}")), cx);
+                    }
+                }
+                cx.notify();
+            }
             Ev::Saved { path, error } => {
                 match error {
                     None => {
@@ -1585,6 +1607,60 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// Dropped from another app: links open (on the page, in its tab; elsewhere, in new tabs); files
+    /// dropped on a page go to it first (an upload), and those it does not take open in tabs.
+    fn dropped(&mut self, paths: Vec<std::path::PathBuf>, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let pb = self.page_bounds.get();
+        let on_page = pb.contains(&at) && !self.settings_open && !self.ov_open && !self.history_open && !self.bm_open && !self.pw_open && !self.dlp_open && !self.pdf_current();
+        let (links, files): (Vec<String>, Vec<std::path::PathBuf>) = {
+            let mut l = vec![];
+            let mut f = vec![];
+            for p in paths {
+                let s = p.to_string_lossy().to_string();
+                if s.starts_with("http://") || s.starts_with("https://") { l.push(s) } else { f.push(p) }
+            }
+            (l, f)
+        };
+        let id = self.current;
+        let web_page = self.tabs.iter().any(|t| t.id == id && !t.internal && !t.lazy && t.uri.starts_with("http"));
+        for (i, l) in links.into_iter().enumerate() {
+            if on_page && i == 0 && web_page {
+                self.engine.send(Cmd::Load(id, l));
+            } else {
+                self.new_tab(Some(l), cx);
+            }
+        }
+        if files.is_empty() {
+            cx.notify();
+            return;
+        }
+        if on_page && web_page {
+            // Read here (not too large), handed over in the page's own pixels.
+            const MAX: u64 = 40 << 20;
+            let mut list = vec![];
+            for p in &files {
+                let small = std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX);
+                if !small {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(p) {
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    list.push((p.to_string_lossy().to_string(), name.clone(), mime_of(&name).to_string(), glib::base64_encode(&bytes).to_string()));
+                }
+            }
+            if list.len() == files.len() {
+                let zoom = self.tabs.iter().find(|t| t.id == id).map(|t| t.zoom).unwrap_or(1.0).max(0.1);
+                let x = f64::from(f32::from(at.x - pb.origin.x)) / zoom;
+                let y = f64::from(f32::from(at.y - pb.origin.y)) / zoom;
+                self.engine.send(Cmd::DropFiles { id, x, y, files: list });
+                return;
+            }
+        }
+        for p in files {
+            self.new_tab(Some(format!("file://{}", p.to_string_lossy())), cx);
+        }
     }
 
     /// The page as it is, with its pictures and styles, in one file in Downloads (named after its
@@ -4074,6 +4150,8 @@ impl Render for Browser {
 
         let root = div()
             .key_context("Browser")
+            // Files and links dropped from other apps.
+            .on_drop(cx.listener(|b, paths: &gpui::ExternalPaths, w, cx| b.dropped(paths.paths().to_vec(), w.mouse_position(), cx)))
             .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _w, cx| b.tab_drag_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|b, _e: &MouseUpEvent, _w, _cx| b.tab_drag_end()))
             .on_key_down(cx.listener(|b, e: &KeyDownEvent, w, cx| b.key(e, w, cx)))
@@ -4219,4 +4297,30 @@ pub fn accent_edge(t: &Theme, r: f32) -> gpui::Div {
     div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(r + 3.0))
         .child(div().absolute().top_0().left_0().right_0().h_full().rounded_t(px(r)).border_t(px(3.0)).border_color(with_alpha(t.accent, 0.32)))
         .child(div().absolute().top_0().left_0().w(px(r + 52.0)).h_full().rounded_tl(px(r)).border_t(px(3.0)).border_color(t.accent))
+}
+
+/// A file's type from its name, for a page given it by a drop.
+fn mime_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("txt") | Some("md") => "text/plain",
+        Some("html") | Some("htm") => "text/html",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("zip") => "application/zip",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
 }

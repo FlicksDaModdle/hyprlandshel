@@ -104,6 +104,9 @@ pub enum Cmd {
     ViewSource(u64),
     /// The page and everything it shows, in one file (MHTML), at this path.
     SavePage(u64, String),
+    /// Files dropped on the page at (x, y) in its own pixels: handed to what is under them, as a drop
+    /// (or into a file field). Each: path, name, type, contents in base64.
+    DropFiles { id: u64, x: f64, y: f64, files: Vec<(String, String, String, String)> },
     /// Ask about the page's connection and its cookies (answered with `SiteInfo` and `SiteCookies`).
     SiteInfo(u64),
     /// Delete the cookies the page's site has.
@@ -283,6 +286,8 @@ pub enum Ev {
     Source { uri: String, text: String },
     /// A page saved (or why it was not).
     Saved { path: String, error: Option<String> },
+    /// Whether the page took the files dropped on it (those it did not take are opened in tabs).
+    Dropped { taken: bool, paths: Vec<String> },
     /// The site's icon, RGBA, `w` × `h`.
     Favicon { id: u64, w: u32, h: u32, rgba: Vec<u8> },
     /// The page asked to close itself (window.close()).
@@ -1062,7 +1067,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1286,6 +1291,21 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         }
         Cmd::DownloadUri(uri) => {
             let _ = host.session.download_uri(&uri);
+        }
+        Cmd::DropFiles { id, x, y, files } => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+                let list = serde_json::Value::Array(files.iter().map(|f| serde_json::json!({ "n": f.1, "t": f.2, "d": f.3 })).collect());
+                let script = format!("(function(F,X,Y){{{DROP_JS}}})({list},{x},{y})");
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let taken = match v.evaluate_javascript_future(&script, None, None).await {
+                        Ok(val) => val.to_str().as_str() == "taken",
+                        Err(_) => false,
+                    };
+                    let _ = tx.unbounded_send(Ev::Dropped { taken, paths });
+                });
+            }
         }
         Cmd::SavePage(id, path) => {
             if let Some((v, _, _)) = tab(id) {
@@ -1863,3 +1883,18 @@ mod tracking_tests {
         assert_eq!(strip_tracking("file:///x?utm_source=1"), "file:///x?utm_source=1");
     }
 }
+
+/// Files given to the page as if dropped there: into a file field under them, or to a drop target
+/// (one that wants them says so by cancelling dragover). "taken", or "no".
+const DROP_JS: &str = r#"try{
+const files=F.map(function(f){const b=atob(f.d);const a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return new File([a],f.n,{type:f.t});});
+const dt=new DataTransfer();files.forEach(function(f){dt.items.add(f);});
+let el=document.elementFromPoint(X,Y)||document.body;
+if(el.tagName==='LABEL'&&el.control)el=el.control;
+if(el.tagName==='INPUT'&&el.type==='file'){el.files=dt.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'taken';}
+const o={bubbles:true,cancelable:true,composed:true,clientX:X,clientY:Y,dataTransfer:dt};
+el.dispatchEvent(new DragEvent('dragenter',o));
+const over=new DragEvent('dragover',o);el.dispatchEvent(over);
+if(over.defaultPrevented){el.dispatchEvent(new DragEvent('drop',o));return 'taken';}
+el.dispatchEvent(new DragEvent('dragleave',o));return 'no';
+}catch(e){return 'no';}"#;

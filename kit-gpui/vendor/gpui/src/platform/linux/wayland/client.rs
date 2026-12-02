@@ -1957,10 +1957,15 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 }
                             };
 
+                            // Files; and web links (a browser's), carried as their address.
                             let paths: SmallVec<[_; 2]> = file_list
                                 .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| url.to_file_path().log_err())
+                                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                                .filter_map(|path| Url::parse(path.trim()).log_err())
+                                .filter_map(|url| match url.scheme() {
+                                    "http" | "https" => Some(std::path::PathBuf::from(url.as_str())),
+                                    _ => url.to_file_path().log_err(),
+                                })
                                 .collect();
                             let position = Point::new(x.into(), y.into());
 
