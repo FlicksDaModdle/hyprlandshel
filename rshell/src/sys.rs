@@ -16,10 +16,24 @@ pub fn battery() -> Option<Battery> {
         }
         let percent = fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
         let status = fs::read_to_string(p.join("status")).unwrap_or_default();
-        let charging = matches!(status.trim(), "Charging" | "Full");
+        // "Not charging" is what a battery held at its charge limit says while the charger is in: plugged
+        // in all the same (the bar showed it as if on battery).
+        let charging = match status.trim() {
+            "Charging" | "Full" => true,
+            "Not charging" => mains_online(),
+            _ => false,
+        };
         return Some(Battery { percent, charging });
     }
     None
+}
+
+/// A mains supply (the charger) says it is online.
+fn mains_online() -> bool {
+    fs::read_dir("/sys/class/power_supply").ok().into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        fs::read_to_string(p.join("type")).unwrap_or_default().trim() == "Mains" && fs::read_to_string(p.join("online")).unwrap_or_default().trim() == "1"
+    })
 }
 
 /// Is the machine running on its battery (no mains supply is online), and the charge.
