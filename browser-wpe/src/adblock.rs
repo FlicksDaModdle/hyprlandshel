@@ -119,6 +119,52 @@ pub fn rules_key(off: &[String], cosmetic_off: &[String], lists: &[Chosen], mine
     format!("{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
 }
 
+/// The servers the lists block outright (`||host^`, less those let through), for the shield's count.
+static BLOCK_HOSTS: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new(None);
+
+pub fn set_block_hosts(texts: &[String]) {
+    let mut yes: HashSet<String> = HashSet::new();
+    let mut no: HashSet<String> = HashSet::new();
+    for t in texts {
+        for l in t.lines() {
+            let l = l.trim();
+            let (except, rest) = match l.strip_prefix("@@") { Some(r) => (true, r), None => (false, l) };
+            let Some(r) = rest.strip_prefix("||") else { continue };
+            // The host alone, or with options that leave it a block of the whole server.
+            let (body, opts) = r.split_once('$').unwrap_or((r, ""));
+            let Some(host) = body.strip_suffix('^') else { continue };
+            if host.is_empty() || host.contains(['/', '*', '|']) || opts.split(',').any(|o| !matches!(o.trim(), "" | "third-party" | "3p" | "important" | "all")) {
+                continue;
+            }
+            if except { no.insert(host.to_ascii_lowercase()); } else { yes.insert(host.to_ascii_lowercase()); }
+        }
+    }
+    yes.retain(|h| !no.contains(h));
+    if let Ok(mut g) = BLOCK_HOSTS.write() {
+        *g = Some(yes);
+    }
+}
+
+/// Whether a request to this address goes to a server the lists block (or one under it).
+pub fn host_blocked(url: &str) -> bool {
+    let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map(|x| x.1).unwrap_or(host);
+    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let Ok(g) = BLOCK_HOSTS.read() else { return false };
+    let Some(set) = g.as_ref() else { return false };
+    let mut h = host.as_str();
+    loop {
+        if set.contains(h) {
+            return true;
+        }
+        match h.split_once('.') {
+            Some((_, up)) if up.contains('.') => h = up,
+            _ => return false,
+        }
+    }
+}
+
 /// WebKit takes 150,000 rules; this leaves room and keeps what is loaded small.
 const MAX_RULES: usize = 125_000;
 

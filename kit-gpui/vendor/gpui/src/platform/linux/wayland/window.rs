@@ -23,6 +23,7 @@ use wayland_protocols::{
     xdg::shell::client::xdg_toplevel::XdgToplevel,
 };
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
     AnyWindowHandle, Bounds, Decorations, Globals, GpuSpecs, Modifiers, Output, Pixels,
@@ -83,14 +84,16 @@ struct InProgressConfigure {
 }
 
 pub struct WaylandWindowState {
-    xdg_surface: xdg_surface::XdgSurface,
+    // Hyprshell patch: an ordinary window has these two; a layer-shell one has `layer` instead.
+    xdg_surface: Option<xdg_surface::XdgSurface>,
+    layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     acknowledged_first_configure: bool,
     pub surface: wl_surface::WlSurface,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
     appearance: WindowAppearance,
     blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
-    toplevel: xdg_toplevel::XdgToplevel,
+    toplevel: Option<xdg_toplevel::XdgToplevel>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
@@ -133,8 +136,9 @@ impl WaylandWindowState {
     pub(crate) fn new(
         handle: AnyWindowHandle,
         surface: wl_surface::WlSurface,
-        xdg_surface: xdg_surface::XdgSurface,
-        toplevel: xdg_toplevel::XdgToplevel,
+        xdg_surface: Option<xdg_surface::XdgSurface>,
+        layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+        toplevel: Option<xdg_toplevel::XdgToplevel>,
         decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
         appearance: WindowAppearance,
         viewport: Option<wp_viewport::WpViewport>,
@@ -166,6 +170,7 @@ impl WaylandWindowState {
 
         Ok(Self {
             xdg_surface,
+            layer,
             acknowledged_first_configure: false,
             surface,
             decoration,
@@ -250,11 +255,18 @@ impl Drop for WaylandWindow {
         if let Some(blur) = &state.blur {
             blur.release();
         }
-        state.toplevel.destroy();
+        if let Some(t) = &state.toplevel {
+            t.destroy();
+        }
+        if let Some(l) = &state.layer {
+            l.destroy();
+        }
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
         }
-        state.xdg_surface.destroy();
+        if let Some(x) = &state.xdg_surface {
+            x.destroy();
+        }
         state.surface.destroy();
 
         let state_ptr = self.0.clone();
@@ -289,30 +301,78 @@ impl WaylandWindow {
         parent: Option<XdgToplevel>,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let surface = globals.compositor.create_surface(&globals.qh, ());
-        let xdg_surface = globals
-            .wm_base
-            .get_xdg_surface(&surface, &globals.qh, surface.id());
-        let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
+        // Hyprshell patch: a layer-shell surface, when asked for and the compositor has it.
+        let layer = match (&params.layer_shell, &globals.layer_shell) {
+            (Some(o), Some(shell)) => {
+                use zwlr_layer_shell_v1::Layer;
+                use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+                let l = shell.get_layer_surface(
+                    &surface,
+                    None,
+                    match o.layer {
+                        crate::LayerShellLayer::Background => Layer::Background,
+                        crate::LayerShellLayer::Bottom => Layer::Bottom,
+                        crate::LayerShellLayer::Top => Layer::Top,
+                        crate::LayerShellLayer::Overlay => Layer::Overlay,
+                    },
+                    o.namespace.clone(),
+                    &globals.qh,
+                    surface.id(),
+                );
+                let mut anchor = Anchor::empty();
+                if o.anchor_top { anchor |= Anchor::Top; }
+                if o.anchor_bottom { anchor |= Anchor::Bottom; }
+                if o.anchor_left { anchor |= Anchor::Left; }
+                if o.anchor_right { anchor |= Anchor::Right; }
+                l.set_anchor(anchor);
+                // Its size, unless it is stretched between opposite edges (then the compositor's).
+                let w = if o.anchor_left && o.anchor_right { 0 } else { params.bounds.size.width.0.max(1.0) as u32 };
+                let h = if o.anchor_top && o.anchor_bottom { 0 } else { params.bounds.size.height.0.max(1.0) as u32 };
+                l.set_size(w, h);
+                l.set_margin(o.margin.0, o.margin.1, o.margin.2, o.margin.3);
+                l.set_exclusive_zone(o.exclusive_zone);
+                l.set_keyboard_interactivity(match o.keyboard {
+                    crate::LayerShellKeyboard::None => KeyboardInteractivity::None,
+                    crate::LayerShellKeyboard::Exclusive => KeyboardInteractivity::Exclusive,
+                    crate::LayerShellKeyboard::OnDemand => KeyboardInteractivity::OnDemand,
+                });
+                if o.click_through {
+                    let region = globals.compositor.create_region(&globals.qh, ());
+                    surface.set_input_region(Some(&region));
+                    region.destroy();
+                }
+                Some(l)
+            }
+            _ => None,
+        };
+        let (xdg_surface, toplevel) = if layer.is_some() {
+            (None, None)
+        } else {
+            let xdg_surface = globals
+                .wm_base
+                .get_xdg_surface(&surface, &globals.qh, surface.id());
+            let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
 
-        if params.kind == WindowKind::Floating {
-            toplevel.set_parent(parent.as_ref());
-        }
+            if params.kind == WindowKind::Floating {
+                toplevel.set_parent(parent.as_ref());
+            }
 
-        if let Some(size) = params.window_min_size {
-            toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
-        }
+            if let Some(size) = params.window_min_size {
+                toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
+            }
+            (Some(xdg_surface), Some(toplevel))
+        };
 
         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
             fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
         }
 
         // Attempt to set up window decorations based on the requested configuration
-        let decoration = globals
-            .decoration_manager
-            .as_ref()
-            .map(|decoration_manager| {
-                decoration_manager.get_toplevel_decoration(&toplevel, &globals.qh, surface.id())
-            });
+        let decoration = toplevel.as_ref().and_then(|toplevel| {
+            globals.decoration_manager.as_ref().map(|decoration_manager| {
+                decoration_manager.get_toplevel_decoration(toplevel, &globals.qh, surface.id())
+            })
+        });
 
         let viewport = globals
             .viewporter
@@ -343,6 +403,7 @@ impl WaylandWindow {
                 handle,
                 surface.clone(),
                 xdg_surface,
+                layer,
                 toplevel,
                 decoration,
                 appearance,
@@ -371,8 +432,40 @@ impl WaylandWindowStatePtr {
         self.state.borrow().surface.clone()
     }
 
-    pub fn toplevel(&self) -> xdg_toplevel::XdgToplevel {
+    pub fn toplevel(&self) -> Option<xdg_toplevel::XdgToplevel> {
         self.state.borrow().toplevel.clone()
+    }
+
+    /// Hyprshell patch: what the compositor says of a layer-shell surface: its size (then it is
+    /// drawn), or that it is gone (true: close the window).
+    pub fn handle_layer_event(&self, event: zwlr_layer_surface_v1::Event) -> bool {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
+                let first = {
+                    let mut state = self.state.borrow_mut();
+                    if let Some(l) = &state.layer {
+                        l.ack_configure(serial);
+                    }
+                    let first = !state.acknowledged_first_configure;
+                    state.acknowledged_first_configure = true;
+                    first
+                };
+                if width > 0 && height > 0 {
+                    let new = size(px(width as f32), px(height as f32));
+                    let differs = self.state.borrow().bounds.size != new;
+                    if differs || first {
+                        self.state.borrow_mut().window_bounds = Bounds { origin: Point::default(), size: new };
+                        self.resize(new);
+                    }
+                }
+                if first {
+                    self.frame();
+                }
+                false
+            }
+            zwlr_layer_surface_v1::Event::Closed => true,
+            _ => false,
+        }
     }
 
     pub fn ptr_eq(&self, other: &Self) -> bool {
@@ -448,7 +541,8 @@ impl WaylandWindowStatePtr {
                 }
             }
             let mut state = self.state.borrow_mut();
-            state.xdg_surface.ack_configure(serial);
+            let Some(xdg_surface) = state.xdg_surface.clone() else { return };
+            xdg_surface.ack_configure(serial);
 
             let window_geometry = inset_by_tiling(
                 state.bounds.map_origin(|_| px(0.0)),
@@ -458,7 +552,7 @@ impl WaylandWindowStatePtr {
             .map(|v| v.0 as i32)
             .map_size(|v| if v <= 0 { 1 } else { v });
 
-            state.xdg_surface.set_window_geometry(
+            xdg_surface.set_window_geometry(
                 window_geometry.origin.x,
                 window_geometry.origin.y,
                 window_geometry.size.width,
@@ -883,12 +977,20 @@ impl PlatformWindow for WaylandWindow {
         let state_ptr = self.0.clone();
         let dp_size = size.to_device_pixels(self.scale_factor());
 
-        state.xdg_surface.set_window_geometry(
-            state.bounds.origin.x.0 as i32,
-            state.bounds.origin.y.0 as i32,
-            dp_size.width.0,
-            dp_size.height.0,
-        );
+        // A layer-shell surface asks for the size; the compositor's answer resizes it.
+        if let Some(l) = &state.layer {
+            l.set_size(size.width.0.max(1.0) as u32, size.height.0.max(1.0) as u32);
+            state.surface.commit();
+            return;
+        }
+        if let Some(x) = &state.xdg_surface {
+            x.set_window_geometry(
+                state.bounds.origin.x.0 as i32,
+                state.bounds.origin.y.0 as i32,
+                dp_size.width.0,
+                dp_size.height.0,
+            );
+        }
 
         state
             .globals
@@ -977,12 +1079,16 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        self.borrow().toplevel.set_title(title.to_string());
+        if let Some(t) = &self.borrow().toplevel {
+            t.set_title(title.to_string());
+        }
     }
 
     fn set_app_id(&mut self, app_id: &str) {
         let mut state = self.borrow_mut();
-        state.toplevel.set_app_id(app_id.to_owned());
+        if let Some(t) = &state.toplevel {
+            t.set_app_id(app_id.to_owned());
+        }
         state.app_id = Some(app_id.to_owned());
     }
 
@@ -993,24 +1099,26 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn minimize(&self) {
-        self.borrow().toplevel.set_minimized();
+        if let Some(t) = &self.borrow().toplevel {
+            t.set_minimized();
+        }
     }
 
     fn zoom(&self) {
         let state = self.borrow();
         if !state.maximized {
-            state.toplevel.set_maximized();
+            if let Some(t) = &state.toplevel { t.set_maximized() };
         } else {
-            state.toplevel.unset_maximized();
+            if let Some(t) = &state.toplevel { t.unset_maximized() };
         }
     }
 
     fn toggle_fullscreen(&self) {
         let mut state = self.borrow_mut();
         if !state.fullscreen {
-            state.toplevel.set_fullscreen(None);
+            if let Some(t) = &state.toplevel { t.set_fullscreen(None) };
         } else {
-            state.toplevel.unset_fullscreen();
+            if let Some(t) = &state.toplevel { t.unset_fullscreen() };
         }
     }
 
@@ -1075,27 +1183,49 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        state.toplevel.show_window_menu(
-            &state.globals.seat,
-            serial,
-            position.x.0 as i32,
-            position.y.0 as i32,
-        );
+        if let Some(t) = &state.toplevel {
+            t.show_window_menu(&state.globals.seat, serial, position.x.0 as i32, position.y.0 as i32);
+        }
     }
 
     fn start_window_move(&self) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        state.toplevel._move(&state.globals.seat, serial);
+        if let Some(t) = &state.toplevel {
+            t._move(&state.globals.seat, serial);
+        }
+    }
+
+    fn set_layer_margin(&self, margin: (i32, i32, i32, i32)) {
+        let state = self.borrow();
+        if let Some(l) = &state.layer {
+            l.set_margin(margin.0, margin.1, margin.2, margin.3);
+            state.surface.commit();
+        }
+    }
+
+    fn set_layer_keyboard(&self, keyboard: crate::LayerShellKeyboard) {
+        use zwlr_layer_surface_v1::KeyboardInteractivity as K;
+        let state = self.borrow();
+        if let Some(l) = &state.layer {
+            l.set_keyboard_interactivity(match keyboard {
+                crate::LayerShellKeyboard::None => K::None,
+                crate::LayerShellKeyboard::Exclusive => K::Exclusive,
+                crate::LayerShellKeyboard::OnDemand => K::OnDemand,
+            });
+            state.surface.commit();
+        }
+    }
+
+    fn is_layer_shell(&self) -> bool {
+        self.borrow().layer.is_some()
     }
 
     fn start_window_resize(&self, edge: crate::ResizeEdge) {
         let state = self.borrow();
-        state.toplevel.resize(
-            &state.globals.seat,
-            state.client.get_serial(SerialKind::MousePress),
-            edge.to_xdg(),
-        )
+        if let Some(t) = &state.toplevel {
+            t.resize(&state.globals.seat, state.client.get_serial(SerialKind::MousePress), edge.to_xdg())
+        }
     }
 
     fn window_decorations(&self) -> Decorations {

@@ -186,68 +186,6 @@ pub fn system_fonts() -> &'static (String, String, String) {
     })
 }
 
-/// What the web processes write (their pages' console, with WebKit's own notes) comes here, through a
-/// terminal of its own in place of this process's standard error, which they inherit: the content
-/// blocker's notes of what it stopped become `Ev::Blocked`. The rest goes on to where it was going
-/// (the pages' own console only when debugging).
-fn watch_console(ev: UnboundedSender<Ev>) {
-    use std::io::{BufRead, Write};
-    use std::os::fd::FromRawFd;
-    // A terminal, not a pipe: what writes to a terminal sends each line at once (to a pipe, only
-    // when a buffer fills), so what was blocked is known while the page loads.
-    let mut fds = [0i32; 2];
-    unsafe {
-        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        if m < 0 || libc::grantpt(m) != 0 || libc::unlockpt(m) != 0 {
-            return;
-        }
-        let name = libc::ptsname(m);
-        if name.is_null() {
-            return;
-        }
-        let sl = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
-        if sl < 0 {
-            return;
-        }
-        // Lines as they are written: no echo, no "\r" added.
-        let mut tio: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(sl, &mut tio) == 0 {
-            libc::cfmakeraw(&mut tio);
-            libc::tcsetattr(sl, libc::TCSANOW, &tio);
-        }
-        fds = [m, sl];
-    }
-    let old = unsafe { libc::dup(2) };
-    if old < 0 || unsafe { libc::dup2(fds[1], 2) } < 0 {
-        return;
-    }
-    unsafe {
-        libc::close(fds[1]);
-        // Not handed on to processes started from here other than through fd 1.
-        libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(old, libc::F_SETFD, libc::FD_CLOEXEC);
-    }
-    let debug = std::env::var("BROWSER_DEBUG").is_ok();
-    let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    let mut out = unsafe { std::fs::File::from_raw_fd(old) };
-    std::thread::spawn(move || {
-        const MARK: &str = "Content blocker prevented frame displaying ";
-        for line in std::io::BufReader::new(read).split(b'\n').map_while(Result::ok) {
-            let text = String::from_utf8_lossy(&line);
-            if let Some(i) = text.find(MARK) {
-                if let Some((page, url)) = text[i + MARK.len()..].split_once(" from loading a resource from ") {
-                    let _ = ev.unbounded_send(Ev::Blocked { page: page.to_string(), url: url.trim().to_string() });
-                }
-            }
-            // The pages' own console only when debugging; everything else (the browser's own notes) as before.
-            if debug || !text.contains("CONSOLE ") {
-                let _ = out.write_all(&line);
-                let _ = out.write_all(b"\n");
-            }
-        }
-    });
-}
-
 /// Whether a page at this address may run its own JavaScript: unless it is off on its site.
 fn js_for(p: &EnginePrefs, uri: &str) -> bool {
     let h = host_of(uri);
@@ -274,8 +212,9 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     st.set_minimum_font_size(p.min_font);
     st.set_enable_webrtc(p.webrtc);
     // BROWSER_DEBUG: pages' console messages on stdout (the blocker's scriptlets say what they did).
-    // Read by watch_console: the blocker's notes of what it stopped.
-    st.set_enable_write_console_messages_to_stdout(true);
+    // Only when debugging: writing a page's console out turns what it logs into text, which runs
+    // the page's own code (a trap sites use to tell whether the console is open).
+    st.set_enable_write_console_messages_to_stdout(std::env::var("BROWSER_DEBUG").is_ok());
     st.set_enable_webgl(p.webgl);
     if !p.user_agent.is_empty() {
         st.set_user_agent(Some(&p.user_agent));
@@ -364,7 +303,8 @@ pub enum Ev {
     Reader { id: u64, json: String },
     /// The blocker is ready (or its rules were refused).
     Blocker { ok: bool, note: String },
-    /// The blocker stopped a request (`url`) from a frame showing `page`.
+    /// Something of a page showing `page` failed to load (`url`): the blocker's, if its server is one
+    /// the lists block.
     Blocked { page: String, url: String },
     /// The pointer's shape the page asks for over what is under it (a CSS cursor name: "pointer", "text"…).
     Cursor { id: u64, name: String },
@@ -500,7 +440,6 @@ struct Host {
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
     let (tx, rx) = unbounded::<Cmd>();
     let (ev_tx, ev_rx) = unbounded::<Ev>();
-    watch_console(ev_tx.clone());
     let slots: Arc<Mutex<HashMap<u64, Slot>>> = Arc::new(Mutex::new(HashMap::new()));
     let slots2 = slots.clone();
     std::thread::spawn(move || {
@@ -563,6 +502,19 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                         }
                         _ => {}
                     }
+                });
+            }
+            // What failed to load on a page, for the blocker's count (in a world of its own).
+            {
+                let ucm = host.ucm.clone();
+                ucm.add_script(&wk::UserScript::for_world(include_str!("blocked.js"), wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, "hs-blk", &[], &[]));
+                ucm.register_script_message_handler("hsBlk", Some("hs-blk"));
+                let h = host.clone();
+                ucm.connect_script_message_received(Some("hsBlk"), move |_m, value| {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&value.to_str()) else { return };
+                    let url = v["url"].as_str().unwrap_or("").to_string();
+                    let page = v["href"].as_str().unwrap_or("").to_string();
+                    let _ = h.ev.unbounded_send(Ev::Blocked { page, url });
                 });
             }
             // What pages play, for the desktop's media controls: a script in the page's own world (it

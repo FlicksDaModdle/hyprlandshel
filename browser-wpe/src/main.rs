@@ -1561,6 +1561,9 @@ impl Browser {
                 }
             }
             Ev::Blocked { page, url } => {
+                if !adblock::host_blocked(&url) {
+                    return;
+                }
                 let mut mine = false;
                 for t in self.tabs.iter_mut().filter(|t| t.uri == page) {
                     if t.blocked.len() < 2000 {
@@ -2651,6 +2654,10 @@ impl Browser {
             let mine = adblock::my_filters();
             if !mine.is_empty() {
                 texts.push((false, mine.join("\n")));
+            }
+            {
+                let plain: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+                adblock::set_block_hosts(&plain);
             }
             // What the rules were last made from (the lists, your filters, the sites that are left
             // alone): a change makes them again.

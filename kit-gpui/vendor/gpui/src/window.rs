@@ -972,6 +972,7 @@ impl Window {
             window_decorations,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             tabbing_identifier,
+            layer_shell,
         } = options;
 
         let bounds = window_bounds
@@ -992,6 +993,7 @@ impl Window {
                 window_min_size,
                 #[cfg(target_os = "macos")]
                 tabbing_identifier,
+                layer_shell,
             },
         )?;
 
@@ -1778,6 +1780,22 @@ impl Window {
     /// Events may not be received during a move operation.
     pub fn start_window_move(&self) {
         self.platform_window.start_window_move()
+    }
+
+    /// Hyprshell patch: a layer-shell window's distance from the edges it is held to (top, right,
+    /// bottom, left): how it is moved.
+    pub fn set_layer_margin(&self, margin: (i32, i32, i32, i32)) {
+        self.platform_window.set_layer_margin(margin)
+    }
+
+    /// Hyprshell patch: what a layer-shell window's keys do.
+    pub fn set_layer_keyboard(&self, keyboard: crate::LayerShellKeyboard) {
+        self.platform_window.set_layer_keyboard(keyboard)
+    }
+
+    /// Hyprshell patch: whether the window is a layer-shell surface (the compositor had the protocol).
+    pub fn is_layer_shell(&self) -> bool {
+        self.platform_window.is_layer_shell()
     }
 
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)

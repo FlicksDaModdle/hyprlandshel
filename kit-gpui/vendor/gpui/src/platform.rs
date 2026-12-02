@@ -544,6 +544,14 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         Decorations::Server
     }
     fn set_app_id(&mut self, _app_id: &str) {}
+    /// A layer-shell surface: its distance from the edges it is held to (top, right, bottom, left).
+    fn set_layer_margin(&self, _margin: (i32, i32, i32, i32)) {}
+    /// A layer-shell surface: what its keys do.
+    fn set_layer_keyboard(&self, _keyboard: LayerShellKeyboard) {}
+    /// Whether this is a layer-shell surface (the compositor had it).
+    fn is_layer_shell(&self) -> bool {
+        false
+    }
     fn map_window(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -1137,6 +1145,62 @@ pub struct WindowOptions {
 
     /// Tab group name, allows opening the window as a native tab on macOS 10.12+. Windows with the same tabbing identifier will be grouped together.
     pub tabbing_identifier: Option<String>,
+
+    /// Hyprshell patch: a layer-shell surface (wlr-layer-shell) rather than an ordinary window, on
+    /// Wayland compositors that have it (Hyprland, Sway, wlroots): it sits in a layer over or under
+    /// every window, on every workspace, placed by its anchors and margins. Elsewhere, an ordinary window.
+    pub layer_shell: Option<LayerShellOptions>,
+}
+
+/// Which layer a layer-shell surface is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayerShellLayer {
+    /// Under the windows, the wallpaper's.
+    Background,
+    /// Under the windows.
+    Bottom,
+    /// Over the windows (a bar, a picture-in-picture video).
+    #[default]
+    Top,
+    /// Over everything, fullscreen windows too.
+    Overlay,
+}
+
+/// What the keyboard does with a layer-shell surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayerShellKeyboard {
+    /// Never its keys.
+    #[default]
+    None,
+    /// All the keys while it is there.
+    Exclusive,
+    /// Its keys when it is clicked, as an ordinary window.
+    OnDemand,
+}
+
+/// A layer-shell surface: its layer, the edges it is held to, its distance from them, its keys.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LayerShellOptions {
+    /// What the compositor knows it as (for its rules).
+    pub namespace: String,
+    /// The layer it is in.
+    pub layer: LayerShellLayer,
+    /// Held to the top edge (none of the four: centred).
+    pub anchor_top: bool,
+    /// Held to the bottom edge.
+    pub anchor_bottom: bool,
+    /// Held to the left edge.
+    pub anchor_left: bool,
+    /// Held to the right edge.
+    pub anchor_right: bool,
+    /// From the edges it is held to: top, right, bottom, left.
+    pub margin: (i32, i32, i32, i32),
+    /// What its keys do.
+    pub keyboard: LayerShellKeyboard,
+    /// Room kept for it at its edge (-1: it overlaps everything, 0: it moves aside for nothing).
+    pub exclusive_zone: i32,
+    /// The pointer goes through it to what is under it (it takes no clicks).
+    pub click_through: bool,
 }
 
 /// The variables that can be configured when creating a new window
@@ -1186,6 +1250,9 @@ pub(crate) struct WindowParams {
     pub window_min_size: Option<Size<Pixels>>,
     #[cfg(target_os = "macos")]
     pub tabbing_identifier: Option<String>,
+
+    #[cfg_attr(not(feature = "wayland"), allow(dead_code))]
+    pub layer_shell: Option<LayerShellOptions>,
 }
 
 /// Represents the status of how a window should be opened.
@@ -1244,6 +1311,7 @@ impl Default for WindowOptions {
             window_min_size: None,
             window_decorations: None,
             tabbing_identifier: None,
+            layer_shell: None,
         }
     }
 }
