@@ -15,6 +15,8 @@ pub struct Item {
     pub url: String,
     pub title: String,
     pub folder: String,
+    /// Typed in the address bar, opens it ("%s" in its address is what follows the keyword).
+    pub keyword: String,
 }
 
 #[derive(Clone, Debug)]
@@ -64,7 +66,7 @@ impl Bookmarks {
             if !b.folders.contains(&folder) {
                 b.folders.push(folder.clone());
             }
-            b.items.push(Item { url: url.to_string(), title: e["title"].as_str().unwrap_or("").to_string(), folder });
+            b.items.push(Item { url: url.to_string(), title: e["title"].as_str().unwrap_or("").to_string(), folder, keyword: e["keyword"].as_str().unwrap_or("").to_string() });
         }
         b
     }
@@ -74,7 +76,7 @@ impl Bookmarks {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let v = json!({ "folders": self.folders, "items": self.items.iter().map(|i| json!({ "url": i.url, "title": i.title, "folder": i.folder })).collect::<Vec<_>>() });
+        let v = json!({ "folders": self.folders, "items": self.items.iter().map(|i| json!({ "url": i.url, "title": i.title, "folder": i.folder, "keyword": i.keyword })).collect::<Vec<_>>() });
         let _ = std::fs::write(p, v.to_string());
     }
 
@@ -91,6 +93,22 @@ impl Bookmarks {
         self.items.iter().map(|i| (i.url.clone(), i.title.clone())).collect()
     }
 
+    /// The bookmark a keyword opens.
+    pub fn by_keyword(&self, kw: &str) -> Option<&Item> {
+        let kw = kw.trim().to_lowercase();
+        if kw.is_empty() {
+            return None;
+        }
+        self.items.iter().find(|i| i.keyword.to_lowercase() == kw)
+    }
+
+    pub fn set_keyword(&mut self, index: usize, kw: &str) {
+        if let Some(i) = self.items.get_mut(index) {
+            i.keyword = kw.trim().to_string();
+        }
+        self.save();
+    }
+
     /// What is in the bar.
     pub fn favorites(&self) -> Vec<Item> {
         self.items.iter().filter(|i| i.folder == FAVORITES).cloned().collect()
@@ -101,7 +119,7 @@ impl Bookmarks {
             self.items[i].title = title.to_string();
             self.items[i].folder = folder.to_string();
         } else {
-            self.items.push(Item { url: url.to_string(), title: title.to_string(), folder: folder.to_string() });
+            self.items.push(Item { url: url.to_string(), title: title.to_string(), folder: folder.to_string(), keyword: String::new() });
         }
         if !self.folders.iter().any(|f| f == folder) {
             self.folders.push(folder.to_string());
@@ -245,7 +263,7 @@ impl Bookmarks {
                     if !self.folders.contains(&folder) {
                         self.folders.push(folder.clone());
                     }
-                    self.items.push(Item { url, title: label, folder });
+                    self.items.push(Item { url, title: label, folder, keyword: String::new() });
                     added += 1;
                 }
             }

@@ -322,6 +322,8 @@ struct Browser {
     bookmarks: bookmarks::Bookmarks,
     /// A bookmark's right-click menu: which, and where.
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
+    /// The bookmarks bar's own menu (a right click on it, not on a bookmark).
+    bar_menu: Option<gpui::Point<Pixels>>,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
     pw_pop: Option<passwords_ui::PwPop>,
@@ -341,6 +343,7 @@ struct Browser {
     want_pdf_focus: bool,
     bm_pop: Option<bookmarks_ui::BmPop>,
     bm_edit: Option<bookmarks_ui::BmEdit>,
+    bm_form: Option<bookmarks_ui::BmForm>,
     bm_open: bool,
     bm_search: Entity<TextInput>,
     bm_new_folder: Entity<TextInput>,
@@ -498,6 +501,7 @@ impl Browser {
             dl_search,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
+            bar_menu: None,
             pdfs: HashMap::new(),
             pw_until: None,
             pw_pop: None,
@@ -517,6 +521,7 @@ impl Browser {
             want_pdf_focus: false,
             bm_pop: None,
             bm_edit: None,
+            bm_form: None,
             bm_open: false,
             bm_search,
             bm_new_folder,
@@ -996,6 +1001,10 @@ impl Browser {
     }
 
     fn new_tab_in(&mut self, url: Option<String>, private: bool, cx: &mut Context<Self>) {
+        // A bookmarklet has no page of its own: it runs on the one in view.
+        if let Some(u) = url.as_ref().filter(|u| u.starts_with("javascript:")) {
+            return self.run_bookmarklet(&u.clone(), cx);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let b = self.page_bounds.get();
@@ -1541,6 +1550,14 @@ impl Browser {
         if !ql.is_empty() {
             let url = web::normalize(&q);
             let searching = web::is_search(&url);
+            // A bookmark's keyword (and what follows it, for its "%s") opens it.
+            let mut words = q.trim().splitn(2, char::is_whitespace);
+            let (kw, rest) = (words.next().unwrap_or(""), words.next().unwrap_or("").trim());
+            if let Some(it) = self.bookmarks.by_keyword(kw) {
+                let to = if it.url.contains("%s") { it.url.replace("%s", &glib::uri_escape_string(rest, None::<&str>, false)) } else { it.url.clone() };
+                let name = if it.title.is_empty() { web::split_uri(&it.url).0 } else { it.title.clone() };
+                out.push(Sugg { label: if rest.is_empty() { name } else { format!("{name}: {rest}") }, sub: format!("Keyword “{}”", it.keyword), act: Act::Go(to) });
+            }
             out.push(Sugg { label: if searching { format!("Search for “{}”", q.trim()) } else { format!("Go to {}", web::split_uri(&url).0) }, sub: if searching { self.prefs.search_name() } else { url.clone() }, act: Act::Go(url) });
         }
         for t in &self.tabs {
@@ -1661,6 +1678,22 @@ impl Browser {
         for p in files {
             self.new_tab(Some(format!("file://{}", p.to_string_lossy())), cx);
         }
+    }
+
+    /// A bookmarklet: its script, run on the page in view (as if it were the page's own).
+    fn run_bookmarklet(&mut self, u: &str, cx: &mut Context<Self>) {
+        let id = self.current;
+        let web_page = self.tabs.iter().any(|t| t.id == id && !t.internal && !t.pdf && !web::is_newtab(&t.uri) && !t.uri.is_empty());
+        if !web_page {
+            self.say("Bookmarklets run on a web page", cx);
+            return;
+        }
+        let code = &u["javascript:".len()..];
+        let code = glib::uri_unescape_string(code, None::<&str>).map(|g| g.to_string()).unwrap_or_else(|| code.to_string());
+        self.engine.send(Cmd::RunJs(id, code));
+        self.editing = false;
+        self.want_page = true;
+        cx.notify();
     }
 
     /// The page as it is, with its pictures and styles, in one file in Downloads (named after its
@@ -1789,6 +1822,9 @@ impl Browser {
     }
 
     fn go_current(&mut self, u: String, cx: &mut Context<Self>) {
+        if u.starts_with("javascript:") {
+            return self.run_bookmarklet(&u, cx);
+        }
         if self.tabs.iter().any(|t| t.id == self.current && t.internal) {
             self.new_tab(Some(u), cx);
         } else {
@@ -2759,7 +2795,14 @@ impl Browser {
         if h < 1.0 {
             return div().into_any_element();
         }
-        let mut row = div().h(px(30.0)).flex().items_center().gap(px(2.0)).px(px(8.0));
+        let mut row = div().id("bkbar").h(px(30.0)).flex().items_center().gap(px(2.0)).px(px(8.0))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _w, cx| {
+                if b.bk_menu.is_none() {
+                    b.editing = false;
+                    b.bar_menu = Some(e.position);
+                    cx.notify();
+                }
+            }));
         for (i, item) in favs.into_iter().enumerate() {
             let (url, title) = (item.url, item.title);
             let u3 = url.clone();
@@ -2786,6 +2829,7 @@ impl Browser {
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
                         b.editing = false; b.bk_menu = Some((u3.clone(), e.position));
+                        cx.stop_propagation();
                         cx.notify();
                     }))
                     .child(self.site_icon(&url, 14.0, 4.0, initial, 8.5, false))
@@ -3192,7 +3236,7 @@ impl Browser {
                                 if !on {
                                     return;
                                 }
-                                b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.eng_menu = false;
+                                b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false;
                                 go(b, id, cx);
                                 cx.notify();
                             }))
@@ -3200,6 +3244,11 @@ impl Browser {
                     );
                 }
                 m = m.child(row);
+                continue;
+            }
+            // A row starting "~" is there but can't be used now.
+            if let Some(l) = label.strip_prefix('~') {
+                m = m.child(div().h(px(36.0)).px(px(14.0)).flex().items_center().text_size(px(13.5)).text_color(with_alpha(t.ink3, 0.75)).child(l.to_string()));
                 continue;
             }
             let hid: SharedString = format!("{prefix}{i}").into();
@@ -3215,15 +3264,15 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.menu = None;
                         b.gear = false;
-                        b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.eng_menu = false;
+                        b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false;
                         run(b, cx);
                     }))
                     .child(label),
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -3391,6 +3440,21 @@ impl Browser {
             cx.notify();
             return;
         }
+        if key == "tab" && self.bm_form.is_some() {
+            if let Some(f) = self.bm_form.as_mut() {
+                let order: &[u8] = if f.creating { &[0, 1, 3, 2] } else { &[0, 1, 2] };
+                let at = f.focus.and_then(|x| order.iter().position(|o| *o == x)).unwrap_or(0);
+                let n = order.len();
+                let next = if e.keystroke.modifiers.shift { (at + n - 1) % n } else { (at + 1) % n };
+                f.want = Some(order[next]);
+            }
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.bm_form.is_some() {
+            self.close_bm_form(cx);
+            return;
+        }
         if key == "escape" && self.bm_pop.is_some() {
             self.close_bookmark_pop(true, cx);
             return;
@@ -3468,7 +3532,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.ov_open || self.bm_open || self.bm_pop.is_some() || self.pw_open || self.pw_gate.is_some() {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.ov_open || self.bm_open || self.bm_pop.is_some() || self.bm_form.is_some() || self.pw_open || self.pw_gate.is_some() {
             return;
         }
         if ctrl && !alt {
@@ -3530,6 +3594,13 @@ impl Render for Browser {
             if let Some(h) = h {
                 window.focus(&h);
             }
+        }
+        if let Some(f) = self.bm_form.as_mut() {
+            let fields = [f.name.read(cx).focus_handle.clone(), f.url.read(cx).focus_handle.clone(), f.keyword.read(cx).focus_handle.clone(), f.new_folder.read(cx).focus_handle.clone()];
+            if let Some(i) = f.want.take() {
+                window.focus(&fields[i as usize]);
+            }
+            f.focus = fields.iter().position(|h| h.is_focused(window)).map(|i| i as u8);
         }
         if self.want_bm_focus {
             self.want_bm_focus = false;
@@ -3965,16 +4036,55 @@ impl Render for Browser {
         if self.bm_pop.is_some() {
             overlays.push(self.bookmark_pop_view(ww, cx));
         }
+        if self.bm_form.is_some() {
+            overlays.push(self.bm_form_view(ww, wh, cx));
+        }
         if self.pw_pop.is_some() {
             overlays.push(self.pw_pop_view(ww, cx));
         }
-        if let Some((url, pos)) = self.bk_menu.clone() {
-            let (u1, u2) = (url.clone(), url);
-            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
-                ("Open in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))),
-                ("Remove bookmark".into(), Box::new(move |b, cx| { b.bookmarks.remove(&u2); cx.notify(); })),
-            ];
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "bm_", cx));
+        // A bookmark's menu, and the bar's (as Firefox has them).
+        if self.bk_menu.is_some() || self.bar_menu.is_some() {
+            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
+            let clip = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace));
+            let mut rows: Vec<Row> = vec![];
+            let pos = if let Some((url, pos)) = self.bk_menu.clone() {
+                let (u1, u2, u3, u4, u5, u6) = (url.clone(), url.clone(), url.clone(), url.clone(), url.clone(), url.clone());
+                rows.push(("Open in new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))));
+                rows.push(("Open in new private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(u2.clone()), cx))));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                rows.push(("Edit bookmark…".into(), Box::new(move |b, cx| b.open_bm_form(Some(&u3), "", "", cx))));
+                rows.push(("Delete bookmark".into(), Box::new(move |b, cx| { b.bookmarks.remove(&u4); cx.notify(); })));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                rows.push(("Cut".into(), Box::new(move |b, cx| { cx.write_to_clipboard(gpui::ClipboardItem::new_string(u5.clone())); b.bookmarks.remove(&u5); cx.notify(); })));
+                rows.push(("Copy".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u6.clone())))));
+                pos
+            } else {
+                let favs: Vec<String> = self.bookmarks.favorites().into_iter().map(|i| i.url).collect();
+                rows.push((format!("{}Open all bookmarks", if favs.is_empty() { "~" } else { "" }), Box::new(move |b, cx| { for u in &favs { b.new_tab(Some(u.clone()), cx); } })));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                self.bar_menu.unwrap_or_default()
+            };
+            // Paste: an address on the clipboard, as a bookmark on the bar.
+            match clip {
+                Some(u) => rows.push(("Paste".into(), Box::new(move |b, cx| { let title = web::split_uri(&u).0; b.bookmarks.add(&u, &title, crate::bookmarks::FAVORITES); cx.notify(); }))),
+                None => rows.push(("~Paste".into(), Box::new(|_b, _cx| {}))),
+            }
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            let can_mark = self.cur().is_some_and(|x| !x.internal && !web::is_newtab(&x.uri) && !x.uri.is_empty());
+            // A new one: this page's address and name to start with (or nothing, on a page of our own).
+            rows.push(("Add bookmark…".into(), Box::new(move |b, cx| {
+                let (uri, title) = if can_mark { b.cur().map(|x| (x.uri.clone(), x.title.clone())).unwrap_or_default() } else { Default::default() };
+                let uri = if b.bookmarks.has(&uri) { String::new() } else { uri };
+                let title = if uri.is_empty() { String::new() } else { title };
+                b.open_bm_form(None, &uri, &title, cx);
+            })));
+            rows.push(("Add folder…".into(), Box::new(|b, cx| { b.bm_open = true; b.bm_creating = true; b.want_bm_focus = true; cx.notify(); })));
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            rows.push(("Hide the bookmarks bar".into(), Box::new(|b, cx| b.set_prefs(|p| p.bookmarks_bar = false, cx))));
+            rows.push(("Manage bookmarks".into(), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })));
+            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 * 36.0 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 13.0 + 24.0;
+            let y = f32::from(pos.y).min(wh - n).max(8.0);
+            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 262.0), y, "bm_", cx));
         }
         if self.gear {
             overlays.push(self.hamburger(ww, cx));
