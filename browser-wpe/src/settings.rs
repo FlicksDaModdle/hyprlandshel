@@ -617,6 +617,9 @@ impl Browser {
 
         // General.
         let start = self.s_choice("g_start", &pills(&["Last session", "Home page", "New tab"], p.on_start as usize), cx, |p, i| p.on_start = i as u8);
+        const SLEEP: [u32; 5] = [0, 15, 30, 60, 120];
+        let cur_sleep = SLEEP.iter().position(|m| *m == p.sleep_after).unwrap_or(2);
+        let sleep = self.s_choice("g_sleep", &pills(&["Never", "After 15 minutes", "After 30 minutes", "After an hour", "After two hours"], cur_sleep), cx, |p, i| p.sleep_after = SLEEP[i]);
         let newtab = self.s_choice("g_newtab", &pills(&["Start page", "Home page", "Blank"], p.new_tab as usize), cx, |p, i| p.new_tab = i as u8);
         let layout = self.layout;
         let lay = {
@@ -637,6 +640,7 @@ impl Browser {
         if pg == 0 { page = page.child(self.s_section("General", vec![
             self.s_row("When the browser opens", "", start),
             self.s_row("New tabs open with", "", newtab),
+            self.s_row("Put unused tabs to sleep", "A tab you haven't looked at stops running and frees its memory; it loads again when you go back to it. Never pinned tabs, ones playing sound, or private ones", sleep),
             self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
             self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
         ])); }

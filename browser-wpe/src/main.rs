@@ -21,6 +21,7 @@ mod prefs;
 mod remote;
 mod settings;
 mod siteinfo;
+mod tabs_ui;
 mod sites;
 mod web;
 
@@ -163,6 +164,8 @@ struct Tab {
     private: bool,
     id: u64,
     pinned: bool,
+    /// Last brought forward (or left): a tab out of sight long enough is put to sleep.
+    seen: std::time::Instant,
     crashed: bool,
     /// Not started yet (restored from last time): nothing runs until it is first shown.
     lazy: bool,
@@ -198,7 +201,12 @@ struct Browser {
     tabs: Vec<Tab>,
     current: u64,
     next_id: u64,
-    closed: Vec<String>,
+    /// Tabs closed, newest last: address, title, when.
+    closed: Vec<(String, String, u64)>,
+    /// The overview of every tab, with its search.
+    ov_open: bool,
+    ov_search: Entity<TextInput>,
+    want_ov_focus: bool,
     address: Entity<TextInput>,
     editing: bool,
     sel: usize,
@@ -413,6 +421,7 @@ impl Browser {
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
         let h_search = cx.new(|cx| TextInput::new(cx, "Search history", theme.ink, theme.ink3, theme.accent, 13.0));
+        let ov_search = cx.new(|cx| TextInput::new(cx, "Search tabs", theme.ink, theme.ink3, theme.accent, 13.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let prefs = prefs::Prefs::load();
         let (media_tx, mut media_rx) = futures::channel::mpsc::unbounded::<mpris::Ask>();
@@ -500,6 +509,9 @@ impl Browser {
             current: 0,
             next_id: 1,
             closed: vec![],
+            ov_open: false,
+            ov_search,
+            want_ov_focus: false,
             address,
             editing: false,
             sel: 0,
@@ -571,6 +583,7 @@ impl Browser {
             cx.background_executor().timer(Duration::from_millis(1000)).await;
             let ok = this.update(cx, |b: &mut Browser, cx| {
                 b.media_tick();
+                b.sleep_tick(cx);
                 let s = theme::modified();
                 if s != b.theme_stamp {
                     b.theme_stamp = s;
@@ -669,6 +682,12 @@ impl Browser {
             .detach();
         }
         cx.subscribe(&self.bm_search, |_b: &mut Browser, _i, _ev: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&self.ov_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&self.h_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 cx.notify();
@@ -835,7 +854,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
     }
 
     /// Start a tab that was waiting.
@@ -867,7 +886,7 @@ impl Browser {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
         self.select(id, cx);
     }
 
@@ -883,7 +902,7 @@ impl Browser {
         let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
         self.select(id, cx);
     }
 
@@ -911,7 +930,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))) });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -928,6 +947,10 @@ impl Browser {
             self.engine.send(Cmd::Visible(old, false));
         }
         self.current = id;
+        let now = std::time::Instant::now();
+        for t in self.tabs.iter_mut().filter(|t| t.id == id || t.id == old) {
+            t.seen = now;
+        }
         self.settings_open = self.tabs.iter().any(|t| t.id == id && t.internal && !t.pdf && t.page == 0);
         let page = self.tabs.iter().find(|t| t.id == id).map(|t| t.page).unwrap_or(0);
         self.pw_open = page == 1;
@@ -963,7 +986,11 @@ impl Browser {
         }
         if !web::is_newtab(&t.uri) {
             if !t.private {
-                self.closed.push(t.uri.clone());
+                self.closed.retain(|(u, _, _)| *u != t.uri);
+                self.closed.push((t.uri.clone(), t.title.clone(), now_secs()));
+                if self.closed.len() > 25 {
+                    self.closed.remove(0);
+                }
             }
         }
         if let Some((old, _, _)) = t.image {
@@ -1240,7 +1267,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))) });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -2723,7 +2750,8 @@ impl Browser {
         let items: Vec<It> = vec![
             It::Row("plus", "New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("shield", "New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
-            It::Row("refresh", "Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("refresh", "Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| b.reopen_closed(cx))),
+            It::Row("grid", "All tabs".into(), self.keymap.hint("tab_overview"), Box::new(|b, cx| b.open_overview(cx))),
             It::Row("key", "Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
             It::Row("download", "Downloads".into(), self.keymap.hint("downloads_page"), Box::new(|b, cx| b.open_page_tab(2, cx))),
             It::Row("list", "Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
@@ -2859,11 +2887,11 @@ impl Browser {
                 self.new_tab(None, cx);
                 self.open_palette("", window, cx);
             }
-            "reopen_tab" => {
-                if let Some(u) = self.closed.pop() {
-                    self.new_tab(Some(u), cx);
-                }
+            "reopen_tab" => self.reopen_closed(cx),
+            "tab_overview" => {
+                if self.ov_open { self.close_overview(cx) } else { self.open_overview(cx) }
             }
+            "close_duplicates" => self.close_duplicates(cx),
             "new_private_tab" => {
                 self.new_private_tab(None, cx);
                 self.open_palette("", window, cx);
@@ -2963,7 +2991,7 @@ impl Browser {
             cx.notify();
             return;
         }
-        if self.pdf_current() && !self.editing && self.dialog.is_none() && !self.bm_open && !self.history_open && self.bm_pop.is_none() && !self.dl_open && !self.site_open {
+        if self.pdf_current() && !self.editing && self.dialog.is_none() && !self.bm_open && !self.history_open && !self.ov_open && self.bm_pop.is_none() && !self.dl_open && !self.site_open {
             let find_focused = self.pdfs.get(&id).is_some_and(|p| p.find_open);
             if (find_focused && key == "escape") || self.focus.is_focused(window) {
                 if self.pdf_key(key, ctrl, shift, window, cx) {
@@ -3003,6 +3031,10 @@ impl Browser {
         if key == "escape" && self.bm_open {
             if self.bm_edit.is_some() { self.bm_edit = None; } else if self.bm_creating { self.bm_creating = false; self.bm_renaming = None; } else { self.bm_open = false; self.want_page = true; }
             cx.notify();
+            return;
+        }
+        if key == "escape" && self.ov_open {
+            self.close_overview(cx);
             return;
         }
         if key == "escape" && self.history_open {
@@ -3064,7 +3096,7 @@ impl Browser {
             return;
         }
         // Anything else is for the page, when it has the keyboard.
-        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.bm_open || self.bm_pop.is_some() || self.pw_open || self.pw_gate.is_some() {
+        if self.editing || !self.focus.is_focused(window) || self.dialog.is_some() || self.settings_open || self.history_open || self.ov_open || self.bm_open || self.bm_pop.is_some() || self.pw_open || self.pw_gate.is_some() {
             return;
         }
         if ctrl && !alt {
@@ -3141,6 +3173,10 @@ impl Render for Browser {
             if let Some(h) = h {
                 window.focus(&h);
             }
+        }
+        if self.want_ov_focus {
+            self.want_ov_focus = false;
+            window.focus(&self.ov_search.read(cx).focus_handle.clone());
         }
         if self.want_history_focus {
             self.want_history_focus = false;
@@ -3292,6 +3328,9 @@ impl Render for Browser {
         }
         if self.history_open {
             page_overlays.push(self.history_view(cx));
+        }
+        if self.ov_open {
+            page_overlays.push(self.overview_view(cx));
         }
         if self.bm_open {
             page_overlays.push(self.bookmarks_view(cx));
@@ -3501,6 +3540,7 @@ impl Render for Browser {
                 (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
                 ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
                 ("Close other tabs".into(), Box::new(move |b, cx| b.close_others(id, cx))),
+                ("Close duplicate tabs".into(), Box::new(move |b, cx| b.close_duplicates(cx))),
                 ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
             ];
             overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));

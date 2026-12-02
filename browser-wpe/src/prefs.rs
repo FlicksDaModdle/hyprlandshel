@@ -32,6 +32,8 @@ pub struct Prefs {
     pub new_tab: u8,
     /// 0 what was open, 1 the home page, 2 a new tab
     pub on_start: u8,
+    /// Tabs not looked at for this many minutes are put to sleep (0: never).
+    pub sleep_after: u32,
     pub downloads: String,
     /// 0 follow the system, 1 light, 2 dark
     pub page_theme: u8,
@@ -85,6 +87,7 @@ impl Default for Prefs {
             homepage: String::new(),
             new_tab: 0,
             on_start: 0,
+            sleep_after: 30,
             downloads: String::new(),
             page_theme: 0,
             zoom: 100,
@@ -137,6 +140,7 @@ impl Prefs {
             homepage: s("homepage", ""),
             new_tab: n("newTab", 0).min(2) as u8,
             on_start: n("onStart", 0).min(2) as u8,
+            sleep_after: n("sleepAfter", 30).min(24 * 60) as u32,
             downloads: s("downloads", ""),
             page_theme: n("pageTheme", 0).min(2) as u8,
             zoom: n("zoom", 100).clamp(50, 300) as u32,
@@ -176,7 +180,7 @@ impl Prefs {
         }
         let v = json!({
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
-            "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "downloads": self.downloads,
+            "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "sleepAfter": self.sleep_after, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
             "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off, "stripTracking": self.strip_tracking,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
