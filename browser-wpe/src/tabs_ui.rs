@@ -89,11 +89,11 @@ impl Browser {
         let t = self.theme;
         let q = self.ov_search.read(cx).text().trim().to_lowercase();
         let hit = |title: &str, uri: &str| q.is_empty() || title.to_lowercase().contains(&q) || uri.to_lowercase().contains(&q);
-        let rows: Vec<(u64, String, String, bool, bool, bool, bool, Option<gpui::Rgba>)> = self
+        let rows: Vec<(u64, String, String, bool, bool, bool, bool, Option<u32>)> = self
             .tabs
             .iter()
             .filter(|x| hit(&x.title, &x.uri))
-            .map(|x| (x.id, x.title.clone(), x.uri.clone(), x.pinned, x.lazy, x.audio && !x.muted, x.private, None))
+            .map(|x| (x.id, x.title.clone(), x.uri.clone(), x.pinned, x.lazy, x.audio && !x.muted, x.private, x.group))
             .collect();
         let images: std::collections::HashMap<u64, (std::sync::Arc<gpui::RenderImage>, u32, u32)> = self.tabs.iter().filter_map(|x| x.image.clone().map(|i| (x.id, i))).collect();
         let dups = self.duplicates().len();
@@ -138,7 +138,7 @@ impl Browser {
         }
         // The grid: as many columns as fit.
         let mut grid = div().flex().flex_wrap().gap(px(14.0));
-        for (id, title, uri, pinned, lazy, playing, private, _) in rows {
+        for (id, title, uri, pinned, lazy, playing, private, group) in rows {
             let cid: SharedString = format!("ov{id}").into();
             let xid: SharedString = format!("ovx{id}").into();
             let (cid2, xid2) = (cid.clone(), xid.clone());
@@ -170,6 +170,14 @@ impl Browser {
             if private { badges = badges.child(badge("shield", "Private")); }
             if playing { badges = badges.child(badge("volume", "Playing")); }
             if lazy { badges = badges.child(badge("moon", "Asleep")); }
+            if let Some(g) = group.and_then(|g| self.group(g)).cloned() {
+                let name = self.group_label(g.id);
+                badges = badges.child(
+                    div().h(px(22.0)).px(px(8.0)).rounded_full().bg(t.dialog).border_1().border_color(crate::groups::color(g.color)).flex().items_center().gap(px(5.0))
+                        .child(div().size(px(8.0)).rounded_full().bg(crate::groups::color(g.color)))
+                        .child(div().max_w(px(110.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(t.ink).child(name)),
+                );
+            }
             let close = div().id(xid).absolute().right(px(8.0)).top(px(8.0)).size(px(24.0)).rounded_full().flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                 .bg(if xover { t.sel } else { t.dialog }).border_1().border_color(t.edge).opacity(if over { 1.0 } else { 0.0 })
                 .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &gpui::MouseDownEvent, _w, cx| cx.stop_propagation()))
@@ -205,6 +213,54 @@ impl Browser {
             );
         }
         page = page.child(grid);
+
+        // Groups closed, kept to open again.
+        let kept: Vec<(usize, String, u8, usize)> = self.saved_groups.iter().enumerate()
+            .filter(|(_, g)| q.is_empty() || g.name.to_lowercase().contains(&q) || g.tabs.iter().any(|(u, ti)| hit(ti, u)))
+            .map(|(i, g)| (i, if g.name.is_empty() { format!("{} group", crate::groups::COLORS[g.color as usize % crate::groups::COLORS.len()].0) } else { g.name.clone() }, g.color, g.tabs.len()))
+            .collect();
+        if !kept.is_empty() {
+            page = page.child(div().pt(px(10.0)).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink3).child("CLOSED GROUPS"));
+            let mut list = div().flex().flex_wrap().gap(px(8.0));
+            for (i, name, color, n) in kept {
+                let gid: SharedString = format!("ovg{i}").into();
+                let fid: SharedString = format!("ovgf{i}").into();
+                let (gid2, fid2) = (gid.clone(), fid.clone());
+                let over = self.hov(&gid) || self.hov(&fid);
+                let fover = self.hov(&fid);
+                list = list.child(
+                    div().id(gid).h(px(38.0)).pl(px(12.0)).pr(px(6.0)).rounded_full().flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+                        .bg(if over { t.sel } else { t.hover }).border_1().border_color(t.edge)
+                        .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                            if *h { b.hovered = Some(gid2.to_string()) } else if b.hovered.as_deref() == Some(gid2.as_ref()) { b.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { b.ov_open = false; b.reopen_group(i, cx); }))
+                        .child(div().size(px(10.0)).rounded_full().bg(crate::groups::color(color)))
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(name))
+                        .child(div().text_size(px(11.5)).text_color(t.ink3).child(if n == 1 { "1 tab".to_string() } else { format!("{n} tabs") }))
+                        // Forget it.
+                        .child(
+                            div().id(fid).size(px(24.0)).rounded_full().flex().items_center().justify_center().bg(if fover { t.dialog } else { gpui::rgba(0) })
+                                .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &gpui::MouseDownEvent, _w, cx| cx.stop_propagation()))
+                                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                                    if *h { b.hovered = Some(fid2.to_string()) } else if b.hovered.as_deref() == Some(fid2.as_ref()) { b.hovered = None }
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                                    cx.stop_propagation();
+                                    if i < b.saved_groups.len() {
+                                        b.saved_groups.remove(i);
+                                        crate::groups::store_saved(&b.saved_groups);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icons::icon("x", 11.0, t.ink2, t.ink2, false, false)),
+                        ),
+                );
+            }
+            page = page.child(list);
+        }
 
         // Closed lately, newest first.
         let closed: Vec<(usize, String, String, u64)> = self.closed.iter().enumerate().rev().filter(|(_, (u, ti, _))| hit(ti, u)).map(|(i, (u, ti, at))| (i, u.clone(), ti.clone(), *at)).collect();

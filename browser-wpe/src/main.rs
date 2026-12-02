@@ -22,6 +22,7 @@ mod remote;
 mod settings;
 mod siteinfo;
 mod tabs_ui;
+mod groups;
 mod sites;
 mod web;
 
@@ -166,6 +167,8 @@ struct Tab {
     pinned: bool,
     /// Last brought forward (or left): a tab out of sight long enough is put to sleep.
     seen: std::time::Instant,
+    /// The group it is in.
+    group: Option<u32>,
     crashed: bool,
     /// Not started yet (restored from last time): nothing runs until it is first shown.
     lazy: bool,
@@ -205,6 +208,13 @@ struct Browser {
     closed: Vec<(String, String, u64)>,
     /// The overview of every tab, with its search.
     ov_open: bool,
+    /// Tab groups; closed ones kept to reopen; the one being named; a group's menu.
+    groups: Vec<groups::Group>,
+    saved_groups: Vec<groups::SavedGroup>,
+    g_input: Entity<TextInput>,
+    g_editing: Option<u32>,
+    want_g_focus: bool,
+    gmenu: Option<(u32, gpui::Point<Pixels>)>,
     ov_search: Entity<TextInput>,
     want_ov_focus: bool,
     address: Entity<TextInput>,
@@ -421,6 +431,7 @@ impl Browser {
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
         let h_search = cx.new(|cx| TextInput::new(cx, "Search history", theme.ink, theme.ink3, theme.accent, 13.0));
+        let g_input = cx.new(|cx| TextInput::new(cx, "Name this group", theme.ink, theme.ink3, theme.accent, 12.5));
         let ov_search = cx.new(|cx| TextInput::new(cx, "Search tabs", theme.ink, theme.ink3, theme.accent, 13.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let prefs = prefs::Prefs::load();
@@ -510,6 +521,12 @@ impl Browser {
             next_id: 1,
             closed: vec![],
             ov_open: false,
+            groups: vec![],
+            saved_groups: groups::load_saved(),
+            g_input,
+            g_editing: None,
+            want_g_focus: false,
+            gmenu: None,
             ov_search,
             want_ov_focus: false,
             address,
@@ -682,6 +699,12 @@ impl Browser {
             .detach();
         }
         cx.subscribe(&self.bm_search, |_b: &mut Browser, _i, _ev: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&self.g_input, |b: &mut Browser, _i, ev: &InputEvent, cx| {
+            if let InputEvent::Enter = ev {
+                b.finish_rename(true, cx);
+            }
+        })
+        .detach();
         cx.subscribe(&self.ov_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 cx.notify();
@@ -721,11 +744,12 @@ impl Browser {
         .detach();
         // What was open (pins first), or one new tab.
         let saved: Option<serde_json::Value> = std::fs::read_to_string(session_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let entries: Vec<(String, bool, String)> = saved
+        let entries: Vec<(String, bool, String, Option<u32>)> = saved
             .as_ref()
             .and_then(|v| v["tabs"].as_array())
-            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new())) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string())) }).collect())
+            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new(), None)) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string(), u["group"].as_u64().map(|g| g as u32))) }).collect())
             .unwrap_or_default();
+        let saved_groups = saved.as_ref().map(|v| groups::groups_from(&v["groups"])).unwrap_or_default();
         let current_url = saved.as_ref().and_then(|v| v["current"].as_str()).map(str::to_string);
         // Started to open something (a link from another app): that instead of the home page or an empty tab.
         let asked = START.get().is_some_and(|a| !a.urls.is_empty());
@@ -742,9 +766,14 @@ impl Browser {
             }
         } else {
             // Every tab is listed; only the one you were on starts.
-            for (u, pinned, title) in entries {
+            self.groups = saved_groups;
+            for (u, pinned, title, group) in entries {
                 self.lazy_tab(u, title, pinned);
+                if let Some(t) = self.tabs.last_mut() {
+                    t.group = group.filter(|g| self.groups.iter().any(|x| x.id == *g));
+                }
             }
+            self.normalize_groups();
             let pick = self.tabs.iter().find(|t| Some(&t.uri) == current_url.as_ref()).or_else(|| self.tabs.last()).map(|t| t.id).unwrap_or(0);
             self.select(pick, cx);
         }
@@ -854,7 +883,7 @@ impl Browser {
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
     }
 
     /// Start a tab that was waiting.
@@ -886,7 +915,7 @@ impl Browser {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
         self.select(id, cx);
     }
 
@@ -902,7 +931,7 @@ impl Browser {
         let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
         self.select(id, cx);
     }
 
@@ -930,7 +959,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -1034,12 +1063,12 @@ impl Browser {
     }
 
     fn save(&self) {
-        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !t.internal && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title })).collect();
+        let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !t.internal && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title, "group": t.group })).collect();
         let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
         if let Some(d) = session_path().parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs, "current": current }).to_string());
+        let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs, "current": current, "groups": groups::groups_json(&self.groups) }).to_string());
     }
 
     /// Closing as the person sees it: what is kept is written, the window goes off the screen at once,
@@ -1267,7 +1296,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now() });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -1535,8 +1564,11 @@ impl Browser {
         let Some(to) = self.tabs.iter().position(|t| t.id == to_id) else { return };
         // Pinned tabs stay among the pinned ones.
         if self.tabs[from].pinned == self.tabs[to].pinned {
-            let tab = self.tabs.remove(from);
+            let group = self.tabs[to].group;
+            let mut tab = self.tabs.remove(from);
+            tab.group = group;
             self.tabs.insert(to, tab);
+            self.normalize_groups();
             self.save();
             cx.notify();
         }
@@ -2104,7 +2136,7 @@ impl Browser {
             }))
             .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { if !b.dragged_recently() { b.select(id, cx) } }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                b.menu = Some((id, e.position));
+                b.editing = false; b.menu = Some((id, e.position));
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
@@ -2153,7 +2185,7 @@ impl Browser {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                b.menu = Some((id, e.position));
+                b.editing = false; b.menu = Some((id, e.position));
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
@@ -2491,7 +2523,7 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.go_current(u1.clone(), cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                        b.bk_menu = Some((u3.clone(), e.position));
+                        b.editing = false; b.bk_menu = Some((u3.clone(), e.position));
                         cx.notify();
                     }))
                     .child(self.site_icon(&url, 18.0, 5.0, initial, 10.0, false)),
@@ -2536,7 +2568,7 @@ impl Browser {
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                        b.bk_menu = Some((u3.clone(), e.position));
+                        b.editing = false; b.bk_menu = Some((u3.clone(), e.position));
                         cx.notify();
                     }))
                     .child(self.site_icon(&url, 14.0, 4.0, initial, 8.5, false))
@@ -2554,12 +2586,26 @@ impl Browser {
         if h < 1.0 {
             return div().into_any_element();
         }
-        let ids: Vec<(u64, bool)> = self.tabs.iter().map(|x| (x.id, x.pinned)).collect();
+        let ids: Vec<(u64, bool, Option<u32>)> = self.tabs.iter().map(|x| (x.id, x.pinned, x.group)).collect();
         let mut row = div().h(px(TABS_H)).flex().items_center().gap(px(3.0)).px(px(8.0));
+        let mut last_group: Option<u32> = None;
         if classic {
             row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active_win { t.accent } else { t.ink3 }));
         }
-        for (id, pinned) in ids {
+        for (id, pinned, group) in ids {
+            // A group starts: its chip; a folded one shows only that (and the tab in view, if in it).
+            if group != last_group {
+                if let Some(g) = group {
+                    let chip = self.group_chip(g, if classic { 26.0 } else { 24.0 }, cx);
+                    row = row.child(div().pl(px(if last_group.is_some() || row_has_tabs(&self.tabs, id) { 4.0 } else { 0.0 })).child(chip));
+                }
+                last_group = group;
+            }
+            let folded = group.is_some_and(|g| self.group(g).is_some_and(|x| x.collapsed));
+            if folded && id != self.current {
+                continue;
+            }
+            let gcolor = group.and_then(|g| self.group(g)).map(|x| groups::color(x.color));
             let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { continue };
             let title = Self::label_of(tab);
             let tab_uri = tab.uri.clone();
@@ -2576,7 +2622,7 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 4.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 9.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
                 .children((act > 0.02).then(|| div().absolute().left(px(if pinned { 12.0 } else { 33.0 })).right(px(if pinned { 12.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
@@ -2593,12 +2639,16 @@ impl Browser {
                     }
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
-                    b.menu = Some((id, e.position));
+                    b.editing = false; b.menu = Some((id, e.position));
                     cx.notify();
                 }))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)));
             let born = self.springs.enter(&format!("tb{id}"), 210.0, 0.6) as f32;
             el = el.top(px((1.0 - born) * 9.0)).opacity(quick(born));
+            // In a group: a line of its colour along the tab's top.
+            if let Some(c) = gcolor {
+                el = el.child(div().absolute().left(px(6.0)).right(px(6.0)).top(px(1.0)).h(px(2.0)).rounded(px(1.0)).bg(c));
+            }
             el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position))).child(self.drag_probe(id));
             el = if pinned { el.w(px(40.0)).flex_none() } else { el.flex_1().min_w(px(80.0)).max_w(px(260.0)) };
             el = el.child(self.tab_icon(tab_private, tab_internal, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
@@ -2651,9 +2701,23 @@ impl Browser {
             pin_row = pin_row.child(tile);
         }
         let mut list = div().flex().flex_col().gap(px(2.0));
+        // Groups: a header, then their tabs under it (unless folded), set in by a line of their colour.
+        let mut last_group: Option<u32> = None;
         for id in loose {
+            let group = self.tabs.iter().find(|x| x.id == id).and_then(|x| x.group);
+            if group != last_group {
+                if let Some(g) = group {
+                    let h = self.group_header(g, cx);
+                    list = list.child(div().pt(px(4.0)).child(h));
+                }
+                last_group = group;
+            }
             let row = self.tab_row(id, false, cx);
-            list = list.child(row);
+            match group.and_then(|g| self.group(g)).cloned() {
+                Some(g) if g.collapsed && id != self.current => {}
+                Some(g) => list = list.child(div().ml(px(14.0)).pl(px(8.0)).border_l_2().border_color(with_alpha(groups::color(g.color), 0.7)).child(row)),
+                None => list = list.child(row),
+            }
         }
         let new_over = self.hov("newtab");
         let new_tint = self.springs.get("newtab_t", if new_over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
@@ -2866,15 +2930,15 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.menu = None;
                         b.gear = false;
-                        b.page_menu = None; b.bk_menu = None;
+                        b.page_menu = None; b.bk_menu = None; b.gmenu = None;
                         run(b, cx);
                     }))
                     .child(label),
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -2978,6 +3042,12 @@ impl Browser {
         let id = self.current;
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
+        }
+        if self.g_editing.is_some() {
+            if key == "escape" {
+                self.finish_rename(true, cx);
+            }
+            return;
         }
         // Settings asked for a shortcut: this key press is it (Esc cancels).
         if let Some(act) = self.capture {
@@ -3173,6 +3243,10 @@ impl Render for Browser {
             if let Some(h) = h {
                 window.focus(&h);
             }
+        }
+        if self.want_g_focus {
+            self.want_g_focus = false;
+            window.focus(&self.g_input.read(cx).focus_handle.clone());
         }
         if self.want_ov_focus {
             self.want_ov_focus = false;
@@ -3539,11 +3613,31 @@ impl Render for Browser {
                 (if pinned { "Unpin tab".into() } else { "Pin tab".into() }, Box::new(move |b, cx| b.toggle_pin(id, cx))),
                 (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
                 ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
+            ];
+            // Groups: into a new one or one there is, or out of its own.
+            let in_group = self.tabs.iter().find(|x| x.id == id).and_then(|x| x.group);
+            let mut rows = rows;
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            match in_group {
+                Some(_) => rows.push(("Remove from group".into(), Box::new(move |b, cx| b.remove_from_group(id, cx)))),
+                None => {
+                    rows.push(("Add to new group".into(), Box::new(move |b, cx| b.new_group(id, cx))));
+                    for g in self.groups.clone() {
+                        let label = self.group_label(g.id);
+                        rows.push((format!("Add to “{label}”"), Box::new(move |b, cx| b.add_to_group(id, g.id, cx))));
+                    }
+                }
+            }
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            rows.extend::<Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>>(vec![
                 ("Close other tabs".into(), Box::new(move |b, cx| b.close_others(id, cx))),
                 ("Close duplicate tabs".into(), Box::new(move |b, cx| b.close_duplicates(cx))),
                 ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
-            ];
+            ]);
             overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));
+        }
+        if let Some((g, pos)) = self.gmenu {
+            overlays.push(self.group_menu(g, f32::from(pos.x).min(ww - 240.0), f32::from(pos.y), cx));
         }
         if self.bm_pop.is_some() {
             overlays.push(self.bookmark_pop_view(ww, cx));
@@ -3868,4 +3962,9 @@ fn main() {
         .expect("a window");
         cx.activate(true);
     });
+}
+
+/// Whether any tab comes before this one in the bar (a group's chip then keeps a little room).
+fn row_has_tabs(tabs: &[Tab], id: u64) -> bool {
+    tabs.first().is_some_and(|t| t.id != id)
 }
