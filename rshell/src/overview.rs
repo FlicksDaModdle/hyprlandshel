@@ -14,6 +14,8 @@ pub enum Act {
     Close(i32),
     FocusWs(i32),
     Move(i32, i32),
+    /// A workspace's card dragged to another place in the grid (card positions).
+    Reorder(i32, i32),
     Cancel,
 }
 
@@ -54,6 +56,8 @@ impl Host {
         ui.on_focus_ws(move |i| q.borrow_mut().push(Act::FocusWs(i)));
         let q = queue.clone();
         ui.on_move_window(move |i, w| q.borrow_mut().push(Act::Move(i, w)));
+        let q = queue.clone();
+        ui.on_reorder_ws(move |a, b| q.borrow_mut().push(Act::Reorder(a, b)));
         let q = queue;
         ui.on_cancel(move || q.borrow_mut().push(Act::Cancel));
         Host { ui, window, surface: None, open: false, clients: Vec::new(), spaces: Vec::new(), mon: (0.0, 0.0, 1920.0, 1080.0), us: 1.0, pictures: HashMap::new() }
@@ -166,8 +170,61 @@ impl Host {
         self.clients.get(i as usize).map(|c| (c.address.clone(), c.minimised, c.ws))
     }
 
+    /// Workspace `from` (a card's place) put at `to`, the others closing up behind it: the windows that
+    /// change workspace, and where each goes. The workspaces keep their numbers and names; what is in
+    /// them moves.
+    pub fn reorder(&self, from: usize, to: usize) -> Vec<(String, i64)> {
+        let ids: Vec<i64> = self.spaces.iter().map(|s| s.0).collect();
+        let contents: Vec<Vec<usize>> = self.spaces.iter().map(|s| s.3.clone()).collect();
+        reorder_moves(&ids, &contents, from, to).into_iter().filter_map(|(i, ws)| self.clients.get(i).map(|c| (c.address.clone(), ws))).collect()
+    }
+
     /// The workspace shown now, for focusing a window from another.
     pub fn current_ws(&self) -> i64 {
         self.spaces.iter().find(|s| s.2).map(|s| s.0).unwrap_or(1)
+    }
+}
+
+/// For workspaces `ids` holding `contents` (window indices), moving card `from` to `to`: each window
+/// whose workspace changes, with its new workspace.
+pub fn reorder_moves(ids: &[i64], contents: &[Vec<usize>], from: usize, to: usize) -> Vec<(usize, i64)> {
+    if from >= ids.len() || to >= ids.len() || from == to {
+        return vec![];
+    }
+    let mut order: Vec<usize> = (0..ids.len()).collect();
+    let card = order.remove(from);
+    order.insert(to, card);
+    let mut moves = vec![];
+    for (slot, old) in order.iter().enumerate() {
+        if *old != slot {
+            for w in &contents[*old] {
+                moves.push((*w, ids[slot]));
+            }
+        }
+    }
+    moves
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_moves_and_the_rest_close_up() {
+        // Workspaces 1, 2, 3 holding windows a, b, c; 1 dragged to the end: 2's windows go to 1, 3's
+        // to 2, and 1's to 3.
+        let ids = [1, 2, 3];
+        let contents = vec![vec![0], vec![1], vec![2]];
+        let mut m = reorder_moves(&ids, &contents, 0, 2);
+        m.sort();
+        assert_eq!(m, vec![(0, 3), (1, 1), (2, 2)]);
+        // Back the other way, with an empty one and a gap in the numbers.
+        let ids = [1, 2, 5];
+        let contents = vec![vec![0, 3], vec![], vec![1]];
+        let mut m = reorder_moves(&ids, &contents, 2, 0);
+        m.sort();
+        assert_eq!(m, vec![(0, 2), (1, 1), (3, 2)]);
+        assert!(reorder_moves(&ids, &contents, 1, 1).is_empty());
+        assert!(reorder_moves(&ids, &contents, 0, 9).is_empty());
     }
 }

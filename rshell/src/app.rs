@@ -4570,6 +4570,15 @@ impl App {
                         // Hyprland has tiled them where they went.
                         self.overview_refresh = Some(Instant::now() + Duration::from_millis(150));
                     }
+                    Act::Reorder(from, to) => {
+                        for (addr, ws) in self.overview.reorder(from.max(0) as usize, to.max(0) as usize) {
+                            crate::hypr::dispatch(
+                                &format!("hl.dsp.window.move({{ workspace = {ws}, follow = false, window = \"address:{addr}\" }})"),
+                                &format!("movetoworkspacesilent {ws},address:{addr}"),
+                            );
+                        }
+                        self.overview_refresh = Some(Instant::now() + Duration::from_millis(200));
+                    }
                     Act::Cancel => self.overview.close(),
                 }
             }

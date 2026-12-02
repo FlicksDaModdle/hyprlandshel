@@ -21,6 +21,8 @@ export component OverviewWin inherits Window {
     callback close-window(int);
     callback focus-ws(int);
     callback move-window(int, int);
+    // A workspace dragged by its name to another card's place (card positions).
+    callback reorder-ws(int, int);
     callback cancel();
     public function take-keys() { keys.focus(); }
 
@@ -101,6 +103,13 @@ export component OverviewWin inherits Window {
         return floor((px - root.grid-x) / (root.cw + root.gap)) + floor((py - root.grid-y) / (root.ch + root.gap)) * root.cols;
     }
     property <int> over: root.drag-active ? root.ws-at(root.drag-x + root.grab-x, root.drag-y + root.grab-y) : -1;
+    // A workspace carried by its name pill: which card, the pill's name, where the pointer is.
+    property <bool> ws-drag;
+    property <int> ws-from: -1;
+    property <string> ws-drag-name;
+    property <length> ws-px;
+    property <length> ws-py;
+    property <int> ws-over: root.ws-drag ? root.ws-at(root.ws-px, root.ws-py) : -1;
 
     background: transparent;
     default-font-family: Theme.font;
@@ -117,7 +126,7 @@ export component OverviewWin inherits Window {
     keys := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.drag-active) { root.drag-active = false; } else { root.cancel(); }
+                if (root.drag-active) { root.drag-active = false; } else if (root.ws-drag) { root.ws-drag = false; } else { root.cancel(); }
                 return accept;
             }
             if (root.digit(e.text) > 0) { root.focus-ws(root.digit(e.text)); return accept; }
@@ -141,13 +150,14 @@ export component OverviewWin inherits Window {
         x: root.grid-x + mod(i, root.cols) * (root.cw + root.gap);
         width: root.cw;
         height: root.ch;
-        property <bool> drop-here: root.drag-active && root.over == i && root.drag-from != ws.id;
+        property <bool> drop-here: (root.drag-active && root.over == i && root.drag-from != ws.id) || (root.ws-drag && root.ws-over == i && root.ws-from != i);
         border-radius: Theme.r-cap;
         background: self.drop-here ? Theme.panel.mix(Theme.seam, 0.5) : Theme.panel;
         border-width: ws.focused || self.drop-here ? 2px : 1px;
         border-color: self.drop-here || ws.focused ? Theme.accent : Theme.edge;
         clip: true;
-        opacity: root.arrived ? 1 : 0;
+        // The workspace being carried by its name stays, dimmed, until it is dropped.
+        opacity: !root.arrived ? 0 : (root.ws-drag && root.ws-from == i ? 0.45 : 1);
         y: root.grid-y + floor(i / root.cols) * (root.ch + root.gap) + (root.arrived ? 0px : 18px);
         animate opacity { duration: 240ms + 30ms * min(i, 6); easing: ease-out; }
         animate y { duration: 300ms + 30ms * min(i, 6); easing: cubic-bezier(0.32, 0.72, 0, 1); }
@@ -257,15 +267,51 @@ export component OverviewWin inherits Window {
             }
         }
         if ws.count == 0: Text { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; text: "Empty"; font-size: Theme.fs(12); color: Theme.ink3; }
-        // The workspace's name, and how many windows it has.
+        // The workspace's name, and how many windows it has. Dragged, it carries the workspace to
+        // another place in the grid; clicked, it goes there.
         Rectangle {
             x: 10px;
             y: parent.height - self.height - 10px;
             height: 26px;
             width: lbl.preferred-width + 20px;
             border-radius: 8px;
-            background: ws.focused ? Theme.accent : Theme.sel;
+            background: ws.focused ? Theme.accent : (pt.has-hover ? Theme.seam : Theme.sel);
+            animate background { duration: 120ms; }
             lbl := Text { x: 10px; y: (parent.height - self.height) / 2; text: ws.name; font-size: Theme.fs(11); font-weight: 600; color: ws.focused ? Theme.ink-on-accent : Theme.ink; }
+            pt := TouchArea {
+                mouse-cursor: root.ws-drag ? MouseCursor.grabbing : MouseCursor.grab;
+                property <length> down-x;
+                property <length> down-y;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        self.down-x = self.absolute-position.x + self.mouse-x;
+                        self.down-y = self.absolute-position.y + self.mouse-y;
+                    }
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                        if (root.ws-drag) {
+                            // Read before the drag ends: `ws-over` is -1 once it has.
+                            let target = root.ws-over;
+                            root.ws-drag = false;
+                            if (target >= 0 && target < root.n && target != i) { root.reorder-ws(i, target); }
+                        } else {
+                            root.focus-ws(ws.id);
+                        }
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        let ax = self.absolute-position.x + self.mouse-x;
+                        let ay = self.absolute-position.y + self.mouse-y;
+                        if (!root.ws-drag && (abs((ax - self.down-x) / 1px) > 6 || abs((ay - self.down-y) / 1px) > 6)) {
+                            root.ws-from = i;
+                            root.ws-drag-name = ws.name;
+                            root.ws-drag = true;
+                        }
+                        root.ws-px = ax;
+                        root.ws-py = ay;
+                    }
+                }
+            }
         }
         if ws.count > 0: Rectangle {
             x: parent.width - self.width - 10px;
@@ -313,6 +359,24 @@ export component OverviewWin inherits Window {
         font-size: Theme.fs(11);
         font-weight: 400;
         color: Theme.ink3;
+    }
+
+    // The workspace being carried: its name pill, lifted, under the pointer.
+    if root.ws-drag: Rectangle {
+        property <bool> in: false;
+        init => { self.in = true; }
+        x: root.ws-px - self.width / 2;
+        y: root.ws-py - self.height / 2;
+        height: 30px;
+        width: carried-name.preferred-width + 28px;
+        border-radius: 10px;
+        background: Theme.accent;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 4px;
+        opacity: self.in ? 1 : 0;
+        animate opacity { duration: 120ms; easing: ease-out; }
+        carried-name := Text { x: 14px; y: (parent.height - self.height) / 2; text: root.ws-drag-name; font-size: Theme.fs(12); font-weight: 700; color: Theme.ink-on-accent; }
     }
 
     // The window being carried.
