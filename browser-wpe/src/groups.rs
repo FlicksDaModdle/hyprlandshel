@@ -359,7 +359,9 @@ impl Browser {
             ("layout", "Ungroup", Box::new(move |b, cx| b.ungroup(g, cx))),
             ("x", "Close group", Box::new(move |b, cx| b.close_group(g, cx))),
         ];
-        let mut m = div().absolute().left(px(x)).top(px(y)).w(px(230.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude().child(swatches).child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.rule));
+        let mut m = div().absolute().left(px(x)).top(px(y)).w(px(230.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude()
+            .child(div().absolute().top(px(-1.0)).left(px((t.r_sm + 4.0).min(18.0))).w(px(56.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent))
+            .child(swatches).child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.rule));
         for (i, (icon, label, run)) in rows.into_iter().enumerate() {
             let hid: SharedString = format!("gm{i}").into();
             let hid2 = hid.clone();

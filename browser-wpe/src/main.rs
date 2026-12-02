@@ -3028,7 +3028,9 @@ impl Browser {
     fn menu_rows(&mut self, rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>, x: f32, y: f32, prefix: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
-        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(250.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude();
+        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(250.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
+            // The shell's tick of accent, along the top edge at the left (as the Firefox skin has it).
+            .child(div().absolute().top(px(-1.0)).left(px((t.r_sm + 8.0).min(18.0))).w(px(56.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent));
         for (i, (label, run)) in rows.into_iter().enumerate() {
             // A row called "-" is a line between groups.
             if label == "-" {
