@@ -256,8 +256,11 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>) {
             Some(Msg::Idled(k)) => match k {
                 Kind::Lock => action("lock"),
                 Kind::Off => {
-                    screen_off = true;
-                    action("screen-off");
+                    // (The watch for a screen already off goes idle too: nothing to do again.)
+                    if !screen_off {
+                        screen_off = true;
+                        action("screen-off");
+                    }
                 }
                 Kind::Suspend => {
                     if let Some(sys) = &system {
@@ -269,6 +272,8 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>) {
                 if k == Kind::Off && screen_off {
                     screen_off = false;
                     action("screen-on");
+                    // The short watch below goes; the timers as configured again.
+                    rearm = true;
                 }
             }
             Some(Msg::Sleep(going)) => {
@@ -314,10 +319,18 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>) {
             }
             if let Some(w) = &mut wl {
                 // Held: no timers; released: all of them again, from now.
-                if holds.is_empty() {
-                    w.arm(&timers);
-                } else {
+                let mut t: Vec<(Kind, u64)> = if holds.is_empty() { timers.clone() } else { vec![] };
+                // The screen is off: a timer made now has not gone idle, so it would never say
+                // the person came back and the screen would stay dark. A one-second watch goes
+                // idle at once (nobody is there) and says so at the first touch.
+                if screen_off {
+                    t.retain(|x| x.0 != Kind::Off);
+                    t.push((Kind::Off, 1));
+                }
+                if t.is_empty() {
                     w.disarm();
+                } else {
+                    w.arm(&t);
                 }
             }
             emit(&holds, &error, &wl);
