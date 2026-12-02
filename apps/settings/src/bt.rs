@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::collections::HashMap;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Dev {
     pub mac: String,
     pub name: String,
@@ -124,6 +124,32 @@ pub struct Bt {
     pub display: Option<Value>,
     pub menu_mac: String,
     pub watching: bool,
+    /// Nearby devices in the order they were found (new ones go at the end, so rows don't shift as
+    /// devices turn up), and when each was last reported (one that drops out is kept a while).
+    first_seen: HashMap<String, u64>,
+    seen_count: u64,
+    last_seen: HashMap<String, std::time::Instant>,
+    /// The lists' rows, updated in place: replacing them rebuilt every row at each report.
+    paired_rows: std::rc::Rc<VecModel<BtDev>>,
+    nearby_rows: std::rc::Rc<VecModel<BtDev>>,
+}
+
+/// A device that stops being reported (searching sees it come and go) stays listed this long.
+const KEEP_GONE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The rows as `rows`: changed in place where the same devices are in the same places, else replaced.
+fn sync_rows(model: &VecModel<BtDev>, rows: Vec<BtDev>) {
+    use slint::Model;
+    let same_devices = model.row_count() == rows.len() && rows.iter().enumerate().all(|(i, r)| model.row_data(i).is_some_and(|m| m.mac == r.mac));
+    if same_devices {
+        for (i, r) in rows.into_iter().enumerate() {
+            if model.row_data(i).as_ref() != Some(&r) {
+                model.set_row_data(i, r);
+            }
+        }
+    } else {
+        model.set_vec(rows);
+    }
 }
 
 fn b_policy(ui: &AppWindow, pol: &Policy) {
@@ -271,12 +297,32 @@ impl Bt {
                         }
                     })
                     .collect();
-                out.sort_by(|x, y| (y.connected, y.paired).cmp(&(x.connected, x.paired)).then(x.name.cmp(&y.name)));
+                let now = std::time::Instant::now();
+                for dv in &out {
+                    self.last_seen.insert(dv.mac.clone(), now);
+                    if !self.first_seen.contains_key(&dv.mac) {
+                        self.seen_count += 1;
+                        self.first_seen.insert(dv.mac.clone(), self.seen_count);
+                    }
+                }
+                // Nearby devices that dropped out of the report a moment ago stay (searching sees
+                // them come and go); paired ones are always reported, so a missing one was removed.
+                for old in &self.devices {
+                    if !old.paired && !out.iter().any(|x| x.mac == old.mac) && self.last_seen.get(&old.mac).is_some_and(|t| now.duration_since(*t) < KEEP_GONE) {
+                        out.push(old.clone());
+                    }
+                }
+                let order = |dv: &Dev| self.first_seen.get(&dv.mac).copied().unwrap_or(u64::MAX);
+                out.sort_by(|x, y| {
+                    (y.connected, y.paired).cmp(&(x.connected, x.paired)).then_with(|| if x.paired { x.name.cmp(&y.name) } else { order(x).cmp(&order(y)) })
+                });
+                let changed = out != self.devices;
                 self.devices = out;
                 if self.powered && !was_powered {
                     self.sync_scan(d);
                 }
-                true
+                // Only a change anyone can see is drawn (signal strength alone changes nothing here).
+                changed || self.powered != was_powered
             }
             Some("bt-busy") => {
                 let mac = ev["mac"].as_str().unwrap_or("").to_string();
@@ -479,8 +525,10 @@ impl Bt {
         };
         let paired: Vec<BtDev> = self.devices.iter().filter(|d| d.paired).map(|d| row(d, true)).collect();
         let nearby: Vec<BtDev> = self.devices.iter().filter(|d| !d.paired && d.named).map(|d| row(d, false)).collect();
-        b.set_paired(ModelRc::new(VecModel::from(paired)));
-        b.set_nearby(ModelRc::new(VecModel::from(nearby)));
+        sync_rows(&self.paired_rows, paired);
+        sync_rows(&self.nearby_rows, nearby);
+        b.set_paired(ModelRc::from(self.paired_rows.clone()));
+        b.set_nearby(ModelRc::from(self.nearby_rows.clone()));
         b.set_unnamed(self.devices.iter().filter(|d| !d.paired && !d.named).count() as i32);
         // The question at the top.
         let (title, line, code, kind, ask) = match (&self.request, &self.display) {
