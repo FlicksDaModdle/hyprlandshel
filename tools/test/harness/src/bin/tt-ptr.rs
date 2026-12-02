@@ -57,7 +57,9 @@ fn main() {
                 ptr.frame();
                 sync(30);
             }
-            sync(150);
+            // "drag X2 Y2 SECS": held there that long before letting go (to see it mid-drag).
+            let hold: f64 = a.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.15);
+            sync((hold * 1000.0) as u64);
             ptr.button(t + 1, 0x110, ButtonState::Released);
             ptr.frame();
         }

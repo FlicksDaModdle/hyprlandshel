@@ -219,3 +219,20 @@ pub fn get(win: u64) -> Option<WeakEntity<Browser>> {
 pub fn rewrite_session() {
     write_session();
 }
+
+thread_local! {
+    /// Each window's address in Hyprland (learnt when it comes to the front).
+    static HYPR: RefCell<Vec<(u64, String)>> = const { RefCell::new(vec![]) };
+}
+
+pub fn hypr_addr(win: u64) -> Option<String> {
+    HYPR.with(|h| h.borrow().iter().find(|x| x.0 == win).map(|x| x.1.clone()))
+}
+
+pub fn set_hypr_addr(win: u64, addr: String) {
+    HYPR.with(|h| {
+        let mut h = h.borrow_mut();
+        h.retain(|x| x.0 != win && x.1 != addr);
+        h.push((win, addr));
+    });
+}

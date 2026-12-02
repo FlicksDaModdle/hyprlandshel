@@ -194,6 +194,15 @@ struct TabDrag {
     id: u64,
     moved: bool,
     start: gpui::Point<Pixels>,
+    /// Where the pointer is now.
+    cur: gpui::Point<Pixels>,
+    /// The place the tab has in the row (moving as it passes others), and where in it it was taken.
+    slot: Bounds<Pixels>,
+    grab: gpui::Point<Pixels>,
+    /// Along the row (a tab bar) or down it (the sidebar).
+    across: bool,
+    /// Pulled out of the row: let go, it goes to another window or one of its own.
+    detached: bool,
 }
 
 struct Browser {
@@ -922,6 +931,21 @@ impl Browser {
     /// This window comes to the front: the one that was there writes out what all windows share, and
     /// this one reads it (keeping what its own pages added to the history meanwhile).
     fn activated(&mut self, cx: &mut Context<Self>) {
+        // Hyprland's name for this window, to find it again when a tab is dropped on it.
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            let wid = self.wid;
+            cx.spawn(async move |_this, cx| {
+                let out = cx.background_executor().spawn(async { std::process::Command::new("hyprctl").args(["-j", "activewindow"]).output().ok() }).await;
+                if let Some(v) = out.and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) {
+                    if v["pid"].as_u64() == Some(std::process::id() as u64) {
+                        if let Some(a) = v["address"].as_str() {
+                            windows::set_hypr_addr(wid, a.to_string());
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
         let prev = windows::active();
         if prev != self.wid {
             if let Some(w) = windows::get(prev) {
@@ -1013,6 +1037,11 @@ impl Browser {
     /// A tab taken out of this window: into another (`to`), or into a window of its own. It keeps
     /// running as it was.
     fn move_tab(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, cx: &mut Context<Self>) {
+        self.move_tab_at(id, to, None, cx);
+    }
+
+    /// As move_tab; dropped at a point in the other window, it goes in among its tabs there.
+    fn move_tab_at(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, at: Option<gpui::Point<Pixels>>, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
         if to.is_none() && self.tabs.len() == 1 {
             return;
@@ -1035,7 +1064,13 @@ impl Browser {
         match to.and_then(|w| w.upgrade()) {
             Some(w) => {
                 w.update(cx, |b, cx| {
-                    b.tabs.push(tab);
+                    let side = b.layout == Layout::Side;
+                    let bounds = b.tab_bounds.borrow().clone();
+                    let place = at.and_then(|p| b.tabs.iter().position(|t| !t.pinned && bounds.get(&t.id).is_some_and(|r| if side { p.y < r.center().y } else { p.x < r.center().x })));
+                    match place {
+                        Some(i) => b.tabs.insert(i, tab),
+                        None => b.tabs.push(tab),
+                    }
                     b.select(id, cx);
                     b.save();
                     let win = b.win;
@@ -1983,7 +2018,10 @@ impl Browser {
     }
 
     fn tab_drag_start(&mut self, id: u64, pos: gpui::Point<Pixels>) {
-        self.tab_drag = Some(TabDrag { id, moved: false, start: pos });
+        let slot = self.tab_bounds.borrow().get(&id).copied().unwrap_or(Bounds { origin: pos, size: gpui::size(px(1.0), px(1.0)) });
+        let pinned_tile = self.layout == Layout::Side && self.tabs.iter().any(|t| t.id == id && t.pinned);
+        let across = self.layout == Layout::Bar || pinned_tile;
+        self.tab_drag = Some(TabDrag { id, moved: false, start: pos, cur: pos, slot, grab: pos - slot.origin, across, detached: false });
     }
 
     /// A press that dragged a tab and let go is not a click on it.
@@ -1991,47 +2029,146 @@ impl Browser {
         self.tab_drag.as_ref().is_some_and(|d| d.moved) || self.tab_drag_ended.elapsed() < Duration::from_millis(250)
     }
 
-    /// Where the tabs are on screen, for dragging: each tab reports its box as it is drawn.
-    fn drag_probe(&self, id: u64) -> impl IntoElement {
+    /// Where the tabs are on screen, for dragging: each tab reports its place in the row (without the
+    /// offset it is drawn at while it moves).
+    fn drag_probe(&self, id: u64, off: (f32, f32)) -> impl IntoElement {
         let map = self.tab_bounds.clone();
-        canvas(move |b, _w, _c| { map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full()
+        canvas(move |mut b: Bounds<Pixels>, _w, _c| {
+            b.origin.x -= px(off.0);
+            b.origin.y -= px(off.1);
+            map.borrow_mut().insert(id, b);
+        }, |_, _, _, _| {}).absolute().size_full()
     }
 
-    fn tab_drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+    /// Where a tab is drawn, away from its place: the one being dragged under the pointer; the others
+    /// sliding to their new places. And whether it is the one lifted (drawn over the rest).
+    fn tab_offset(&mut self, id: u64) -> ((f32, f32), bool) {
+        if let Some(d) = self.tab_drag.as_ref().filter(|d| d.id == id && d.moved) {
+            if d.detached {
+                return ((0.0, 0.0), false);
+            }
+            let want = d.cur - d.grab - d.slot.origin;
+            let (wx, wy) = (f32::from(want.x), f32::from(want.y));
+            // Across the row it follows; the other way it gives a little, as a hint it can come out.
+            let damp = |v: f32| (v * 0.3).clamp(-14.0, 14.0);
+            let (x, y) = if d.across { (wx, damp(wy)) } else { (damp(wx), wy) };
+            self.springs.snap(&format!("tx{id}"), x as f64);
+            self.springs.snap(&format!("ty{id}"), y as f64);
+            return ((x, y), true);
+        }
+        let x = self.springs.get(&format!("tx{id}"), 0.0, 330.0, 0.82) as f32;
+        let y = self.springs.get(&format!("ty{id}"), 0.0, 330.0, 0.82) as f32;
+        ((x, y), false)
+    }
+
+    fn tab_drag_move(&mut self, pos: gpui::Point<Pixels>, pressed: Option<MouseButton>, cx: &mut Context<Self>) {
         let Some(d) = self.tab_drag.as_mut() else { return };
-        if e.pressed_button != Some(MouseButton::Left) {
+        if pressed != Some(MouseButton::Left) {
             self.tab_drag = None;
+            cx.notify();
             return;
         }
+        d.cur = pos;
         if !d.moved {
-            let dx = f32::from(e.position.x - d.start.x).abs();
-            let dy = f32::from(e.position.y - d.start.y).abs();
-            if dx + dy < 8.0 {
+            let dx = f32::from(pos.x - d.start.x).abs();
+            let dy = f32::from(pos.y - d.start.y).abs();
+            if dx + dy < 6.0 {
                 return;
             }
             d.moved = true;
         }
-        let id = d.id;
-        let target = self.tab_bounds.borrow().iter().find(|(tid, b)| **tid != id && b.contains(&e.position)).map(|(t, _)| *t);
-        let (Some(to_id), Some(from)) = (target, self.tabs.iter().position(|t| t.id == id)) else { return };
-        let Some(to) = self.tabs.iter().position(|t| t.id == to_id) else { return };
-        // Pinned tabs stay among the pinned ones.
-        if self.tabs[from].pinned == self.tabs[to].pinned {
-            let group = self.tabs[to].group;
-            let mut tab = self.tabs.remove(from);
-            tab.group = group;
-            self.tabs.insert(to, tab);
-            self.normalize_groups();
-            self.save();
+        // Pulled away from the row.
+        let c = d.slot.center();
+        let off = if d.across { f32::from(pos.y - c.y).abs() } else { f32::from(pos.x - c.x).abs() - f32::from(d.slot.size.width) / 2.0 };
+        let can_go = self.tabs.len() > 1 || windows::count() > 1;
+        let d = self.tab_drag.as_mut().unwrap();
+        d.detached = can_go && off > if d.across { 58.0 } else { 50.0 };
+        if d.detached {
             cx.notify();
+            return;
         }
+        // Its middle over another tab: they change places, the other sliding over.
+        let id = d.id;
+        let mid = d.cur - d.grab + gpui::point(d.slot.size.width / 2.0, d.slot.size.height / 2.0);
+        let target = self.tab_bounds.borrow().iter().find(|(tid, b)| **tid != id && b.contains(&mid)).map(|(t, b)| (*t, *b));
+        let (Some((to_id, tb)), Some(from)) = (target, self.tabs.iter().position(|t| t.id == id)) else { cx.notify(); return };
+        let Some(to) = self.tabs.iter().position(|t| t.id == to_id) else { return };
+        if self.tabs[from].pinned != self.tabs[to].pinned {
+            cx.notify();
+            return;
+        }
+        let d = self.tab_drag.as_mut().unwrap();
+        let across = d.across;
+        let (sw, sh) = (f32::from(d.slot.size.width), f32::from(d.slot.size.height));
+        let right = to > from;
+        // The ones passed each move by the dragged tab's place.
+        let shift = if across { sw + 3.0 } else { sh + 2.0 };
+        let passed: Vec<u64> = if right { self.tabs[from + 1..=to].iter().map(|t| t.id).collect() } else { self.tabs[to..from].iter().map(|t| t.id).collect() };
+        // Its new place: where the one it passed began (or ended).
+        if across {
+            d.slot.origin.x = if right { tb.origin.x + tb.size.width - px(sw) } else { tb.origin.x };
+            if self.layout == Layout::Side {
+                d.slot.origin.y = tb.origin.y;
+            }
+        } else {
+            d.slot.origin.y = if right { tb.origin.y + tb.size.height - px(sh) } else { tb.origin.y };
+        }
+        for p in passed {
+            let key = if across { format!("tx{p}") } else { format!("ty{p}") };
+            let now = self.springs.value(&key) as f32;
+            self.springs.snap(&key, (now + if right { shift } else { -shift }) as f64);
+        }
+        let group = self.tabs[to].group;
+        let mut tab = self.tabs.remove(from);
+        tab.group = group;
+        self.tabs.insert(to, tab);
+        self.normalize_groups();
+        self.save();
+        cx.notify();
     }
 
-    fn tab_drag_end(&mut self) {
-        if self.tab_drag.as_ref().is_some_and(|d| d.moved) {
-            self.tab_drag_ended = std::time::Instant::now();
+    fn tab_drag_end(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(d) = self.tab_drag.take() else { return };
+        if !d.moved {
+            return;
         }
-        self.tab_drag = None;
+        self.tab_drag_ended = std::time::Instant::now();
+        self.hovered = None;
+        if !d.detached {
+            // It settles into its place.
+            cx.notify();
+            return;
+        }
+        let id = d.id;
+        // Over another of these windows (Hyprland says where windows are): into its tabs there.
+        if let Some((w, at)) = self.window_under_pointer(cx) {
+            self.move_tab_at(id, Some(w), Some(at), cx);
+            return;
+        }
+        let _ = pos;
+        // Anywhere else: a window of its own.
+        if self.tabs.len() > 1 {
+            self.move_tab(id, None, cx);
+        }
+        cx.notify();
+    }
+
+    /// Another window of this browser under the pointer, and where in it (Hyprland only: it knows
+    /// where windows are; a window does not, on Wayland).
+    fn window_under_pointer(&self, cx: &mut Context<Self>) -> Option<(gpui::WeakEntity<Browser>, gpui::Point<Pixels>)> {
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+        let run = |a: &[&str]| -> Option<serde_json::Value> {
+            let o = std::process::Command::new("hyprctl").args(a).output().ok()?;
+            serde_json::from_slice(&o.stdout).ok()
+        };
+        let cur = run(&["-j", "cursorpos"])?;
+        let clients = run(&["-j", "clients"])?;
+        let monitors = run(&["-j", "monitors"])?;
+        let (cx_, cy) = (cur["x"].as_f64()?, cur["y"].as_f64()?);
+        let shown: Vec<i64> = monitors.as_array()?.iter().flat_map(|m| [m["activeWorkspace"]["id"].as_i64(), m["specialWorkspace"]["id"].as_i64()]).flatten().filter(|i| *i != 0).collect();
+        let others = windows::others(self.wid, cx);
+        hypr_pick(&clients, &shown, (cx_, cy), &others.iter().filter_map(|(k, _, _)| Some((*k, windows::hypr_addr(*k)?))).collect::<Vec<_>>())
+            .and_then(|(k, at)| others.into_iter().find(|o| o.0 == k).map(|o| (o.1, gpui::point(px(at.0 as f32), px(at.1 as f32)))))
     }
 
     fn toggle_mute(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -2573,17 +2710,19 @@ impl Browser {
         let tab_internal = tab.internal;
         let active = id == self.current;
         let hid = format!("pin{id}");
-        let over = self.hov(&hid);
+        let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
         let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
         let hid2 = hid.clone();
         let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
-        div().id(SharedString::from(hid)).size(px(44.0)).flex_none().rounded(px(t.r_sm + 2.0)).bg(bg).border_1().border_color(if active { with_alpha(t.accent, 0.55 * act) } else { t.rule })
+        let (off, lifted) = self.tab_offset(id);
+        let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
+        let el = div().id(SharedString::from(hid)).size(px(44.0)).flex_none().rounded(px(t.r_sm + 2.0)).bg(bg).left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).border_1().border_color(if active { with_alpha(t.accent, 0.55 * act) } else { t.rule })
             .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
             .relative()
             .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
-            .child(self.drag_probe(id))
+            .child(self.drag_probe(id, off))
             .text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(if loading { t.ink2 } else { t.ink })
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
@@ -2596,8 +2735,8 @@ impl Browser {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.close_tab(id, cx)))
             .child(self.tab_icon(tab_private, tab_internal, &tab_uri, 26.0, 7.0, initial, 14.0, loading))
-            .children(self.audio_btn(id, 11.0, cx).map(|a| div().absolute().right(px(-2.0)).top(px(-2.0)).child(a)))
-            .into_any_element()
+            .children(self.audio_btn(id, 11.0, cx).map(|a| div().absolute().right(px(-2.0)).top(px(-2.0)).child(a)));
+        if lifted { gpui::deferred(el.bg(lifted_bg(&t)).shadow_md()).with_priority(1).into_any_element() } else { el.into_any_element() }
     }
 
     /// A tab row in the sidebar; icon only when it is folded.
@@ -2613,17 +2752,19 @@ impl Browser {
         let lazy = tab.lazy;
         let active = id == self.current;
         let hid = format!("tab{id}");
-        let over = self.hov(&hid);
+        let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
         let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
         let hid2 = hid.clone();
         let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let close_over = self.hov(&format!("x{id}"));
-        div().id(SharedString::from(hid)).h(px(38.0)).px(px(if small { 0.0 } else { 8.0 })).rounded(px(t.r_sm)).bg(bg).relative().flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
+        let (off, lifted) = self.tab_offset(id);
+        let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
+        let el = div().id(SharedString::from(hid)).h(px(38.0)).px(px(if small { 0.0 } else { 8.0 })).rounded(px(t.r_sm)).bg(if lifted { lifted_bg(&t) } else { bg }).relative().left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).when(lifted, |e| e.shadow_md()).flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
             .when(small, |d| d.justify_center())
             .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
-            .child(self.drag_probe(id))
+            .child(self.drag_probe(id, off))
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                 cx.notify();
@@ -2663,7 +2804,8 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.close_tab(id, cx)))
                     .child(icons::icon("x", 13.0, t.ink2, t.accent, false, false))
             }))
-            .into_any_element()
+            ;
+        if lifted { gpui::deferred(el).with_priority(1).into_any_element() } else { el.into_any_element() }
     }
 
     /// Safari's toolbar: sidebar, back and forward on the left; the address field in the middle,
@@ -2719,7 +2861,7 @@ impl Browser {
         let zoom_pct = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         let zoom_over = self.hov("addr_zoom");
         // Rounder than the rest, outlined: faintly at rest (brighter under the pointer), in the accent while typing.
-        let field = div().id("addr").relative().h(px(34.0)).w(px(fw)).flex_none().rounded(px((t.r_sm + 6.0).min(17.0))).bg(if editing { t.sheet } else { theme::mix(t.hover, t.sel, tint * 0.7) })
+        let field = div().id("addr").relative().h(px(34.0)).w(px(fw)).flex_none().overflow_hidden().rounded(px((t.r_sm + 6.0).min(17.0))).bg(if editing { t.sheet } else { theme::mix(t.hover, t.sel, tint * 0.7) })
             .when(editing, |d| d.border_2().border_color(t.accent))
             .when(!editing, |d| d.border_1().border_color(with_alpha(t.ink, 0.13 + 0.09 * tint)))
             .pl(px(pad_l)).pr(px(pad_r))
@@ -3147,7 +3289,7 @@ impl Browser {
             let lazy = tab.lazy;
             let active = id == self.current;
             let hid = format!("tab{id}");
-            let over = self.hov(&hid);
+            let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
             let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
             let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
             let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
@@ -3183,7 +3325,10 @@ impl Browser {
             if let Some(c) = gcolor {
                 el = el.child(div().absolute().left(px(6.0)).right(px(6.0)).top(px(1.0)).h(px(2.0)).rounded(px(1.0)).bg(c));
             }
-            el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position))).child(self.drag_probe(id));
+            let (off, lifted) = self.tab_offset(id);
+            let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
+            el = el.left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).when(lifted, |e| e.bg(lifted_bg(&t)).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_md());
+            el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position))).child(self.drag_probe(id, off));
             el = if pinned { el.w(px(40.0 * grow)).flex_none() } else { el.flex_1().min_w(px(80.0 * grow)).max_w(px(260.0 * grow)) };
             if grow < 0.999 {
                 el = el.overflow_hidden();
@@ -3204,7 +3349,7 @@ impl Browser {
                             .child(icons::icon("x", 11.0, t.ink2, t.accent, false, false))
                     }));
             }
-            row = row.child(el);
+            row = row.child(if lifted { gpui::deferred(el).with_priority(1).into_any_element() } else { el.into_any_element() });
         }
         row = self.ghosts_at(row, n_tabs, true, classic);
         // New tab: right after the last tab, and not pushed along as tabs share the row.
@@ -4243,6 +4388,22 @@ impl Render for Browser {
 
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];
+        // A tab pulled out of the row: a card of it under the pointer.
+        if let Some((id, cur)) = self.tab_drag.as_ref().filter(|d| d.detached).map(|d| (d.id, d.cur)) {
+            if let Some(tab) = self.tabs.iter().find(|x| x.id == id) {
+                let title = Self::label_of(tab);
+                let (uri, private, internal, loading) = (tab.uri.clone(), tab.private, tab.internal, tab.loading);
+                let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
+                let v = self.springs.enter("e:tabcard", 260.0, 0.6) as f32;
+                overlays.push(
+                    div().absolute().left(px(f32::from(cur.x) - 24.0)).top(px(f32::from(cur.y) - 18.0)).w(px(220.0)).h(px(36.0)).opacity(quick(v)).rounded(px(t.r_sm + 2.0))
+                        .bg(t.dialog).border_1().border_color(with_alpha(t.accent, 0.6)).shadow_lg().px(px(10.0)).flex().items_center().gap(px(8.0))
+                        .child(self.tab_icon(private, internal, &uri, 16.0, 4.0, initial, 9.5, loading))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(title))
+                        .into_any_element(),
+                );
+            }
+        }
         if let Some(pos) = self.strip_menu {
             let rows = self.strip_rows();
             let y = f32::from(pos.y).min(wh - menu_height(&rows) - 8.0).max(8.0);
@@ -4536,8 +4697,24 @@ impl Render for Browser {
             .key_context("Browser")
             // Files and links dropped from other apps.
             .on_drop(cx.listener(|b, paths: &gpui::ExternalPaths, w, cx| b.dropped(paths.paths().to_vec(), w.mouse_position(), cx)))
-            .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _w, cx| b.tab_drag_move(e, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|b, _e: &MouseUpEvent, _w, _cx| b.tab_drag_end()))
+            // A tab being dragged: followed wherever the pointer goes, out of the window too.
+            .children(self.tab_drag.is_some().then(|| {
+                let me = cx.entity().downgrade();
+                canvas(|_, _, _| {}, move |_, _, window, _cx| {
+                    let m1 = me.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _w, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let _ = m1.update(cx, |b, cx| b.tab_drag_move(e.position, e.pressed_button, cx));
+                        }
+                    });
+                    let m2 = me.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _w, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left {
+                            let _ = m2.update(cx, |b, cx| b.tab_drag_end(e.position, cx));
+                        }
+                    });
+                }).absolute().size_0()
+            }))
             .on_key_down(cx.listener(|b, e: &KeyDownEvent, w, cx| b.key(e, w, cx)))
             .on_key_up(cx.listener(|b, e: &KeyUpEvent, w, _cx| {
                 if b.editing || !b.focus.is_focused(w) {
@@ -4680,4 +4857,56 @@ pub const MENU_ROW: f32 = 29.0;
 /// How tall a menu of these rows is (to keep it in the window).
 fn menu_height<T>(rows: &[(String, T)]) -> f32 {
     rows.iter().map(|r| if r.0 == "-" { 9.0 } else if r.0 == "@nav" { 34.0 } else { MENU_ROW }).sum::<f32>() + 12.0
+}
+
+/// Of Hyprland's windows (`clients`), the one under the pointer among these (window, address), on a
+/// workspace that shows; with where the pointer is in it.
+fn hypr_pick(clients: &serde_json::Value, shown: &[i64], at: (f64, f64), ours: &[(u64, String)]) -> Option<(u64, (f64, f64))> {
+    let mut best: Option<(i64, u64, (f64, f64))> = None;
+    for c in clients.as_array()? {
+        let addr = c["address"].as_str().unwrap_or("");
+        let Some((k, _)) = ours.iter().find(|(_, a)| a == addr) else { continue };
+        if !c["mapped"].as_bool().unwrap_or(true) || c["hidden"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        if !shown.contains(&c["workspace"]["id"].as_i64().unwrap_or(i64::MIN)) {
+            continue;
+        }
+        let (x, y) = (c["at"][0].as_f64()?, c["at"][1].as_f64()?);
+        let (w, h) = (c["size"][0].as_f64()?, c["size"][1].as_f64()?);
+        if at.0 < x || at.1 < y || at.0 >= x + w || at.1 >= y + h {
+            continue;
+        }
+        // The one in front: the most recently focused.
+        let order = c["focusHistoryID"].as_i64().unwrap_or(i64::MAX);
+        if best.as_ref().is_none_or(|b| order < b.0) {
+            best = Some((order, *k, (at.0 - x, at.1 - y)));
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+#[cfg(test)]
+mod hypr_tests {
+    #[test]
+    fn picks_the_window_under_the_pointer() {
+        let clients = serde_json::json!([
+            {"address": "0xa", "mapped": true, "hidden": false, "workspace": {"id": 1}, "at": [0, 0], "size": [600, 800], "focusHistoryID": 1},
+            {"address": "0xb", "mapped": true, "hidden": false, "workspace": {"id": 1}, "at": [600, 0], "size": [600, 800], "focusHistoryID": 0},
+            {"address": "0xc", "mapped": true, "hidden": false, "workspace": {"id": 2}, "at": [600, 0], "size": [600, 800], "focusHistoryID": 2},
+        ]);
+        let ours = vec![(1, "0xa".to_string()), (2, "0xb".to_string()), (3, "0xc".to_string())];
+        assert_eq!(super::hypr_pick(&clients, &[1], (700.0, 50.0), &ours), Some((2, (100.0, 50.0))));
+        assert_eq!(super::hypr_pick(&clients, &[1], (100.0, 50.0), &ours), Some((1, (100.0, 50.0))));
+        assert_eq!(super::hypr_pick(&clients, &[2], (100.0, 50.0), &ours), None);
+        assert_eq!(super::hypr_pick(&clients, &[1], (100.0, 50.0), &ours[1..]), None);
+    }
+}
+
+/// A tab being dragged: the selected tab's colour laid over the popups' solid one, so what it
+/// passes over does not show through.
+fn lifted_bg(t: &Theme) -> gpui::Rgba {
+    let (b, o) = (t.dialog, t.sel);
+    let a = o.a.clamp(0.0, 1.0);
+    gpui::Rgba { r: b.r * (1.0 - a) + o.r * a, g: b.g * (1.0 - a) + o.g * a, b: b.b * (1.0 - a) + o.b * a, a: 1.0 }
 }

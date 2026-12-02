@@ -40,6 +40,10 @@ impl Springs {
     pub fn any_moving(&self) -> bool {
         self.map.values().any(|(s, _)| s.moving)
     }
+    /// Where `key` is now (0 if it has not been asked for).
+    pub fn value(&self, key: &str) -> f64 {
+        self.map.get(key).map(|e| e.0.value).unwrap_or(0.0)
+    }
     pub fn snap(&mut self, key: &str, v: f64) {
         self.map.insert(key.to_string(), (Spring::new(v), v));
     }
