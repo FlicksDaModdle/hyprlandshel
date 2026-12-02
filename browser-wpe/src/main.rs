@@ -28,10 +28,11 @@ mod sites;
 mod web;
 mod windows;
 mod pip;
+mod dragcard;
 
 use engine::{Cmd, Engine, Ev, SelectItem};
 use futures::StreamExt;
-use gpui::{
+use gpui::{AnyWindowHandle, 
     canvas, div, img, prelude::*, px, rgb, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Entity, FocusHandle,
     FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage,
     ScrollWheelEvent, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions,
@@ -207,6 +208,11 @@ struct TabDrag {
     across: bool,
     /// Pulled out of the row: let go, it goes to another window or one of its own.
     detached: bool,
+    /// Drawn over every window while out of the row (a layer surface), and how to put a place in
+    /// this window on its screen: what to add, and the screen's corner. Asked once (Some(None):
+    /// asked, there is no knowing).
+    card: Option<AnyWindowHandle>,
+    screen: Option<Option<((f64, f64), (f64, f64))>>,
 }
 
 struct Browser {
@@ -2178,7 +2184,7 @@ impl Browser {
         let slot = self.tab_bounds.borrow().get(&id).copied().unwrap_or(Bounds { origin: pos, size: gpui::size(px(1.0), px(1.0)) });
         let pinned_tile = self.layout == Layout::Side && self.tabs.iter().any(|t| t.id == id && t.pinned);
         let across = self.layout == Layout::Bar || pinned_tile;
-        self.tab_drag = Some(TabDrag { id, moved: false, start: pos, cur: pos, slot, grab: pos - slot.origin, across, detached: false });
+        self.tab_drag = Some(TabDrag { id, moved: false, start: pos, cur: pos, slot, grab: pos - slot.origin, across, detached: false, card: None, screen: None });
     }
 
     /// A press that dragged a tab and let go is not a click on it.
@@ -2221,7 +2227,9 @@ impl Browser {
     fn tab_drag_move(&mut self, pos: gpui::Point<Pixels>, pressed: Option<MouseButton>, cx: &mut Context<Self>) {
         let Some(d) = self.tab_drag.as_mut() else { return };
         if pressed != Some(MouseButton::Left) {
-            self.tab_drag = None;
+            if let Some(c) = self.tab_drag.take().and_then(|d| d.card) {
+                dragcard::close(c, cx);
+            }
             cx.notify();
             return;
         }
@@ -2241,8 +2249,12 @@ impl Browser {
         let d = self.tab_drag.as_mut().unwrap();
         d.detached = can_go && off > if d.across { 58.0 } else { 50.0 };
         if d.detached {
+            self.drag_card(cx);
             cx.notify();
             return;
+        }
+        if let Some(c) = d.card.take() {
+            dragcard::close(c, cx);
         }
         // Its middle over another tab: they change places, the other sliding over.
         let id = d.id;
@@ -2284,8 +2296,37 @@ impl Browser {
         cx.notify();
     }
 
+    /// The card of the tab pulled out, over every window: made as it comes out, then kept under the
+    /// pointer.
+    fn drag_card(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.tab_drag.as_mut() else { return };
+        let local = (f32::from(d.cur.x) as f64, f32::from(d.cur.y) as f64);
+        let screen = *d.screen.get_or_insert_with(|| dragcard::screen_of(local));
+        let Some((off, corner)) = screen else { return };
+        let at = (local.0 + off.0 - corner.0, local.1 + off.1 - corner.1);
+        if let Some(c) = d.card {
+            dragcard::move_to(c, at, cx);
+            return;
+        }
+        let id = d.id;
+        let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { return };
+        let title = Self::label_of(tab);
+        let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
+        let private = tab.private;
+        let card = dragcard::open(title, initial, private, self.theme, at, cx);
+        if let Some(d) = self.tab_drag.as_mut() {
+            d.card = card;
+            if card.is_none() {
+                d.screen = Some(None);
+            }
+        }
+    }
+
     fn tab_drag_end(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(d) = self.tab_drag.take() else { return };
+        let Some(mut d) = self.tab_drag.take() else { return };
+        if let Some(c) = d.card.take() {
+            dragcard::close(c, cx);
+        }
         if !d.moved {
             return;
         }
@@ -4620,7 +4661,7 @@ impl Render for Browser {
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];
         // A tab pulled out of the row: a card of it under the pointer.
-        if let Some((id, cur)) = self.tab_drag.as_ref().filter(|d| d.detached).map(|d| (d.id, d.cur)) {
+        if let Some((id, cur)) = self.tab_drag.as_ref().filter(|d| d.detached && d.card.is_none()).map(|d| (d.id, d.cur)) {
             if let Some(tab) = self.tabs.iter().find(|x| x.id == id) {
                 let title = Self::label_of(tab);
                 let (uri, private, internal, loading) = (tab.uri.clone(), tab.private, tab.internal, tab.loading);
