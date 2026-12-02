@@ -70,6 +70,10 @@ pub enum Cmd {
     BlockerSet(String),
     BlockerLoad,
     BlockerOff,
+    /// The rules each site's switches make (pop-ups, media, fonts), as a rule list; empty: none.
+    SiteRules(String),
+    /// "Block an element": the picker over the page, in this colour.
+    PickElement(u64, String),
     /// The lists' scriptlets: (WebKit's URL patterns, script), in order (adblock.rs). They replace the
     /// ones before.
     Scriptlets(Vec<(Vec<String>, String)>),
@@ -154,11 +158,13 @@ pub struct EnginePrefs {
     pub webrtc: bool,
     pub webgl: bool,
     pub zoom: f64,
+    /// Sites JavaScript is off on (and their subdomains).
+    pub no_script: Vec<String>,
 }
 
 impl Default for EnginePrefs {
     fn default() -> Self {
-        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, strip_tracking: true, webrtc: true, webgl: true }
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, strip_tracking: true, webrtc: true, webgl: true, no_script: vec![] }
     }
 }
 
@@ -180,6 +186,75 @@ pub fn system_fonts() -> &'static (String, String, String) {
     })
 }
 
+/// What the web processes write (their pages' console, with WebKit's own notes) comes here, through a
+/// terminal of its own in place of this process's standard error, which they inherit: the content
+/// blocker's notes of what it stopped become `Ev::Blocked`. The rest goes on to where it was going
+/// (the pages' own console only when debugging).
+fn watch_console(ev: UnboundedSender<Ev>) {
+    use std::io::{BufRead, Write};
+    use std::os::fd::FromRawFd;
+    // A terminal, not a pipe: what writes to a terminal sends each line at once (to a pipe, only
+    // when a buffer fills), so what was blocked is known while the page loads.
+    let mut fds = [0i32; 2];
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        if m < 0 || libc::grantpt(m) != 0 || libc::unlockpt(m) != 0 {
+            return;
+        }
+        let name = libc::ptsname(m);
+        if name.is_null() {
+            return;
+        }
+        let sl = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+        if sl < 0 {
+            return;
+        }
+        // Lines as they are written: no echo, no "\r" added.
+        let mut tio: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(sl, &mut tio) == 0 {
+            libc::cfmakeraw(&mut tio);
+            libc::tcsetattr(sl, libc::TCSANOW, &tio);
+        }
+        fds = [m, sl];
+    }
+    let old = unsafe { libc::dup(2) };
+    if old < 0 || unsafe { libc::dup2(fds[1], 2) } < 0 {
+        return;
+    }
+    unsafe {
+        libc::close(fds[1]);
+        // Not handed on to processes started from here other than through fd 1.
+        libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(old, libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    let debug = std::env::var("BROWSER_DEBUG").is_ok();
+    let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    let mut out = unsafe { std::fs::File::from_raw_fd(old) };
+    std::thread::spawn(move || {
+        const MARK: &str = "Content blocker prevented frame displaying ";
+        for line in std::io::BufReader::new(read).split(b'\n').map_while(Result::ok) {
+            let text = String::from_utf8_lossy(&line);
+            if let Some(i) = text.find(MARK) {
+                if let Some((page, url)) = text[i + MARK.len()..].split_once(" from loading a resource from ") {
+                    let _ = ev.unbounded_send(Ev::Blocked { page: page.to_string(), url: url.trim().to_string() });
+                }
+            }
+            // The pages' own console only when debugging; everything else (the browser's own notes) as before.
+            if debug || !text.contains("CONSOLE ") {
+                let _ = out.write_all(&line);
+                let _ = out.write_all(b"\n");
+            }
+        }
+    });
+}
+
+/// Whether a page at this address may run its own JavaScript: unless it is off on its site.
+fn js_for(p: &EnginePrefs, uri: &str) -> bool {
+    let h = host_of(uri);
+    let h = h.split(':').next().unwrap_or("");
+    !p.no_script.iter().any(|s| h == s || h.ends_with(&format!(".{s}")))
+}
+
 fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     // Text a page does not give a font for, and the generic families, follow the system.
     let (sans, serif, mono) = system_fonts();
@@ -199,7 +274,8 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     st.set_minimum_font_size(p.min_font);
     st.set_enable_webrtc(p.webrtc);
     // BROWSER_DEBUG: pages' console messages on stdout (the blocker's scriptlets say what they did).
-    st.set_enable_write_console_messages_to_stdout(std::env::var("BROWSER_DEBUG").is_ok());
+    // Read by watch_console: the blocker's notes of what it stopped.
+    st.set_enable_write_console_messages_to_stdout(true);
     st.set_enable_webgl(p.webgl);
     if !p.user_agent.is_empty() {
         st.set_user_agent(Some(&p.user_agent));
@@ -288,6 +364,12 @@ pub enum Ev {
     Reader { id: u64, json: String },
     /// The blocker is ready (or its rules were refused).
     Blocker { ok: bool, note: String },
+    /// The blocker stopped a request (`url`) from a frame showing `page`.
+    Blocked { page: String, url: String },
+    /// The pointer's shape the page asks for over what is under it (a CSS cursor name: "pointer", "text"…).
+    Cursor { id: u64, name: String },
+    /// The element picker ended: the selector picked (the element already hidden), or nothing.
+    Picked { id: u64, selector: Option<String> },
     /// A page's source, for the view-source tab.
     Source { uri: String, text: String },
     /// A page saved (or why it was not).
@@ -323,7 +405,7 @@ impl Ev {
             PdfReady { origin, .. } => *origin,
             Loading { id, .. } | Nav { id, .. } | Hover { id, .. } | Capture { id, .. } | CaptureFailed { id } | Audio { id, .. } | PwSeen { id, .. } | PwSubmit { id, .. }
             | Spelling { id, .. } | Media { id, .. } | Notify { id, .. } | Select { id, .. } | SiteInfo { id, .. } | SiteCookies { id, .. } | Reader { id, .. }
-            | Favicon { id, .. } | Found { id, .. } | Permission { id, .. } | Dialog { id, .. } | Pip { id, .. } => *id,
+            | Favicon { id, .. } | Found { id, .. } | Permission { id, .. } | Dialog { id, .. } | Pip { id, .. } | Picked { id, .. } | Cursor { id, .. } => *id,
             _ => return None,
         })
     }
@@ -418,6 +500,7 @@ struct Host {
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
     let (tx, rx) = unbounded::<Cmd>();
     let (ev_tx, ev_rx) = unbounded::<Ev>();
+    watch_console(ev_tx.clone());
     let slots: Arc<Mutex<HashMap<u64, Slot>>> = Arc::new(Mutex::new(HashMap::new()));
     let slots2 = slots.clone();
     std::thread::spawn(move || {
@@ -730,8 +813,76 @@ fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::Use
     view
 }
 
+// ── the pointer's shape ─────────────────────────────────────────────────
+//
+// WebKit tells its view which cursor the page wants (CSS `cursor`, a link's hand, text's I-beam); a
+// headless view does nothing with it. Its class is given a function of ours that sends it on.
+
+thread_local! {
+    /// Each view (by its address) and its tab; and where to tell the shapes.
+    static CURSOR_VIEWS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
+    static CURSOR_TX: RefCell<Option<UnboundedSender<Ev>>> = const { RefCell::new(None) };
+}
+
+unsafe extern "C" fn cursor_from_name(view: *mut wp::ffi::WPEView, name: *const std::os::raw::c_char) {
+    if name.is_null() {
+        return;
+    }
+    let name = std::ffi::CStr::from_ptr(name).to_string_lossy().to_string();
+    let Some(id) = CURSOR_VIEWS.with(|m| m.borrow().get(&(view as usize)).copied()) else { return };
+    CURSOR_TX.with(|t| {
+        if let Some(tx) = t.borrow().as_ref() {
+            let _ = tx.unbounded_send(Ev::Cursor { id, name });
+        }
+    });
+}
+
+/// The view's class sends the shapes on (once for the class), and this view is known as the tab's.
+fn watch_cursor(host: &Rc<Host>, id: u64, wpe: &wp::View) {
+    use glib::translate::ToGlibPtr;
+    CURSOR_TX.with(|t| {
+        if t.borrow().is_none() {
+            *t.borrow_mut() = Some(host.ev.clone());
+        }
+    });
+    let ptr: *mut wp::ffi::WPEView = wpe.to_glib_none().0;
+    CURSOR_VIEWS.with(|m| m.borrow_mut().insert(ptr as usize, id));
+    unsafe {
+        let inst = ptr as *mut glib::gobject_ffi::GTypeInstance;
+        let klass = (*inst).g_class as *mut wp::ffi::WPEViewClass;
+        if !klass.is_null() && (*klass).set_cursor_from_name != Some(cursor_from_name) {
+            (*klass).set_cursor_from_name = Some(cursor_from_name);
+        }
+    }
+    // Forgotten with the view.
+    wpe.connect_destroy_notify_cursor(ptr as usize);
+}
+
+trait ForgetCursor {
+    fn connect_destroy_notify_cursor(&self, key: usize);
+}
+
+impl ForgetCursor for wp::View {
+    fn connect_destroy_notify_cursor(&self, key: usize) {
+        use glib::prelude::ObjectExt;
+        // Run when the view is finalized: it is no longer the tab's.
+        unsafe {
+            self.set_data("hs-cursor-key", ForgetOnDrop(key));
+        }
+    }
+}
+
+struct ForgetOnDrop(usize);
+impl Drop for ForgetOnDrop {
+    fn drop(&mut self) {
+        let k = self.0;
+        let _ = CURSOR_VIEWS.try_with(|m| m.borrow_mut().remove(&k));
+    }
+}
+
 fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
     let wpe = view.wpe_view().expect("a WPE view");
+    watch_cursor(host, id, &wpe);
     let toplevel = wpe.toplevel();
     // Pixels: at most a copy every 16 ms, always of the newest frame, so a page that paints
     // faster than the screen (or never stops animating) costs what the screen can show.
@@ -845,6 +996,14 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 return;
             }
             let Some(uri) = v.uri().map(|u| u.to_string()) else { return };
+            // The page's own scripts, as the site is allowed them: set before the page is parsed (the
+            // browser's own, in worlds of their own, still run).
+            if let Some(st) = v.settings() {
+                let js = js_for(&hu.prefs.borrow(), &uri);
+                if st.enables_javascript_markup() != js {
+                    st.set_enable_javascript_markup(js);
+                }
+            }
             if uri.contains(ALLOW_HTTP) {
                 hu.http_ok.borrow_mut().insert(host_of(&uri));
                 return;
@@ -1092,7 +1251,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1355,6 +1514,17 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
         }
+        Cmd::PickElement(id, accent) => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                let body = include_str!("picker.js").replace("ACCENT", &format!("{accent:?}"));
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let r = v.call_async_javascript_function_future(&body, None, Some("hs-picker"), None).await;
+                    let selector = r.ok().filter(|x| x.is_string()).map(|x| x.to_str().to_string()).filter(|s| !s.is_empty());
+                    let _ = tx.unbounded_send(Ev::Picked { id, selector });
+                });
+            }
+        }
         Cmd::RunJs(id, code) => {
             if let Some((v, _, _)) = tab(id) {
                 glib::MainContext::ref_thread_default().spawn_local(async move {
@@ -1386,7 +1556,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 let t0 = std::time::Instant::now();
                 match h.filters.save_future("ads", &bytes).await {
                     Ok(f) => {
-                        h.ucm.remove_all_filters();
+                        h.ucm.remove_filter_by_id("ads");
                         h.ucm.add_filter(&f);
                         let _ = h.ev.unbounded_send(Ev::Blocker { ok: true, note: format!("compiled in {:.1} s", t0.elapsed().as_secs_f32()) });
                     }
@@ -1401,7 +1571,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             glib::MainContext::ref_thread_default().spawn_local(async move {
                 match h.filters.load_future("ads").await {
                     Ok(f) => {
-                        h.ucm.remove_all_filters();
+                        h.ucm.remove_filter_by_id("ads");
                         h.ucm.add_filter(&f);
                         let _ = h.ev.unbounded_send(Ev::Blocker { ok: true, note: "loaded".into() });
                     }
@@ -1411,8 +1581,24 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 }
             });
         }
+        Cmd::SiteRules(json) => {
+            host.ucm.remove_filter_by_id("site");
+            if !json.is_empty() {
+                let h = host.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let bytes = glib::Bytes::from_owned(json.into_bytes());
+                    match h.filters.save_future("site", &bytes).await {
+                        Ok(f) => {
+                            h.ucm.remove_filter_by_id("site");
+                            h.ucm.add_filter(&f);
+                        }
+                        Err(e) => eprintln!("blocker: site rules refused: {e}"),
+                    }
+                });
+            }
+        }
         Cmd::BlockerOff => {
-            host.ucm.remove_all_filters();
+            host.ucm.remove_filter_by_id("ads");
             for sc in host.scriptlets.borrow_mut().drain(..) {
                 host.ucm.remove_script(&sc);
             }
@@ -1623,6 +1809,9 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
             for t in host.tabs.borrow().values() {
                 if let Some(st) = t.view.settings() {
                     apply_settings(&st, &p);
+                    if let Some(u) = t.view.uri() {
+                        st.set_enable_javascript_markup(js_for(&p, &u));
+                    }
                 }
             }
             if let Some(cm) = host.session.cookie_manager() {

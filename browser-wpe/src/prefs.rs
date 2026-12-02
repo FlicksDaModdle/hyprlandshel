@@ -57,6 +57,22 @@ pub struct Prefs {
     pub lists_auto: bool,
     /// Sites ad and tracker blocking is off on (the site's panel switches it).
     pub block_off: Vec<String>,
+    /// Built-in filter lists turned off (by name).
+    pub lists_off: Vec<String>,
+    /// Optional filter lists turned on (by name).
+    pub lists_on: Vec<String>,
+    /// Filter lists of your own, by address.
+    pub lists_custom: Vec<String>,
+    /// Sites boxes are not hidden on (element hiding and scriptlets off).
+    pub cosmetic_off: Vec<String>,
+    /// Sites no pop-up windows open from.
+    pub block_popups: Vec<String>,
+    /// Sites no video or audio loads on.
+    pub block_media: Vec<String>,
+    /// Sites no downloaded fonts load on.
+    pub block_fonts: Vec<String>,
+    /// Sites JavaScript is off on.
+    pub no_script: Vec<String>,
     /// Tracking tags (utm_…, fbclid, gclid…) taken off addresses before they are opened.
     pub strip_tracking: bool,
     pub agent: u8,
@@ -72,6 +88,10 @@ pub struct Prefs {
     pub inspector_native: bool,
     /// Ads and trackers blocked.
     pub blocker: bool,
+    /// Pages drawn with the graphics card (off: the processor); videos decoded by it. Both read when
+    /// the browser starts.
+    pub gpu_draw: bool,
+    pub hw_video: bool,
     /// Offer to save logins; fill saved ones; ask for the face or password before using them.
     pub pw_save: bool,
     pub pw_fill: bool,
@@ -104,6 +124,14 @@ impl Default for Prefs {
             fresh_start: false,
             lists_auto: true,
             block_off: vec![],
+            lists_off: vec![],
+            lists_on: vec![],
+            lists_custom: vec![],
+            cosmetic_off: vec![],
+            block_popups: vec![],
+            block_media: vec![],
+            block_fonts: vec![],
+            no_script: vec![],
             strip_tracking: true,
             agent: 0,
             cookies: 1,
@@ -114,6 +142,8 @@ impl Default for Prefs {
             dock_right: false,
             inspector_native: false,
             blocker: true,
+            gpu_draw: true,
+            hw_video: true,
             pw_save: true,
             pw_fill: true,
             pw_lock: true,
@@ -157,6 +187,14 @@ impl Prefs {
             fresh_start: b("freshStart", d.fresh_start),
             lists_auto: b("listsAuto", d.lists_auto),
             block_off: v["blockOff"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            lists_off: v["listsOff"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            lists_on: v["listsOn"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            lists_custom: v["listsCustom"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            cosmetic_off: v["cosmeticOff"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            block_popups: v["blockPopups"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            block_media: v["blockMedia"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            block_fonts: v["blockFonts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            no_script: v["noScript"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             strip_tracking: b("stripTracking", d.strip_tracking),
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
@@ -167,6 +205,8 @@ impl Prefs {
             dock_right: b("dockRight", d.dock_right),
             inspector_native: b("inspectorNative", d.inspector_native),
             blocker: b("blocker", d.blocker),
+            gpu_draw: b("gpuDraw", d.gpu_draw),
+            hw_video: b("hwVideo", d.hw_video),
             pw_save: b("pwSave", d.pw_save),
             pw_fill: b("pwFill", d.pw_fill),
             pw_lock: b("pwLock", d.pw_lock),
@@ -182,10 +222,14 @@ impl Prefs {
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
             "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "sleepAfter": self.sleep_after, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
-            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off, "stripTracking": self.strip_tracking,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off,  "stripTracking": self.strip_tracking,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
-            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
+            "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "gpuDraw": self.gpu_draw, "hwVideo": self.hw_video, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
+        let mut v = v;
+        for (k, list) in [("listsOff", &self.lists_off), ("listsOn", &self.lists_on), ("listsCustom", &self.lists_custom), ("cosmeticOff", &self.cosmetic_off), ("blockPopups", &self.block_popups), ("blockMedia", &self.block_media), ("blockFonts", &self.block_fonts), ("noScript", &self.no_script)] {
+            v[k] = json!(list);
+        }
         let _ = std::fs::write(p, v.to_string());
     }
 
@@ -230,6 +274,7 @@ impl Prefs {
             inspector: self.inspector,
             min_font: self.min_font,
             zoom: self.zoom as f64 / 100.0,
+            no_script: self.no_script.clone(),
         }
     }
 }

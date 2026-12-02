@@ -138,6 +138,58 @@ var w=encodeURIComponent(v);location.href=T.template.indexOf('%s')>=0?T.template
 }
 
 /// The X keysym for a key press.
+/// The key's place on the keyboard (an XKB keycode, as a US keyboard has it): what a page reads as
+/// `event.code` ("ArrowUp", "KeyM", "Space"), which many video players go by. 0: not known.
+pub fn hw_keycode(k: &Keystroke) -> u32 {
+    let key = k.key.as_str();
+    const ROWS: [(&str, u32); 4] = [("1234567890-=", 10), ("qwertyuiop[]", 24), ("asdfghjkl;'`", 38), ("zxcvbnm,./", 52)];
+    if key.chars().count() == 1 {
+        let c = key.chars().next().unwrap().to_ascii_lowercase();
+        if c == '\\' {
+            return 51;
+        }
+        for (row, first) in ROWS {
+            if let Some(i) = row.chars().position(|x| x == c) {
+                return first + i as u32;
+            }
+        }
+        // A shifted character: the key it is on.
+        let base = match c {
+            '!' => '1', '@' => '2', '#' => '3', '$' => '4', '%' => '5', '^' => '6', '&' => '7', '*' => '8', '(' => '9', ')' => '0',
+            '_' => '-', '+' => '=', '{' => '[', '}' => ']', ':' => ';', '"' => '\'', '~' => '`', '<' => ',', '>' => '.', '?' => '/', '|' => '\\',
+            _ => return 0,
+        };
+        if base == '\\' {
+            return 51;
+        }
+        for (row, first) in ROWS {
+            if let Some(i) = row.chars().position(|x| x == base) {
+                return first + i as u32;
+            }
+        }
+        return 0;
+    }
+    match key {
+        "escape" => 9,
+        "backspace" => 22,
+        "tab" => 23,
+        "enter" => 36,
+        "space" => 65,
+        "f1" => 67, "f2" => 68, "f3" => 69, "f4" => 70, "f5" => 71, "f6" => 72, "f7" => 73, "f8" => 74, "f9" => 75, "f10" => 76, "f11" => 95, "f12" => 96,
+        "home" => 110,
+        "up" => 111,
+        "pageup" => 112,
+        "left" => 113,
+        "right" => 114,
+        "end" => 115,
+        "down" => 116,
+        "pagedown" => 117,
+        "insert" => 118,
+        "delete" => 119,
+        _ => 0,
+    }
+}
+
 pub fn keyval(k: &Keystroke) -> Option<u32> {
     let named = match k.key.as_str() {
         "enter" => 0xff0d,

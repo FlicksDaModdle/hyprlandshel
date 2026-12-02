@@ -23,6 +23,14 @@ impl Browser {
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
+        let p = &self.prefs;
+        if (p.block_popups != before.block_popups || p.block_media != before.block_media || p.block_fonts != before.block_fonts) && p.blocker {
+            self.send_site_rules();
+        }
+        if (p.lists_off != before.lists_off || p.lists_on != before.lists_on || p.lists_custom != before.lists_custom || p.cosmetic_off != before.cosmetic_off) && p.blocker {
+            self.blocker_asked_reload = true;
+            self.start_blocker(false);
+        }
         if self.prefs.block_off != before.block_off && self.prefs.blocker {
             self.blocker_asked_reload = true;
             self.start_blocker(false);
@@ -293,7 +301,8 @@ impl Browser {
         let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
         let searching = !self.s_q.is_empty();
         let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
-        for (i, label) in ["General", "Appearance", "Privacy & data", "Websites", "Shortcuts", "Advanced"].into_iter().enumerate() {
+        // (Blocking came later: its number is the last, its place is after Privacy.)
+        for (i, label) in [(0usize, "General"), (1, "Appearance"), (2, "Privacy & data"), (6, "Blocking"), (3, "Websites"), (4, "Shortcuts"), (5, "Advanced")] {
             let on = self.s_page as usize == i;
             let hid: SharedString = format!("s_page{i}").into();
             let hid2 = hid.clone();
@@ -486,23 +495,6 @@ impl Browser {
             self.s_row("Cached files", "Pictures and scripts kept to load pages faster", c_cache),
         ]));
 
-        // Content blocking.
-        let blk = self.s_switch("blk", p.blocker, cx, |p, on| p.blocker = on);
-        let upd = self.s_button("blk_upd", "Update lists now", cx, |b, cx| {
-            b.start_blocker(true);
-            b.blocker_asked_reload = true;
-            b.say("Updating the filter lists…", cx);
-        });
-        let rules = std::fs::read_to_string(crate::adblock::dir().join("compiled")).ok().and_then(|t| t.trim().parse::<usize>().ok());
-        let note = match (&rules, self.blocker_note.is_empty()) {
-            (Some(n), _) => format!("{n} rules from uBlock Origin's lists, EasyList and EasyPrivacy; refreshed every 5 days"),
-            (None, _) => "Lists are downloaded the first time it is on".to_string(),
-        };
-        page = page.child(self.s_section("Content blocking", vec![
-            self.s_row("Block ads and trackers", "Stops advertising and tracking requests, and hides ad boxes. Takes effect on the next page load", blk),
-            self.s_row("Filter lists", &note, upd),
-        ]));
-
         // Passwords.
         let pw_save = self.s_switch("pw_save", p.pw_save, cx, |p, on| p.pw_save = on);
         let pw_fill = self.s_switch("pw_fill", p.pw_fill, cx, |p, on| p.pw_fill = on);
@@ -615,10 +607,12 @@ impl Browser {
         let mut page = if !q.is_empty() {
             let p = self.general_body(page, cx);
             let p = self.privacy_body(p, cx);
+            let p = self.blocking_body(p, cx);
             self.shortcuts_body(p, cx)
         } else {
             match self.s_page {
                 2 => self.privacy_body(page, cx),
+                6 => self.blocking_body(page, cx),
                 4 => self.shortcuts_body(page, cx),
                 _ => self.general_body(page, cx),
             }
@@ -634,6 +628,161 @@ impl Browser {
                 }
             }))
             .child(page.mx_auto().flex_none()).into_any_element()
+    }
+
+    /// The blocker's dashboard: on or off, the filter lists (uBlock Origin's, the optional ones, your
+    /// own by address), your own rules, and the sites it is told to treat differently.
+    fn blocking_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.prefs.clone();
+        let mut page = page_in;
+        let blk = self.s_switch("blk", p.blocker, cx, |p, on| p.blocker = on);
+        let upd = self.s_button("blk_upd", "Update lists now", cx, |b, cx| {
+            b.start_blocker(true);
+            b.blocker_asked_reload = true;
+            b.say("Updating the filter lists…", cx);
+        });
+        let auto = self.s_switch("lists_auto2", p.lists_auto, cx, |p, on| p.lists_auto = on);
+        let rules = std::fs::read_to_string(crate::adblock::dir().join("compiled")).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let note = match rules {
+            Some(n) if n >= 124_000 => format!("{n} rules in use: WebKit holds no more, so some of the lists' rules are left out. Fewer lists keeps them all"),
+            Some(n) => format!("{n} rules in use, from the lists below and your filters"),
+            None => "Lists are downloaded the first time it is on".to_string(),
+        };
+        page = page.child(self.s_section("Content blocking", vec![
+            self.s_row("Block ads and trackers", "Stops advertising and tracking requests, and hides ad boxes. The shield in the address field has the switches for each site", blk),
+            self.s_row("Rules", &note, upd),
+            self.s_row("Refresh the lists by themselves", "Every 5 days, from where each list comes from. Off: only when you press Update lists now", auto),
+        ]));
+
+        // The lists.
+        let mut rows: Els = vec![];
+        for (i, (name, url)) in crate::adblock::LISTS.iter().enumerate() {
+            let on = !p.lists_off.iter().any(|x| x == name);
+            let n = name.to_string();
+            let sw = self.s_switch(&format!("bl_{i}"), on, cx, move |p, on| {
+                p.lists_off.retain(|x| *x != n);
+                if !on {
+                    p.lists_off.push(n.clone());
+                }
+            });
+            rows.push(self.s_row(name, &format!("Built in · {}", crate::web::split_uri(url).0), sw));
+        }
+        for (i, (name, _url, what)) in crate::adblock::EXTRA.iter().enumerate() {
+            let on = p.lists_on.iter().any(|x| x == name);
+            let n = name.to_string();
+            let sw = self.s_switch(&format!("bx_{i}"), on, cx, move |p, on| {
+                p.lists_on.retain(|x| *x != n);
+                if on {
+                    p.lists_on.push(n.clone());
+                }
+            });
+            rows.push(self.s_row(name, what, sw));
+        }
+        for (i, url) in p.lists_custom.iter().enumerate() {
+            let u = url.clone();
+            let rm = self.s_pill(format!("bc_rm{i}"), "Remove", cx, move |b, cx| {
+                let u = u.clone();
+                b.set_prefs(move |p| p.lists_custom.retain(|x| *x != u), cx);
+            });
+            rows.push(self.s_row(url, "Your own list, by address", rm));
+        }
+        let add = self.s_pill("bc_add".into(), "Add", cx, |b, cx| b.add_custom_list(cx));
+        rows.push(self.s_row("Add a list", "The address of a filter list in uBlock Origin's or Adblock Plus's format", div().flex().items_center().gap(px(8.0)).child(self.s_field(&self.s_list)).child(add).into_any_element()));
+        page = page.child(self.s_section("Filter lists", rows));
+
+        // Your own rules.
+        let mine = crate::adblock::my_filters();
+        let mut rows: Els = vec![];
+        for (i, rule) in mine.iter().enumerate() {
+            let r = rule.clone();
+            let rm = self.s_pill(format!("mf_rm{i}"), "Remove", cx, move |b, cx| {
+                let mut m = crate::adblock::my_filters();
+                m.retain(|x| *x != r);
+                crate::adblock::set_my_filters(&m);
+                b.start_blocker(false);
+                cx.notify();
+            });
+            let what = if rule.contains("##") { "Hides what it names" } else if rule.starts_with("@@") { "Lets it through" } else { "Blocks requests to it" };
+            rows.push(self.s_row(rule, what, rm));
+        }
+        let add = self.s_pill("mf_add".into(), "Add", cx, |b, cx| b.add_my_filter(cx));
+        rows.push(self.s_row("Add a rule", "example.com##.ad-box hides a box · ||ads.example.com^ blocks a server · @@||example.com^ lets a site through. Block an element (in the shield) writes these for you", div().flex().items_center().gap(px(8.0)).child(self.s_field(&self.s_rule)).child(add).into_any_element()));
+        page = page.child(self.s_section("My filters", rows));
+
+        // Sites treated differently.
+        let mut sites: Vec<String> = vec![];
+        for v in [&p.block_off, &p.cosmetic_off, &p.block_popups, &p.block_media, &p.block_fonts, &p.no_script] {
+            for s in v {
+                if !sites.contains(s) {
+                    sites.push(s.clone());
+                }
+            }
+        }
+        sites.sort();
+        let mut rows: Els = vec![];
+        if sites.is_empty() {
+            rows.push(self.s_row("None yet", "Turn blocking off for a site, or one of its switches on, with the shield in the address field", div().into_any_element()));
+        }
+        for (i, site) in sites.iter().enumerate() {
+            let has = |v: &Vec<String>| v.contains(site);
+            let mut words = vec![];
+            if has(&p.block_off) { words.push("blocking off"); }
+            if has(&p.block_popups) { words.push("no pop-ups"); }
+            if has(&p.block_media) { words.push("no media"); }
+            if has(&p.cosmetic_off) { words.push("no element hiding"); }
+            if has(&p.block_fonts) { words.push("no downloaded fonts"); }
+            if has(&p.no_script) { words.push("no JavaScript"); }
+            let s2 = site.clone();
+            let rm = self.s_pill(format!("bs_rm{i}"), "Reset", cx, move |b, cx| {
+                let s = s2.clone();
+                b.set_prefs(move |p| {
+                    for v in [&mut p.block_off, &mut p.cosmetic_off, &mut p.block_popups, &mut p.block_media, &mut p.block_fonts, &mut p.no_script] {
+                        v.retain(|x| *x != s);
+                    }
+                }, cx);
+            });
+            let mut w = words.join(", ");
+            if let Some(c) = w.get_mut(0..1) { c.make_ascii_uppercase(); }
+            rows.push(self.s_row(site, &w, rm));
+        }
+        page.child(self.s_section("Sites", rows))
+    }
+
+    pub fn add_custom_list(&mut self, cx: &mut Context<Self>) {
+        let url = self.s_list.read(cx).text().trim().to_string();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            self.say("A list's address starts with https://", cx);
+            return;
+        }
+        self.s_list.update(cx, |i, cx| i.set_text("", cx));
+        let u = url.clone();
+        self.set_prefs(move |p| if !p.lists_custom.contains(&u) { p.lists_custom.push(u.clone()) }, cx);
+        self.say("Fetching the list…", cx);
+    }
+
+    pub fn add_my_filter(&mut self, cx: &mut Context<Self>) {
+        let rule = self.s_rule.read(cx).text().trim().to_string();
+        if rule.is_empty() || rule.starts_with('!') {
+            return;
+        }
+        self.s_rule.update(cx, |i, cx| i.set_text("", cx));
+        let mut m = crate::adblock::my_filters();
+        if !m.contains(&rule) {
+            m.push(rule);
+            crate::adblock::set_my_filters(&m);
+            self.start_blocker(false);
+        }
+        cx.notify();
+    }
+
+    /// Settings, on one of its pages ("Content blocking": the blocker's).
+    pub fn open_settings_at(&mut self, what: &str, cx: &mut Context<Self>) {
+        self.open_settings_tab(cx);
+        self.s_page = match what {
+            "Content blocking" => 6,
+            _ => 0,
+        };
+        cx.notify();
     }
 
     /// Whether a page's sections are drawn: the page picked, or every page while searching.
@@ -751,6 +900,15 @@ impl Browser {
             b.s_custom.update(cx, |i, cx| i.set_text("", cx));
             b.say("Settings reset", cx);
         });
+        let gpu = self.s_switch("gpu_draw", p.gpu_draw, cx, |p, on| p.gpu_draw = on);
+        let hwv = self.s_switch("hw_video", p.hw_video, cx, |p, on| p.hw_video = on);
+        let restart = |now: bool, set: bool| if now == set { "" } else { " (after the browser is restarted)" };
+        let gpu_note = format!("Pages are drawn by the graphics card. Off: by the processor, slower and warmer, for a card that draws wrongly{}", restart(crate::gpu_at_start().0, p.gpu_draw));
+        let hwv_note = format!("Videos are decoded by the graphics card, which saves battery. Off: by the processor{}", restart(crate::gpu_at_start().1, p.hw_video));
+        if self.s_show(5) { page = page.child(self.s_section("Graphics", vec![
+            self.s_row("Hardware acceleration", &gpu_note, gpu),
+            self.s_row("Hardware video decoding", &hwv_note, hwv),
+        ])); }
         if self.s_show(5) { page = page.child(self.s_section("Advanced", vec![
             self.s_row("Identify as", "Some sites send a different page to a browser they do not know", agent),
             self.s_row("Developer tools", "Adds Inspect element to the right-click menu", dev),

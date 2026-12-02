@@ -23,6 +23,102 @@ pub const LISTS: &[(&str, &str)] = &[
     ("uBlock quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"),
 ];
 
+/// Lists that are off until chosen (in Settings, Content blocking): name, address, what it is for.
+pub const EXTRA: &[(&str, &str, &str)] = &[
+    ("uBlock cookie notices", "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt", "Cookie banners"),
+    ("uBlock annoyances", "https://ublockorigin.github.io/uAssets/filters/annoyances-others.txt", "Newsletter pop-ups, sticky boxes, \"open in the app\""),
+    ("EasyList cookie notices", "https://ublockorigin.github.io/uAssets/thirdparties/easylist-cookies.txt", "Cookie banners"),
+    ("EasyList annoyances", "https://ublockorigin.github.io/uAssets/thirdparties/easylist-annoyances.txt", "Pop-ups and overlays"),
+    ("EasyList social widgets", "https://ublockorigin.github.io/uAssets/thirdparties/easylist-social.txt", "Like and share buttons, which track you"),
+    ("Peter Lowe's list", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext", "Ad and tracking servers"),
+    ("Block outsider intrusion into LAN", "https://ublockorigin.github.io/uAssets/filters/lan-block.txt", "Sites reaching into your home network"),
+    ("AdGuard Base", "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt", "More ads, large"),
+    ("AdGuard Annoyances", "https://filters.adtidy.org/extension/ublock/filters/14.txt", "Pop-ups, widgets and notices, large"),
+];
+
+/// Your own rules ("My filters"), one a line, in the lists' own syntax.
+pub fn my_filters_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let base = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| std::path::Path::new(&home).join(".config"));
+    base.join("hyprshell-browser-wpe/my-filters.txt")
+}
+
+pub fn my_filters() -> Vec<String> {
+    std::fs::read_to_string(my_filters_path()).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+pub fn set_my_filters(rules: &[String]) {
+    let p = my_filters_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(p, rules.join("\n") + "\n");
+}
+
+/// A list chosen: the file it is kept in, where it comes from, and whether it may use uBlock's
+/// "trusted" scriptlets.
+pub struct Chosen {
+    pub file: String,
+    pub name: String,
+    pub url: String,
+    pub trusted: bool,
+}
+
+/// The lists in use: the built-in ones not turned off, the optional ones turned on, your own addresses.
+pub fn chosen(off: &[String], on: &[String], custom: &[String]) -> Vec<Chosen> {
+    let mut v = vec![];
+    for (i, (name, url)) in LISTS.iter().enumerate() {
+        if !off.iter().any(|o| o == name) {
+            v.push(Chosen { file: format!("{i}.txt"), name: name.to_string(), url: url.to_string(), trusted: trusted_list(i) });
+        }
+    }
+    for (i, (name, url, _)) in EXTRA.iter().enumerate() {
+        if on.iter().any(|o| o == name) {
+            v.push(Chosen { file: format!("x{i}.txt"), name: name.to_string(), url: url.to_string(), trusted: false });
+        }
+    }
+    for url in custom {
+        let mut h: u64 = 1469598103934665603;
+        for b in url.bytes() {
+            h = (h ^ b as u64).wrapping_mul(1099511628211);
+        }
+        v.push(Chosen { file: format!("c{h:016x}.txt"), name: url.clone(), url: url.clone(), trusted: false });
+    }
+    v
+}
+
+/// The rules for the switches each site can have (pop-ups, media, fonts): a list of their own, small,
+/// so a switch takes effect at once. Empty: none.
+pub fn site_rules(popups: &[String], media: &[String], fonts: &[String]) -> String {
+    let mut all: Vec<Value> = vec![];
+    let dom = |v: &[String]| -> Vec<String> { v.iter().map(|h| format!("*{h}")).collect() };
+    if !popups.is_empty() {
+        all.push(json!({ "trigger": { "url-filter": ".*", "resource-type": ["popup"], "if-domain": dom(popups) }, "action": { "type": "block" } }));
+    }
+    if !media.is_empty() {
+        all.push(json!({ "trigger": { "url-filter": ".*", "resource-type": ["media"], "if-domain": dom(media) }, "action": { "type": "block" } }));
+    }
+    if !fonts.is_empty() {
+        all.push(json!({ "trigger": { "url-filter": "^https?://", "resource-type": ["font"], "if-domain": dom(fonts) }, "action": { "type": "block" } }));
+    }
+    if all.is_empty() {
+        return String::new();
+    }
+    Value::Array(all).to_string()
+}
+
+/// What the compiled rules were made from: when it changes, they are made again.
+pub fn rules_key(off: &[String], cosmetic_off: &[String], lists: &[Chosen], mine: &[String]) -> String {
+    let mut h: u64 = 1469598103934665603;
+    for l in mine {
+        for b in l.bytes().chain(std::iter::once(b'\n')) {
+            h = (h ^ b as u64).wrapping_mul(1099511628211);
+        }
+    }
+    let names: Vec<&str> = lists.iter().map(|c| c.file.as_str()).collect();
+    format!("{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
+}
+
 /// WebKit takes 150,000 rules; this leaves room and keeps what is loaded small.
 const MAX_RULES: usize = 125_000;
 
@@ -274,13 +370,28 @@ pub fn convert(texts: &[String]) -> (String, usize) {
 /// The rules, with blocking left off on the sites in `off` (and their subdomains): one rule at the very
 /// end tells WebKit to forget every rule before it on those sites' pages.
 pub fn convert_with(texts: &[String], off: &[String]) -> (String, usize) {
-    let (json, n) = convert_lists(texts);
-    if off.is_empty() {
-        return (json, n);
+    convert_full(texts, off, &[])
+}
+
+/// The same, with element hiding left off on the sites in `cosmetic_off`: the hiding rules come first,
+/// then one rule that forgets them on those sites, then the blocking ones.
+pub fn convert_full(texts: &[String], off: &[String], cosmetic_off: &[String]) -> (String, usize) {
+    let (blocks, hides, exceptions, important) = convert_lists(texts);
+    let room = MAX_RULES.saturating_sub(exceptions.len() + hides.len() + important.len() + 2);
+    let mut all = hides;
+    if !cosmetic_off.is_empty() {
+        let domains: Vec<String> = cosmetic_off.iter().map(|h| format!("*{h}")).collect();
+        all.push(json!({ "trigger": { "url-filter": ".*", "if-domain": domains }, "action": { "type": "ignore-previous-rules" } }));
     }
-    let mut all: Vec<Value> = serde_json::from_str(&json).unwrap_or_default();
-    let domains: Vec<String> = off.iter().map(|h| format!("*{h}")).collect();
-    all.push(json!({ "trigger": { "url-filter": ".*", "if-domain": domains }, "action": { "type": "ignore-previous-rules" } }));
+    all.extend(blocks.into_iter().take(room));
+    // Exceptions come after: they cancel what is before them.
+    all.extend(exceptions);
+    // "Important" blocks win over exceptions: they come after them.
+    all.extend(important);
+    if !off.is_empty() {
+        let domains: Vec<String> = off.iter().map(|h| format!("*{h}")).collect();
+        all.push(json!({ "trigger": { "url-filter": ".*", "if-domain": domains }, "action": { "type": "ignore-previous-rules" } }));
+    }
     let n = all.len();
     (Value::Array(all).to_string(), n)
 }
@@ -292,7 +403,10 @@ pub fn off_key(off: &[String]) -> String {
     v.join(",")
 }
 
-fn convert_lists(texts: &[String]) -> (String, usize) {
+type Parts = (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>);
+
+/// The lists' rules: blocks, element hiding, exceptions, and "important" blocks.
+fn convert_lists(texts: &[String]) -> Parts {
     let mut bad: HashSet<String> = HashSet::new();
     for t in texts {
         for l in t.lines() {
@@ -367,38 +481,37 @@ fn convert_lists(texts: &[String]) -> (String, usize) {
             hides.push(json!({ "trigger": trig, "action": { "type": "css-display-none", "selector": chunk.join(", ") } }));
         }
     }
-    // Exceptions come last: they cancel what is before them.
-    let room = MAX_RULES.saturating_sub(exceptions.len() + hides.len() + important.len());
-    blocks.truncate(room);
-    let mut all = blocks;
-    all.extend(hides);
-    all.extend(exceptions);
-    // "Important" blocks win over exceptions: they come after them.
-    all.extend(important);
-    let n = all.len();
-    (Value::Array(all).to_string(), n)
+    (blocks, hides, exceptions, important)
 }
 
 /// Fetch the lists that are missing or old, into the cache; returns each list's text, and whether any changed.
 pub fn fetch_lists(max_age: Duration) -> (Vec<String>, bool) {
+    let all = chosen(&[], &[], &[]);
+    let (t, c) = fetch_chosen(max_age, &all);
+    (t.into_iter().map(|x| x.1).collect(), c)
+}
+
+/// The chosen lists that are missing or old, fetched into the cache; each list's text (with whether it
+/// is trusted), and whether any changed.
+pub fn fetch_chosen(max_age: Duration, lists: &[Chosen]) -> (Vec<(bool, String)>, bool) {
     let d = dir();
     let _ = std::fs::create_dir_all(&d);
     let mut texts = vec![];
     let mut changed = false;
-    for (i, (name, url)) in LISTS.iter().enumerate() {
-        let path = d.join(format!("{i}.txt"));
+    for c in lists {
+        let path = d.join(&c.file);
         let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < max_age);
         if !fresh {
-            match ureq::get(url).timeout(Duration::from_secs(40)).call().and_then(|r| r.into_string().map_err(|e| e.into())) {
-                Ok(body) if body.len() > 1000 => {
+            match ureq::get(&c.url).timeout(Duration::from_secs(40)).call().and_then(|r| r.into_string().map_err(|e| e.into())) {
+                Ok(body) if body.len() > 200 => {
                     let _ = std::fs::write(&path, &body);
                     changed = true;
                 }
-                _ => eprintln!("blocker: could not fetch {name}"),
+                _ => eprintln!("blocker: could not fetch {}", c.name),
             }
         }
         if let Ok(t) = std::fs::read_to_string(&path) {
-            texts.push(t);
+            texts.push((c.trusted, t));
         }
     }
     (texts, changed)
@@ -500,11 +613,17 @@ pub struct Scriptlet {
 /// The `##+js(...)` rules of the lists (in LISTS order) that scriptlets.js can run, with the lists'
 /// exceptions (`#@#+js(...)`) taken out. Rules for every site are left out: too broad to run blind.
 pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
+    let t: Vec<(bool, String)> = texts.iter().enumerate().map(|(i, t)| (trusted_list(i), t.clone())).collect();
+    scriptlet_rules_t(&t)
+}
+
+/// The same, each list saying whether it may use the trusted scriptlets.
+pub fn scriptlet_rules_t(texts: &[(bool, String)]) -> Vec<Scriptlet> {
     let lib = library();
     let mut rules = vec![];
     let mut off: HashSet<(String, String)> = HashSet::new();
     let mut all_off: HashSet<String> = HashSet::new();
-    for (li, t) in texts.iter().enumerate() {
+    for (trusted, t) in texts.iter() {
         for line in t.lines() {
             let line = line.trim();
             let (exception, sep) = if line.contains("#@#+js(") { (true, "#@#+js(") } else if line.contains("##+js(") { (false, "##+js(") } else { continue };
@@ -522,7 +641,7 @@ pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
                 }
                 continue;
             }
-            if name.is_empty() || !lib.contains_key(&name) || (name.starts_with("trusted-") && !trusted_list(li)) || domains.trim().is_empty() {
+            if name.is_empty() || !lib.contains_key(&name) || (name.starts_with("trusted-") && !*trusted) || domains.trim().is_empty() {
                 continue;
             }
             let (mut hosts, mut entities, mut not) = (vec![], vec![], vec![]);

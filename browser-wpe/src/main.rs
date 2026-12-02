@@ -21,6 +21,7 @@ mod prefs;
 mod remote;
 mod settings;
 mod siteinfo;
+mod blocker_ui;
 mod tabs_ui;
 mod groups;
 mod sites;
@@ -188,6 +189,8 @@ struct Tab {
     zoom: f64,
     /// The size last told to the page: (width, height, scale × 100).
     sent: Rc<Cell<(i32, i32, i32)>>,
+    /// What the blocker stopped on the page since it was loaded (addresses).
+    blocked: Vec<String>,
 }
 
 /// A tab being dragged to a new place.
@@ -381,6 +384,16 @@ struct Browser {
     s_home: Entity<TextInput>,
     s_dir: Entity<TextInput>,
     s_custom: Entity<TextInput>,
+    /// Settings, Blocking: a list's address to add, and a rule of your own.
+    s_list: Entity<TextInput>,
+    s_rule: Entity<TextInput>,
+    /// The blocker's panel, under its shield in the address field; whether a switch in it was changed
+    /// (then it offers to reload).
+    shield_open: bool,
+    shield_changed: bool,
+    /// The pointer's shape the page in front asks for, by tab.
+    page_cursor: HashMap<u64, CursorStyle>,
+    shield_btn: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// Opacity for a thing that is arriving: fully there a little before it has finished moving.
@@ -459,6 +472,13 @@ fn save_history(h: &[(String, String, u64)]) {
     let _ = std::fs::write(config_dir().join("history.json"), serde_json::to_string(h).unwrap_or_default());
 }
 
+static GPU_AT_START: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+
+/// Drawing and video decoding by the graphics card, as they were when the browser started.
+pub fn gpu_at_start() -> (bool, bool) {
+    GPU_AT_START.get().copied().unwrap_or((true, true))
+}
+
 fn session_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     std::path::Path::new(&home).join(".local/share/hyprshell-browser-wpe/session.json")
@@ -482,6 +502,7 @@ impl Browser {
         let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
         let (s_home, s_dir, s_custom) = (mk(cx, "https://example.com"), mk(cx, "~/Downloads"), mk(cx, "https://example.com/?q=%s"));
         let bm_search = mk(cx, "Search bookmarks");
+        let (s_list, s_rule) = (mk(cx, "https://example.com/filters.txt"), mk(cx, "example.com##.ad-box"));
         let pw_search = mk(cx, "Search passwords");
         let dl_search = mk(cx, "Search downloads");
         let bm_new_folder = mk(cx, "Folder name");
@@ -559,6 +580,12 @@ impl Browser {
             s_home,
             s_dir,
             s_custom,
+            s_list,
+            s_rule,
+            shield_open: false,
+            shield_changed: false,
+            page_cursor: HashMap::new(),
+            shield_btn: Rc::new(Cell::new(Bounds::default())),
             theme,
             theme_stamp: theme::modified(),
             springs: Springs::new(),
@@ -779,6 +806,8 @@ impl Browser {
             .detach();
         }
         cx.subscribe(&self.bm_search, |_b: &mut Browser, _i, _ev: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&self.s_list, |b: &mut Browser, _i, ev: &InputEvent, cx| if let InputEvent::Enter = ev { b.add_custom_list(cx) }).detach();
+        cx.subscribe(&self.s_rule, |b: &mut Browser, _i, ev: &InputEvent, cx| if let InputEvent::Enter = ev { b.add_my_filter(cx) }).detach();
         cx.subscribe(&self.s_search, |_b: &mut Browser, _i, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 cx.notify();
@@ -1195,7 +1224,7 @@ impl Browser {
     /// A tab from last time: named and listed, but nothing of it runs until it is first shown.
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
         let id = windows::next_tab_id();
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
     }
 
     /// Start a tab that was waiting.
@@ -1226,7 +1255,7 @@ impl Browser {
             return;
         }
         let id = windows::next_tab_id();
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
         self.select(id, cx);
     }
 
@@ -1241,7 +1270,7 @@ impl Browser {
         }
         let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
         let id = windows::next_tab_id();
-        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
+        self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
         self.select(id, cx);
     }
 
@@ -1272,7 +1301,7 @@ impl Browser {
             self.engine.send(Cmd::Html(id, page));
         }
         let zoom = self.prefs.zoom as f64 / 100.0;
-        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
+        self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: url.unwrap_or_default(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
         if let Some(t) = self.tabs.last_mut() {
             t.private = private;
         }
@@ -1512,12 +1541,35 @@ impl Browser {
             }
             Ev::Loading { id, loading, progress } => {
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
+                    // A new load: what was blocked counts from here.
+                    if loading && !tab.loading {
+                        tab.blocked.clear();
+                    }
                     tab.loading = loading;
                     tab.progress = progress;
                 }
                 if !loading && id == self.current && self.inspect_when_loaded && self.prefs.inspector {
                     self.inspect_when_loaded = false;
                     self.toggle_inspector(cx);
+                }
+            }
+            Ev::Picked { id, selector } => self.picked(id, selector, cx),
+            Ev::Cursor { id, name } => {
+                let c = css_cursor(&name);
+                if self.page_cursor.insert(id, c) != Some(c) && id == self.current {
+                    cx.notify();
+                }
+            }
+            Ev::Blocked { page, url } => {
+                let mut mine = false;
+                for t in self.tabs.iter_mut().filter(|t| t.uri == page) {
+                    if t.blocked.len() < 2000 {
+                        t.blocked.push(url.clone());
+                    }
+                    mine |= t.id == self.current;
+                }
+                if mine {
+                    cx.notify();
                 }
             }
             Ev::Nav { id, back, forward } => {
@@ -1680,7 +1732,7 @@ impl Browser {
                 self.want_dialog = true;
             }
             Ev::Popup { id, .. } => {
-                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
+                self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
                 self.select(id, cx);
             }
             Ev::Favicon { id, w, h, rgba } => {
@@ -2567,7 +2619,14 @@ impl Browser {
     }
 
     /// Get the filter lists (when they are old), turn them into rules, and give them to the engine. A thread of its own: it downloads.
+    /// The rules of each site's switches (pop-ups, media, fonts), as they are now.
+    fn send_site_rules(&self) {
+        let json = if self.prefs.blocker { adblock::site_rules(&self.prefs.block_popups, &self.prefs.block_media, &self.prefs.block_fonts) } else { String::new() };
+        self.engine.send(Cmd::SiteRules(json));
+    }
+
     fn start_blocker(&self, force: bool) {
+        self.send_site_rules();
         if !self.prefs.blocker {
             self.engine.send(Cmd::BlockerOff);
             return;
@@ -2577,23 +2636,33 @@ impl Browser {
         // list is missing).
         let max_age = if force || self.prefs.lists_auto { Duration::from_secs(5 * 86400) } else { Duration::from_secs(u64::MAX / 4) };
         let off = self.prefs.block_off.clone();
+        let cosmetic_off = self.prefs.cosmetic_off.clone();
+        let lists = adblock::chosen(&self.prefs.lists_off, &self.prefs.lists_on, &self.prefs.lists_custom);
         std::thread::spawn(move || {
             let dir = adblock::dir();
             let marker = dir.join("compiled");
             if force {
                 let _ = std::fs::remove_file(&marker);
-                for i in 0..adblock::LISTS.len() {
-                    let _ = std::fs::remove_file(dir.join(format!("{i}.txt")));
+                for c in &lists {
+                    let _ = std::fs::remove_file(dir.join(&c.file));
                 }
             }
-            let (texts, changed) = adblock::fetch_lists(max_age);
-            // The sites blocking is off on, as the rules were last made for: a change makes them again.
+            let (mut texts, changed) = adblock::fetch_chosen(max_age, &lists);
+            let mine = adblock::my_filters();
+            if !mine.is_empty() {
+                texts.push((false, mine.join("\n")));
+            }
+            // What the rules were last made from (the lists, your filters, the sites that are left
+            // alone): a change makes them again.
             let key_path = dir.join("off");
-            let key = adblock::off_key(&off);
-            let same_off = std::fs::read_to_string(&key_path).unwrap_or_default() == key;
+            let key = adblock::rules_key(&off, &cosmetic_off, &lists, &mine);
+            let same = std::fs::read_to_string(&key_path).unwrap_or_default() == key;
             // The scriptlets (YouTube's ads, anti-adblock walls): made again when the lists change.
-            let scripts = if changed || !same_off || adblock::load_scripts().is_none() {
-                let s = adblock::scriptlet_scripts_off(&adblock::scriptlet_rules(&texts), &off);
+            // None on the sites blocking or element hiding is off on.
+            let scripts = if changed || !same || adblock::load_scripts().is_none() {
+                let mut none: Vec<String> = off.clone();
+                none.extend(cosmetic_off.iter().cloned());
+                let s = adblock::scriptlet_scripts_off(&adblock::scriptlet_rules_t(&texts), &none);
                 adblock::save_scripts(&s);
                 s
             } else {
@@ -2602,11 +2671,12 @@ impl Browser {
             if !texts.is_empty() {
                 engine.send(Cmd::Scriptlets(scripts));
             }
-            if texts.is_empty() || (!changed && same_off && marker.exists()) {
+            if texts.is_empty() || (!changed && same && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
                 return;
             }
-            let (json, n) = adblock::convert_with(&texts, &off);
+            let plain: Vec<String> = texts.into_iter().map(|t| t.1).collect();
+            let (json, n) = adblock::convert_full(&plain, &off, &cosmetic_off);
             let _ = std::fs::write(&marker, format!("{n}"));
             let _ = std::fs::write(&key_path, &key);
             engine.send(Cmd::BlockerSet(json));
@@ -2823,7 +2893,7 @@ impl Browser {
         let el = div().id(SharedString::from(hid)).size(px(44.0)).flex_none().rounded(px(t.r_sm + 2.0)).bg(bg).left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).border_1().border_color(if active { with_alpha(t.accent, 0.55 * act) } else { t.rule })
             .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
             .relative()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, cx| { b.tab_drag_start(id, e.position); cx.notify(); }))
             .child(self.drag_probe(id, off))
             .text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(if loading { t.ink2 } else { t.ink })
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -2865,7 +2935,7 @@ impl Browser {
         let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
         let el = div().id(SharedString::from(hid)).h(px(38.0)).px(px(if small { 0.0 } else { 8.0 })).rounded(px(t.r_sm)).bg(if lifted { lifted_bg(&t) } else { bg }).relative().left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).when(lifted, |e| e.shadow_md()).flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
             .when(small, |d| d.justify_center())
-            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, cx| { b.tab_drag_start(id, e.position); cx.notify(); }))
             .child(self.drag_probe(id, off))
             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
@@ -2951,7 +3021,14 @@ impl Browser {
         let engine_icon = self.site_icon(&engine_home, 16.0, 4.0, engine_letter, 9.5, false);
         let eng_over = self.hov("addr_eng");
         let eng_on = self.eng_menu;
-        let icons_r = [shows_host && !internal && uri.starts_with("http") && style != Style::Arc, shows_host && (!internal || is_pdf), style == Style::Safari && !editing]
+        // The blocker's shield: on web pages.
+        let shows_shield = shows_host && !internal && uri.starts_with("http");
+        let shows_reader = shows_host && !internal && uri.starts_with("http") && style != Style::Arc;
+        let star_r = if style == Style::Safari { 32.0 } else { 4.0 };
+        let reader_r = star_r + 28.0;
+        let shield_r = reader_r + if shows_reader { 28.0 } else { 0.0 };
+        let zoom_r = shield_r + if shows_shield { 30.0 } else { 2.0 };
+        let icons_r = [shows_reader, shows_host && (!internal || is_pdf), style == Style::Safari && !editing, shows_shield]
             .iter()
             .filter(|x| **x)
             .count() as f32;
@@ -3009,7 +3086,7 @@ impl Browser {
                     .into_any_element()
             })
             .children(zoom_badge.then(|| {
-                div().id("addr_zoom").absolute().right(px(if style == Style::Safari { 90.0 } else { 62.0 })).top(px(4.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_zoom").absolute().right(px(zoom_r)).top(px(4.0)).h(px(24.0)).px(px(8.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if zoom_over { t.sel } else { gpui::rgba(0) }).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent)
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -3034,7 +3111,7 @@ impl Browser {
             }))
             .children((!editing && !host.is_empty() && !internal && uri.starts_with("http") && style != Style::Arc).then(|| {
                 let over = self.hov("addr_reader");
-                div().id("addr_reader").absolute().right(px(if style == Style::Safari { 60.0 } else { 32.0 })).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                div().id("addr_reader").absolute().right(px(reader_r)).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                     .bg(if over { t.sel } else { gpui::rgba(0) })
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(|b, h: &bool, _w, cx| {
@@ -3043,6 +3120,28 @@ impl Browser {
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
                     .child(icons::icon("file", 14.0, t.ink2, t.accent, false, false))
+            }))
+            .children(shows_shield.then(|| {
+                let over = self.hov("addr_shield");
+                let on = self.shield_open;
+                let count = self.shield_count();
+                let off = !self.prefs.blocker || self.prefs.block_off.contains(&blocker_ui::site_key(&uri));
+                let cell = self.shield_btn.clone();
+                div().id("addr_shield").absolute().right(px(shield_r)).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if on || over { t.sel } else { gpui::rgba(0) })
+                    .child(canvas(move |b, _w, _c| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_shield".into()) } else if b.hov("addr_shield") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { cx.stop_propagation(); b.toggle_shield(cx); }))
+                    .child(icons::icon("shield", 14.0, if off { t.ink3 } else if count.is_some() { t.accent } else { t.ink2 }, t.accent, false, false))
+                    .children(count.map(|n| {
+                        div().absolute().right(px(-3.0)).bottom(px(0.0)).h(px(11.0)).min_w(px(11.0)).px(px(2.5)).rounded_full().bg(t.accent).flex().items_center().justify_center()
+                            .text_size(px(8.0)).font_weight(FontWeight::BOLD).text_color(t.on_accent)
+                            .child(if n > 99 { "99+".to_string() } else { n.to_string() })
+                    }))
             }))
             .children((!editing && !host.is_empty() && (!internal || is_pdf)).then(|| {
                 let marked = self.bookmarks.has(&uri);
@@ -3430,8 +3529,8 @@ impl Browser {
             let (off, lifted) = self.tab_offset(id);
             let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
             el = el.left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).when(lifted, |e| e.bg(lifted_bg(&t)).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_md());
-            el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| b.tab_drag_start(id, e.position))).child(self.drag_probe(id, off));
-            el = if pinned { el.w(px(40.0 * grow)).flex_none() } else { el.flex_1().min_w(px(80.0 * grow)).max_w(px(260.0 * grow)) };
+            el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, cx| { b.tab_drag_start(id, e.position); cx.notify(); })).child(self.drag_probe(id, off));
+            el = if pinned { el.w(px(40.0 * grow)).flex_none() } else { el.flex_1().min_w(px(72.0 * grow)).max_w(px(190.0 * grow)) };
             if grow < 0.999 {
                 el = el.overflow_hidden();
             }
@@ -3912,7 +4011,7 @@ impl Browser {
             cx.notify();
             return;
         }
-        if self.pdf_current() && !self.editing && self.dialog.is_none() && !self.bm_open && !self.history_open && !self.ov_open && self.bm_pop.is_none() && !self.dl_open && !self.site_open {
+        if self.pdf_current() && !self.editing && self.dialog.is_none() && !self.bm_open && !self.history_open && !self.ov_open && self.bm_pop.is_none() && !self.dl_open && !self.site_open && !self.shield_open {
             let find_focused = self.pdfs.get(&id).is_some_and(|p| p.find_open);
             if (find_focused && key == "escape") || self.focus.is_focused(window) {
                 if self.pdf_key(key, ctrl, shift, window, cx) {
@@ -3937,6 +4036,11 @@ impl Browser {
         }
         if key == "escape" && self.dl_open {
             self.dl_open = false;
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.shield_open {
+            self.shield_open = false;
             cx.notify();
             return;
         }
@@ -4057,7 +4161,7 @@ impl Browser {
         }
         if let Some(keyval) = web::keyval(k) {
             let target = self.input_target();
-            self.engine.send(Cmd::Key { id: target, down: true, keyval, keycode: 0, mods: mods(&k.modifiers) });
+            self.engine.send(Cmd::Key { id: target, down: true, keyval, keycode: web::hw_keycode(k), mods: mods(&k.modifiers) });
         }
     }
 }
@@ -4170,7 +4274,8 @@ impl Render for Browser {
         let bounds_cell = self.page_bounds.clone();
 
         // The page.
-        let cursor = if link.is_some() { CursorStyle::PointingHand } else if editable { CursorStyle::IBeam } else { CursorStyle::Arrow };
+        // As the page asks (a button's hand, a slider's arrows); before it has said, from what is under the pointer.
+        let cursor = self.page_cursor.get(&cid).copied().unwrap_or(if link.is_some() { CursorStyle::PointingHand } else if editable { CursorStyle::IBeam } else { CursorStyle::Arrow });
         let (b1, b2, b3, b4) = (bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone());
         let (b5, b6) = (bounds_cell.clone(), bounds_cell.clone());
         let local = |b: &Bounds<Pixels>, p: gpui::Point<Pixels>| (f64::from(f32::from(p.x - b.origin.x)), f64::from(f32::from(p.y - b.origin.y)));
@@ -4646,6 +4751,9 @@ impl Render for Browser {
         if self.site_open {
             overlays.push(self.site_view(ww, cx));
         }
+        if self.shield_open {
+            overlays.push(self.shield_view(ww, cx));
+        }
         if self.dl_open {
             overlays.push(self.downloads_view(ww, cx));
         }
@@ -4846,7 +4954,7 @@ impl Render for Browser {
                 }
                 if let Some(keyval) = web::keyval(&e.keystroke) {
                     let target = b.input_target();
-                    b.engine.send(Cmd::Key { id: target, down: false, keyval, keycode: 0, mods: mods(&e.keystroke.modifiers) });
+                    b.engine.send(Cmd::Key { id: target, down: false, keyval, keycode: web::hw_keycode(&e.keystroke), mods: mods(&e.keystroke.modifiers) });
                 }
             }))
             .relative()
@@ -4921,6 +5029,22 @@ fn main() {
     if let Ok(mut i) = INBOX.lock() {
         *i = Some(remote::listen());
     }
+    // The graphics card, as the settings say (read once: the engine's processes take it when they start).
+    let p0 = prefs::Prefs::load();
+    let _ = GPU_AT_START.set((p0.gpu_draw, p0.hw_video));
+    #[allow(unused_unsafe)]
+    unsafe {
+        if !p0.gpu_draw {
+            std::env::set_var("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1");
+        }
+        if !p0.hw_video {
+            // GStreamer's VA-API decoders put last, so the processor's are picked.
+            let va = ["vah264dec", "vah265dec", "vavp8dec", "vavp9dec", "vaav1dec", "vampeg2dec", "vavp9alphadecodebin", "vavp8alphadecodebin", "vaapih264dec", "vaapih265dec", "vaapivp9dec", "vaapiav1dec", "nvh264dec", "nvh265dec", "nvav1dec", "nvvp9dec"];
+            let mut r: Vec<String> = std::env::var("GST_PLUGIN_FEATURE_RANK").ok().filter(|s| !s.is_empty()).into_iter().collect();
+            r.extend(va.iter().map(|d| format!("{d}:NONE")));
+            std::env::set_var("GST_PLUGIN_FEATURE_RANK", r.join(","));
+        }
+    }
     // Developer tools: WebKit's inspector served on this machine only, for "Inspect element".
     if prefs::Prefs::load().inspector {
         #[allow(unused_unsafe)]
@@ -4941,6 +5065,30 @@ fn row_has_tabs(tabs: &[Tab], id: u64) -> bool {
 
 /// A popup's top edge in the accent, as the Firefox skin draws it: a thick line that follows the
 /// rounded corners, bright for its first stretch at the left and dim for the rest.
+/// A CSS cursor name as the window's pointer shape (the nearest there is).
+fn css_cursor(name: &str) -> CursorStyle {
+    match name {
+        "pointer" | "hand" => CursorStyle::PointingHand,
+        "text" => CursorStyle::IBeam,
+        "vertical-text" => CursorStyle::IBeamCursorForVerticalLayout,
+        "crosshair" | "cell" => CursorStyle::Crosshair,
+        "grab" => CursorStyle::OpenHand,
+        "grabbing" | "move" | "all-scroll" => CursorStyle::ClosedHand,
+        "not-allowed" | "no-drop" => CursorStyle::OperationNotAllowed,
+        "col-resize" => CursorStyle::ResizeColumn,
+        "row-resize" => CursorStyle::ResizeRow,
+        "ew-resize" | "e-resize" | "w-resize" => CursorStyle::ResizeLeftRight,
+        "ns-resize" | "n-resize" | "s-resize" => CursorStyle::ResizeUpDown,
+        "nesw-resize" | "ne-resize" | "sw-resize" => CursorStyle::ResizeUpRightDownLeft,
+        "nwse-resize" | "nw-resize" | "se-resize" => CursorStyle::ResizeUpLeftDownRight,
+        "alias" => CursorStyle::DragLink,
+        "copy" => CursorStyle::DragCopy,
+        "context-menu" => CursorStyle::ContextualMenu,
+        "none" => CursorStyle::None,
+        _ => CursorStyle::Arrow,
+    }
+}
+
 pub fn accent_edge(t: &Theme, r: f32) -> gpui::Div {
     let r = r.max(3.0);
     div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(r + 3.0))

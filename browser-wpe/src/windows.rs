@@ -84,6 +84,14 @@ fn route(ev: Ev, cx: &mut App) {
         }
         return;
     }
+    // What the blocker stopped: each window looks for the page among its tabs.
+    if let Ev::Blocked { page, url } = ev {
+        for (_, w) in &wins {
+            let (page, url) = (page.clone(), url.clone());
+            let _ = w.update(cx, |b, cx| b.on_event(Ev::Blocked { page, url }, cx));
+        }
+        return;
+    }
     let owner = ev.tab().and_then(|id| wins.iter().find(|(_, w)| w.upgrade().is_some_and(|e| e.read(cx).owns(id))).map(|(_, w)| w.clone()));
     let active = ACTIVE.with(|a| a.get());
     let to = owner
