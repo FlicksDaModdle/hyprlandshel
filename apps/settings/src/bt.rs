@@ -137,18 +137,34 @@ pub struct Bt {
 /// A device that stops being reported (searching sees it come and go) stays listed this long.
 const KEEP_GONE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The rows as `rows`: changed in place where the same devices are in the same places, else replaced.
+/// The rows as `rows`, changed in place: rows that went are taken out, new ones put in where they
+/// belong, the rest updated only if something about them changed. Rows are never all rebuilt, so the
+/// ones there keep their place and new ones can grow in.
 fn sync_rows(model: &VecModel<BtDev>, rows: Vec<BtDev>) {
     use slint::Model;
-    let same_devices = model.row_count() == rows.len() && rows.iter().enumerate().all(|(i, r)| model.row_data(i).is_some_and(|m| m.mac == r.mac));
-    if same_devices {
-        for (i, r) in rows.into_iter().enumerate() {
-            if model.row_data(i).as_ref() != Some(&r) {
-                model.set_row_data(i, r);
+    let mut i = 0;
+    while i < model.row_count() {
+        let keep = model.row_data(i).is_some_and(|m| rows.iter().any(|r| r.mac == m.mac));
+        if keep {
+            i += 1;
+        } else {
+            model.remove(i);
+        }
+    }
+    for (i, r) in rows.into_iter().enumerate() {
+        match model.row_data(i) {
+            Some(cur) if cur.mac == r.mac => {
+                if cur != r {
+                    model.set_row_data(i, r);
+                }
+            }
+            _ => {
+                if let Some(j) = (i + 1..model.row_count()).find(|j| model.row_data(*j).is_some_and(|m| m.mac == r.mac)) {
+                    model.remove(j);
+                }
+                model.insert(i, r);
             }
         }
-    } else {
-        model.set_vec(rows);
     }
 }
 

@@ -186,7 +186,15 @@ component Nearby inherits Rectangle {
     in property <BtDev> d;
     border-radius: Theme.r-sm;
     background: ta.has-hover ? Theme.hover : transparent;
-    height: col.preferred-height;
+    animate background { duration: 120ms; easing: ease-out; }
+    // A device that turns up grows into its place and fades in, instead of pushing the rest down at once.
+    property <bool> shown: false;
+    init => { self.shown = true; }
+    height: self.shown ? col.preferred-height : 0px;
+    opacity: self.shown ? 1 : 0;
+    clip: true;
+    animate height { duration: 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate opacity { duration: 240ms; delay: 60ms; easing: ease-out; }
     ta := TouchArea { }
     col := VerticalLayout {
         HorizontalLayout {
@@ -381,23 +389,44 @@ export component BluetoothPanel inherits VerticalLayout {
     if Blue.available && Blue.powered: HorizontalLayout {
         height: 26px;
         Caption { vertical-alignment: center; text: "ADD A DEVICE"; horizontal-stretch: 1; }
-        HorizontalLayout {
+        // Searching, with the arrows turning; done, a button to search again.
+        VerticalLayout {
             horizontal-stretch: 0;
-            spacing: 8px;
-            // A dot that breathes while it looks.
-            if Blue.discovering: VerticalLayout {
-                alignment: center;
-                dot := Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: Theme.accent;
-                    opacity: mod(animation-tick() / 1500ms, 1.0) < 0.5 ? 1 : 0.25;
-                    animate opacity { duration: 700ms; easing: ease-in-out; }
+            alignment: center;
+            scan := Rectangle {
+                height: 26px;
+                width: scan-row.preferred-width;
+                border-radius: 13px;
+                background: Blue.discovering ? Theme.accent.with-alpha(0.14) : (sta.pressed ? Theme.sel : sta.has-hover ? Theme.hover : Theme.rule);
+                animate background { duration: 160ms; easing: ease-out; }
+                animate width { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                scan-row := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            name: "rotateCw";
+                            size: 13px;
+                            ink: Blue.discovering ? Theme.accent : Theme.ink2;
+                            transform-rotation: Blue.discovering ? mod(animation-tick() / 1100ms, 1.0) * 360deg : 0deg;
+                        }
+                    }
+                    Text {
+                        vertical-alignment: center;
+                        text: Blue.discovering ? "Searching…" : "Search again";
+                        font-size: Theme.fs(12);
+                        font-weight: 600;
+                        color: Blue.discovering ? Theme.accent : Theme.ink;
+                    }
+                }
+                sta := TouchArea {
+                    enabled: !Blue.discovering;
+                    mouse-cursor: Blue.discovering ? MouseCursor.default : MouseCursor.pointer;
+                    clicked => { Blue.scan(); }
                 }
             }
-            if Blue.discovering: Text { vertical-alignment: center; text: "Looking for devices…"; font-size: Theme.fs(12); font-weight: 600; color: Theme.ink3; }
-            if !Blue.discovering: Link { vertical-alignment: center; text: "Look again"; clicked => { Blue.scan(); } }
         }
     }
     if Blue.available && Blue.powered: Line {
@@ -408,7 +437,7 @@ export component BluetoothPanel inherits VerticalLayout {
         for d in Blue.nearby: Nearby { d: d; }
         if Blue.nearby.length == 0: VerticalLayout {
             padding-top: 4px;
-            Line { text: Blue.discovering ? "Nothing ready to pair yet." : "Nothing found. Look again once the device is in pairing mode."; }
+            Line { text: Blue.discovering ? "Nothing ready to pair yet." : "Nothing found. Search again once the device is in pairing mode."; }
         }
         if Blue.unnamed > 0: VerticalLayout {
             padding-top: 4px;
