@@ -1,34 +1,70 @@
 //! A tab pulled out of the row, drawn over every window as it is dragged (a layer surface: on Hyprland,
 //! Sway and other wlroots compositors). Clicks go through it, it takes no keys; the browser window the
-//! drag began in keeps the pointer and moves the card to follow it on the screen.
+//! drag began in keeps the pointer and moves the card to follow it on the screen. It looks just as the
+//! tab did, lifted, and is held where the tab was taken.
 
 use crate::with_alpha;
-use gpui::{div, prelude::*, px, size, AnyWindowHandle, App, Bounds, Context, FontWeight, Window, WindowBounds, WindowOptions};
-use hyprshell_gpui_kit::theme::Theme;
+use gpui::{div, img, prelude::*, px, size, AnyWindowHandle, App, Bounds, Context, FontWeight, RenderImage, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions};
+use hyprshell_gpui_kit::{icons, theme::Theme};
+use std::sync::Arc;
 
-/// The card's size, with room around it for its shadow.
-const W: f32 = 236.0;
-const H: f32 = 52.0;
-const PAD: f32 = 8.0;
-/// Where the pointer sits on the card.
-const GRAB: (f32, f32) = (24.0, 18.0);
+/// Room around the tab for its shadow.
+const PAD: f32 = 12.0;
+
+/// What the tab shows before its title.
+#[derive(Clone)]
+pub enum Icon {
+    Image(Arc<RenderImage>),
+    /// One of the browser's own pages, or a private tab: a glyph on the accent.
+    Glyph(&'static str, bool),
+    Letter(String),
+}
+
+/// How the tab looked in its row.
+#[derive(Clone)]
+pub struct Look {
+    pub size: (f32, f32),
+    /// Where in it the pointer took it.
+    pub grab: (f32, f32),
+    pub radius: f32,
+    pub pad_x: f32,
+    pub gap: f32,
+    pub icon: Icon,
+    pub icon_size: f32,
+    pub icon_radius: f32,
+    /// None for a pinned tab (its icon only).
+    pub title: Option<String>,
+    pub title_px: f32,
+    pub centered: bool,
+    /// The bar under an open tab: from its left and right.
+    pub underline: Option<(f32, f32)>,
+    pub close: bool,
+    pub border: bool,
+    pub bg: gpui::Rgba,
+}
 
 pub struct Card {
-    title: String,
-    initial: String,
-    private: bool,
+    look: Look,
     theme: Theme,
 }
 
 impl Render for Card {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let badge = if self.private { t.ink } else { t.accent };
-        div().size_full().p(px(PAD)).child(
-            div().size_full().rounded(px(t.r_sm + 2.0)).bg(t.dialog).border_1().border_color(with_alpha(t.accent, 0.6)).shadow_md().px(px(10.0)).flex().items_center().gap(px(8.0))
-                .child(div().size(px(16.0)).rounded(px(4.0)).bg(with_alpha(badge, 0.22)).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::BOLD).text_color(badge).child(self.initial.clone()))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(self.title.clone())),
-        )
+        let (t, l) = (self.theme, &self.look);
+        let icon = match &l.icon {
+            Icon::Image(ri) => div().size(px(l.icon_size)).flex_none().rounded(px(l.icon_radius)).overflow_hidden().child(img(ri.clone()).size(px(l.icon_size))).into_any_element(),
+            Icon::Glyph(g, on_accent) => div().size(px(l.icon_size)).flex_none().rounded(px(l.icon_radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
+                .child(icons::icon(g, l.icon_size * 0.64, if *on_accent { t.accent } else { t.ink2 }, t.accent, false, false)).into_any_element(),
+            Icon::Letter(c) => div().size(px(l.icon_size)).flex_none().rounded(px(l.icon_radius)).bg(t.hover).flex().items_center().justify_center()
+                .text_size(px(l.icon_size * 0.6)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(c.clone()).into_any_element(),
+        };
+        let tab = div().relative().w(px(l.size.0)).h(px(l.size.1)).rounded(px(l.radius)).bg(l.bg).when(l.border, |e| e.border_1().border_color(with_alpha(t.ink, 0.12))).shadow_md()
+            .flex().items_center().when(l.centered, |e| e.justify_center()).gap(px(l.gap)).px(px(l.pad_x))
+            .children(l.underline.map(|(a, b)| div().absolute().left(px(a)).right(px(b)).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent)))
+            .child(icon)
+            .children(l.title.clone().map(|s| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(l.title_px)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(s)))
+            .children(l.close.then(|| div().size(px(18.0)).flex_none().flex().items_center().justify_center().child(icons::icon("x", 11.0, t.ink2, t.accent, false, false))));
+        div().size_full().p(px(PAD)).child(tab)
     }
 }
 
@@ -74,27 +110,30 @@ fn hypr(cmd: &str) -> Option<String> {
     Some(out)
 }
 
-fn margin(at: (f64, f64)) -> (i32, i32, i32, i32) {
-    (((at.1 as f32) - GRAB.1 - PAD).round().max(0.0) as i32, 0, 0, ((at.0 as f32) - GRAB.0 - PAD).round().max(0.0) as i32)
+fn margin(at: (f64, f64), grab: (f32, f32)) -> (i32, i32, i32, i32) {
+    (((at.1 as f32) - grab.1 - PAD).round().max(0.0) as i32, 0, 0, ((at.0 as f32) - grab.0 - PAD).round().max(0.0) as i32)
 }
 
-/// The card, at this place on the output (None where the compositor has no layers).
-pub fn open(title: String, initial: String, private: bool, theme: Theme, at: (f64, f64), cx: &mut App) -> Option<AnyWindowHandle> {
+/// The card, held at `grab` under this place on the output (None where the compositor has no layers).
+pub fn open(look: Look, theme: Theme, at: (f64, f64), cx: &mut App) -> Option<(AnyWindowHandle, (f32, f32))> {
+    let grab = look.grab;
+    let sz = size(px(look.size.0 + 2.0 * PAD), px(look.size.1 + 2.0 * PAD));
     let mut layer = false;
     let win = cx
         .open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(), size: size(px(W), px(H)) })),
+                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(), size: sz })),
                 titlebar: None,
                 focus: false,
                 show: true,
+                window_background: WindowBackgroundAppearance::Transparent,
                 app_id: Some("hyprshell-browser-drag".into()),
                 layer_shell: Some(gpui::LayerShellOptions {
                     namespace: "hyprshell-browser-drag".into(),
                     layer: gpui::LayerShellLayer::Overlay,
                     anchor_top: true,
                     anchor_left: true,
-                    margin: margin(at),
+                    margin: margin(at, grab),
                     keyboard: gpui::LayerShellKeyboard::None,
                     click_through: true,
                     ..Default::default()
@@ -103,7 +142,7 @@ pub fn open(title: String, initial: String, private: bool, theme: Theme, at: (f6
             },
             |window, cx| {
                 layer = window.is_layer_shell();
-                cx.new(|_| Card { title, initial, private, theme })
+                cx.new(|_| Card { look, theme })
             },
         )
         .ok()?;
@@ -111,11 +150,11 @@ pub fn open(title: String, initial: String, private: bool, theme: Theme, at: (f6
         let _ = win.update(cx, |_, w, _| w.remove_window());
         return None;
     }
-    Some(win.into())
+    Some((win.into(), grab))
 }
 
-pub fn move_to(win: AnyWindowHandle, at: (f64, f64), cx: &mut App) {
-    let _ = win.update(cx, |_, w, _| w.set_layer_margin(margin(at)));
+pub fn move_to(win: AnyWindowHandle, at: (f64, f64), grab: (f32, f32), cx: &mut App) {
+    let _ = win.update(cx, |_, w, _| w.set_layer_margin(margin(at, grab)));
 }
 
 pub fn close(win: AnyWindowHandle, cx: &mut App) {

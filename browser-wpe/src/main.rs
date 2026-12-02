@@ -2304,22 +2304,51 @@ impl Browser {
         let screen = *d.screen.get_or_insert_with(|| dragcard::screen_of(local));
         let Some((off, corner)) = screen else { return };
         let at = (local.0 + off.0 - corner.0, local.1 + off.1 - corner.1);
+        let grab = (f32::from(d.grab.x), f32::from(d.grab.y));
         if let Some(c) = d.card {
-            dragcard::move_to(c, at, cx);
+            dragcard::move_to(c, at, grab, cx);
             return;
         }
-        let id = d.id;
-        let Some(tab) = self.tabs.iter().find(|x| x.id == id) else { return };
-        let title = Self::label_of(tab);
-        let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
-        let private = tab.private;
-        let card = dragcard::open(title, initial, private, self.theme, at, cx);
+        let (id, slot) = (d.id, (f32::from(d.slot.size.width), f32::from(d.slot.size.height)));
+        let Some(look) = self.card_look(id, slot, grab) else { return };
+        let card = dragcard::open(look, self.theme, at, cx).map(|c| c.0);
         if let Some(d) = self.tab_drag.as_mut() {
             d.card = card;
             if card.is_none() {
                 d.screen = Some(None);
             }
         }
+    }
+
+    /// How a tab looks in its row, lifted (for the card of it dragged over the screen).
+    fn card_look(&mut self, id: u64, size: (f32, f32), grab: (f32, f32)) -> Option<dragcard::Look> {
+        let t = self.theme;
+        let tab = self.tabs.iter().find(|x| x.id == id)?;
+        let title = Self::label_of(tab);
+        let (uri, private, internal, pinned) = (tab.uri.clone(), tab.private, tab.internal, tab.pinned);
+        let active = id == self.current;
+        let side = self.layout == Layout::Side;
+        let icon = if internal {
+            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else { "settings" };
+            dragcard::Icon::Glyph(glyph, false)
+        } else if private {
+            dragcard::Icon::Glyph("lock", true)
+        } else {
+            let host = web::split_uri(&uri).0;
+            match (!host.is_empty()).then(|| self.icons.get(&host).cloned().flatten()).flatten() {
+                Some(ri) => dragcard::Icon::Image(ri),
+                None => dragcard::Icon::Letter(title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into())),
+            }
+        };
+        let bg = lifted_bg(&t);
+        Some(if side && pinned {
+            dragcard::Look { size, grab, radius: t.r_sm + 2.0, pad_x: 0.0, gap: 0.0, icon, icon_size: 26.0, icon_radius: 7.0, title: None, title_px: 0.0, centered: true, underline: None, close: false, border: true, bg }
+        } else if side {
+            let small = size.0 < 60.0;
+            dragcard::Look { size, grab, radius: t.r_sm, pad_x: if small { 0.0 } else { 8.0 }, gap: 10.0, icon, icon_size: 16.0, icon_radius: 4.0, title: (!small).then_some(title), title_px: 12.5, centered: small, underline: None, close: !small, border: false, bg }
+        } else {
+            dragcard::Look { size, grab, radius: t.r_sm - 1.0, pad_x: 10.0, gap: 7.0, icon, icon_size: 16.0, icon_radius: 4.0, title: (!pinned).then_some(title), title_px: 12.0, centered: pinned, underline: active.then_some(if pinned { (12.0, 12.0) } else { (33.0, 14.0) }), close: !pinned, border: true, bg }
+        })
     }
 
     fn tab_drag_end(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
