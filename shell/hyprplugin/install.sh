@@ -15,7 +15,7 @@
 # meanwhile, the minimise buttons just do nothing until then.
 set -uo pipefail
 
-here=$(cd "${0%/*}" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
 dest=${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/hyprplugin
 so=$dest/hyprshell-minimize.so
 stamp=$dest/built-for

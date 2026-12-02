@@ -106,6 +106,10 @@ export PATH="$RUSTBIN:$PATH"
 # The theme carried out to the other programs: kitty, KDE and Qt, the browser, Spotify, fastfetch,
 # and the accent cursor. One watcher (it keeps a pid file); it follows theme.json.
 [ -x "$RUSTBIN/hyprshell-theming" ] && { "$RUSTBIN/hyprshell-theming" watch >/dev/null 2>&1 & }
+# The Hyprland plugin that passes apps' minimise and maximise buttons on to the shell: built again
+# (and loaded) when Hyprland was updated, or those buttons do nothing. Quiet, and only when stale.
+plugin="${XDG_DATA_HOME:-$HOME/.local/share}/hyprshell/hyprplugin/install.sh"
+[ -f "$plugin" ] && { bash "$plugin" --if-stale >/dev/null 2>&1 & }
 crashes=""
 while :; do
     # The last run's log is kept (and how it ended), or a crash is gone with the restart.
