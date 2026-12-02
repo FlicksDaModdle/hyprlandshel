@@ -510,7 +510,7 @@ struct BarOn {
     bar_latch: bool,
     bar_hover_since: Option<Instant>,
     bar_hide_at: Option<Instant>,
-    bar_applied: Option<(i32, bool)>,
+    bar_applied: Option<(i32, bool, bool)>,
 }
 
 /// The dock's measures on one monitor, logical px (Dock.qml's).
@@ -2222,9 +2222,12 @@ impl App {
                     b.bar_latch = false;
                 }
             }
+            // The launcher open over a fullscreen window: the bar comes over it too (on the overlay
+            // layer, keeping no room), and goes back when the launcher closes.
+            let over_fs = b.fullscreen && launcher_on == Some(i) && !taskbar;
             let revealed = !self.lock.active
                 && !taskbar
-                && (!auto || editing || b.bar_latch || open_on == Some(i) || (dock_hides && launcher_on == Some(i)));
+                && (!auto || editing || b.bar_latch || open_on == Some(i) || (dock_hides && launcher_on == Some(i)) || over_fs);
             let to = if revealed { 0.0 } else { -(b.height as f64) - 4.0 };
             if to != b.bar_to {
                 b.bar_to = to;
@@ -2239,10 +2242,10 @@ impl App {
             }
             b.bar.set_slide(b.bar_slide.value as f32);
             // No room kept while it hides; clicks only along the top while away.
-            let want = (if auto { 0 } else { b.height as i32 }, revealed);
+            let want = (if auto || over_fs { 0 } else { b.height as i32 }, revealed, over_fs);
             if b.bar_applied != Some(want) {
                 b.bar_applied = Some(want);
-                shell.set_layer(b.bar_surface, Layer::Top, want.0);
+                shell.set_layer(b.bar_surface, if over_fs { Layer::Overlay } else { Layer::Top }, want.0);
                 shell.set_input_rect(b.bar_surface, if revealed { Some((0, 0, 100_000, b.height as i32)) } else if taskbar { None } else { Some((0, 0, 100_000, 3)) });
             }
         }
