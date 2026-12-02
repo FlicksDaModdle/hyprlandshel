@@ -3,7 +3,7 @@
 use crate::engine::Cmd;
 use crate::prefs::{Prefs, AGENTS, ENGINES};
 use crate::keys::{self, ACTS};
-use crate::{theme, Browser, Layout, Style};
+use crate::{icons, theme, Browser, Layout, Style};
 use gpui::{anchored, canvas, deferred, div, point, prelude::*, px, ClickEvent, Context, Corner, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 
 type Els = Vec<gpui::AnyElement>;
@@ -39,6 +39,13 @@ impl Browser {
 
     fn s_section(&self, title: &str, rows: Els) -> gpui::AnyElement {
         let t = self.theme;
+        // Searching: a section shows only if a row of it (or its name) matches.
+        let hits = self.s_hits.replace(0);
+        if !self.s_q.is_empty() && hits == 0 && !title.to_lowercase().contains(&self.s_q) {
+            // Takes back the page's gap it would leave.
+            return div().mt(px(-22.0)).into_any_element();
+        }
+        self.s_shown.set(self.s_shown.get() + 1);
         let mut body = div().rounded(px(t.r_sm + 2.0)).bg(t.hover).flex().flex_col().overflow_hidden();
         for r in rows {
             body = body.child(r);
@@ -51,6 +58,12 @@ impl Browser {
 
     fn s_row(&self, title: &str, note: &str, control: gpui::AnyElement) -> gpui::AnyElement {
         let t = self.theme;
+        if !self.s_q.is_empty() {
+            if !(title.to_lowercase().contains(&self.s_q) || note.to_lowercase().contains(&self.s_q)) {
+                return div().into_any_element();
+            }
+            self.s_hits.set(self.s_hits.get() + 1);
+        }
         div().min_h(px(54.0)).px(px(16.0)).py(px(10.0)).flex().flex_wrap().items_center().gap(px(10.0)).border_b_1().border_color(t.rule)
             .child(
                 div().flex_1().min_w(px(180.0)).flex().flex_col().gap(px(2.0))
@@ -278,6 +291,7 @@ impl Browser {
     fn settings_header(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
+        let searching = !self.s_q.is_empty();
         let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
         for (i, label) in ["General", "Appearance", "Privacy & data", "Websites", "Shortcuts", "Advanced"].into_iter().enumerate() {
             let on = self.s_page as usize == i;
@@ -304,7 +318,15 @@ impl Browser {
         }
         div().flex().flex_col().gap(px(14.0))
             .child(div().flex().items_center().child(div().flex_1().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Settings")).child(done))
-            .child(div().flex().child(tabs))
+            .child(
+                div().flex().flex_wrap().items_center().gap(px(10.0))
+                    .child(div().flex().flex_none().opacity(if searching { 0.45 } else { 1.0 }).child(tabs))
+                    .child(
+                        div().flex_1().min_w(px(160.0)).h(px(34.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if searching { t.accent } else { t.edge }).flex().items_center().gap(px(8.0))
+                            .child(icons::icon("search", 14.0, t.ink3, t.ink3, false, false))
+                            .child(div().flex_1().child(self.s_search.clone())),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -335,11 +357,11 @@ impl Browser {
 
     /// Privacy & data: where anything goes besides the sites you visit, tracking and cookies, security,
     /// what sites keep here, and the browser's own data (filter lists, passwords).
-    pub fn privacy_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme;
+    fn privacy_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let _t = self.theme;
         let p = self.prefs.clone();
         let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
-        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+        let mut page = page_in;
 
         // Where your data goes.
         let search_host = web::split_uri(&p.search_template()).0;
@@ -495,20 +517,13 @@ impl Browser {
         ]));
 
 
-        let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
-        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
-                if b.s_drop.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .child(page.mx_auto().flex_none()).into_any_element()
+        page
     }
 
     /// Settings' keyboard shortcuts, a page of their own: every action, each with as many keys as wanted.
-    pub fn shortcuts_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn shortcuts_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
-        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+        let mut page = page_in;
         // Keyboard shortcuts: every one of them, each with as many keys as wanted.
         let reset_all = self.s_button("k_reset_all", "Reset all shortcuts", cx, |b, cx| { b.keymap.reset_all(); b.capture = None; cx.notify(); });
         page = page.child(self.s_section("Keyboard shortcuts", vec![self.s_row("Shortcuts", "Press Add, then the keys you want. Esc cancels. A key that already does something is moved to the new action.", reset_all)]));
@@ -585,6 +600,32 @@ impl Browser {
         }
 
 
+        page
+    }
+
+    /// Settings: the page of the tab picked, or, while something is typed in its search, every
+    /// setting whose name or note has it, from all of them.
+    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let q = self.s_search.read(cx).text().trim().to_lowercase();
+        self.s_q = q.clone();
+        self.s_hits.set(0);
+        self.s_shown.set(0);
+        let page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+        let mut page = if !q.is_empty() {
+            let p = self.general_body(page, cx);
+            let p = self.privacy_body(p, cx);
+            self.shortcuts_body(p, cx)
+        } else {
+            match self.s_page {
+                2 => self.privacy_body(page, cx),
+                4 => self.shortcuts_body(page, cx),
+                _ => self.general_body(page, cx),
+            }
+        };
+        if !q.is_empty() && self.s_shown.get() == 0 {
+            page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child("No setting matches."));
+        }
         let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
         div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
@@ -595,23 +636,20 @@ impl Browser {
             .child(page.mx_auto().flex_none()).into_any_element()
     }
 
-    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Whether a page's sections are drawn: the page picked, or every page while searching.
+    fn s_show(&self, pg: u8) -> bool {
+        !self.s_q.is_empty() || self.s_page == pg
+    }
+
+    fn general_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
         let p = self.prefs.clone();
         let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
-
-        if self.s_page == 2 {
-            return self.privacy_view(cx);
-        }
-        if self.s_page == 4 {
-            return self.shortcuts_view(cx);
-        }
-        let pg = self.s_page;
-        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+        let mut page = page_in;
 
         // Browser style.
         let cards = self.style_cards(cx);
-        if pg == 1 {
+        if self.s_show(1) {
             page = page.child(self.s_section("Browser style", vec![cards]));
         }
 
@@ -637,7 +675,7 @@ impl Browser {
             row.into_any_element()
         };
         let bkbar = self.s_switch("bkbar", p.bookmarks_bar, cx, |p, on| p.bookmarks_bar = on);
-        if pg == 0 { page = page.child(self.s_section("General", vec![
+        if self.s_show(0) { page = page.child(self.s_section("General", vec![
             self.s_row("When the browser opens", "", start),
             self.s_row("New tabs open with", "", newtab),
             self.s_row("Put unused tabs to sleep", "A tab you haven't looked at stops running and frees its memory; it loads again when you go back to it. Never pinned tabs, ones playing sound, or private ones", sleep),
@@ -658,7 +696,7 @@ impl Browser {
         if p.search == "custom" {
             rows.push(self.s_row("Search address", "Where the words go as %s, like https://example.com/?q=%s", self.s_field(&self.s_custom)));
         }
-        if pg == 0 {
+        if self.s_show(0) {
             page = page.child(self.s_section("Search", rows));
         }
 
@@ -670,11 +708,11 @@ impl Browser {
         let fonts = [0u32, 10, 12, 14, 16, 20];
         let flabels: Vec<(String, bool)> = fonts.iter().map(|f| (if *f == 0 { "Off".to_string() } else { format!("{f} px") }, *f == p.min_font)).collect();
         let minf = self.s_choice("a_font", &flabels, cx, move |p, i| p.min_font = fonts[i]);
-        if pg == 1 { page = page.child(self.s_section("Tabs and bars", vec![
+        if self.s_show(1) { page = page.child(self.s_section("Tabs and bars", vec![
             self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
             self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
         ])); }
-        if pg == 1 { page = page.child(self.s_section("Websites' look", vec![
+        if self.s_show(1) { page = page.child(self.s_section("Websites' look", vec![
             self.s_row("Websites look", "Sites that offer a dark and a light design follow this", theme_c),
             self.s_row("Page zoom", "For pages you open from now on; Ctrl + and − change one tab", zoom),
             self.s_row("Smallest text", "Text smaller than this is made larger", minf),
@@ -693,7 +731,7 @@ impl Browser {
         } else {
             format!("Needs a dictionary: sudo pacman -S {}", missing.iter().map(|l| format!("hunspell-{}", l.to_lowercase())).collect::<Vec<_>>().join(" "))
         };
-        if pg == 3 { page = page.child(self.s_section("What websites may do", vec![
+        if self.s_show(3) { page = page.child(self.s_section("What websites may do", vec![
             self.s_row("JavaScript", "Most sites need it to work", js),
             self.s_row("Load images", "", img),
             self.s_row("Block pop-up windows", "Pages can only open a window when you click", pop),
@@ -713,21 +751,14 @@ impl Browser {
             b.s_custom.update(cx, |i, cx| i.set_text("", cx));
             b.say("Settings reset", cx);
         });
-        if pg == 5 { page = page.child(self.s_section("Advanced", vec![
+        if self.s_show(5) { page = page.child(self.s_section("Advanced", vec![
             self.s_row("Identify as", "Some sites send a different page to a browser they do not know", agent),
             self.s_row("Developer tools", "Adds Inspect element to the right-click menu", dev),
             self.s_row("Inspector in the browser's own style", "Elements, Console and Network drawn here; off is WebKit's own inspector, with every panel", native),
             self.s_row("Start over", "Put every setting back as it was", reset),
         ])); }
 
-        let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
-        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
-                if b.s_drop.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .child(page.mx_auto().flex_none()).into_any_element()
+        page
     }
 }
 

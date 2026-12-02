@@ -108,6 +108,9 @@ impl Browser {
                 .child(div().w(px(6.0)))
                 .child(self.dl_pill("dl_clear", "Clear finished", cx, |b, cx| { b.downloads.retain(|d| d.state == 0); downloads::save(&b.downloads); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); })),
         );
+        if self.downloads.iter().all(|d| d.id >= (1u64 << 40)) {
+            col = col.child(div().py(px(14.0)).flex().justify_center().text_size(px(12.5)).text_color(t.ink3).child("No downloads yet"));
+        }
         let items: Vec<(u64, String, String, u64, u64, u8, String)> = self.downloads.iter().rev().take(6).map(|d| (d.id, d.name.clone(), d.path.clone(), d.got, d.total, d.state, d.why.clone())).collect();
         for (id, name, path, got, total, state, why) in items {
             let status = match state {
