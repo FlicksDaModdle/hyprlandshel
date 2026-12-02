@@ -1,7 +1,7 @@
 //! The downloads list: a popover under the toolbar's download button, opened when one starts.
 
 use crate::engine::Cmd;
-use crate::{downloads, icons, quick, Browser, BAR_H};
+use crate::{downloads, icons, quick, with_alpha, Browser, BAR_H};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 use std::time::Duration;
 
@@ -101,15 +101,11 @@ impl Browser {
     pub fn downloads_view(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter("e:downloads", 210.0, 0.65) as f32;
-        let mut col = div().flex().flex_col().child(
-            div().flex().items_center().pb(px(8.0))
-                .child(div().flex_1().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Downloads"))
-                .child(self.dl_pill("dl_all", "Show all", cx, |b, cx| b.open_page_tab(2, cx)))
-                .child(div().w(px(6.0)))
-                .child(self.dl_pill("dl_clear", "Clear finished", cx, |b, cx| { b.downloads.retain(|d| d.state == 0); downloads::save(&b.downloads); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); })),
-        );
-        if self.downloads.iter().all(|d| d.id >= (1u64 << 40)) {
-            col = col.child(div().py(px(14.0)).flex().justify_center().text_size(px(12.5)).text_color(t.ink3).child("No downloads yet"));
+        // As Firefox has it: the downloads (or a line saying there are none), then the way to all of them.
+        let mut col = div().flex().flex_col();
+        let none = self.downloads.iter().all(|d| d.id >= (1u64 << 40));
+        if none {
+            col = col.child(div().px(px(14.0)).py(px(22.0)).text_size(px(13.5)).text_color(t.ink).child("No downloads yet."));
         }
         let items: Vec<(u64, String, String, u64, u64, u8, String)> = self.downloads.iter().rev().take(6).map(|d| (d.id, d.name.clone(), d.path.clone(), d.got, d.total, d.state, d.why.clone())).collect();
         for (id, name, path, got, total, state, why) in items {
@@ -134,9 +130,9 @@ impl Browser {
                     .child(self.dl_pill(&format!("dl_open{id}"), "Open", cx, move |_b, _cx| open(&p1)))
                     .child(self.dl_pill(&format!("dl_dir{id}"), "Show in folder", cx, move |_b, _cx| open(&p2)));
             }
-            actions = actions.child(self.dl_pill(&format!("dl_rm{id}"), "×", cx, move |b, cx| { b.downloads.retain(|d| d.id != id); downloads::save(&b.downloads); if b.downloads.is_empty() { b.dl_open = false; } cx.notify(); }));
+            actions = actions.child(self.dl_pill(&format!("dl_rm{id}"), "×", cx, move |b, cx| { b.downloads.retain(|d| d.id != id); downloads::save(&b.downloads); cx.notify(); }));
             col = col.child(
-                div().py(px(9.0)).border_t_1().border_color(t.rule).flex().flex_col().gap(px(6.0))
+                div().px(px(14.0)).py(px(10.0)).flex().flex_col().gap(px(6.0))
                     .child(
                         div().flex().items_center().gap(px(10.0))
                             .child(icons::icon("download", 16.0, if state == 2 { t.ink3 } else { t.accent }, t.ink3, false, false))
@@ -148,6 +144,29 @@ impl Browser {
                     .child(div().flex().justify_end().child(actions)),
             );
         }
+        let finished = self.downloads.iter().any(|d| d.state != 0 && d.id < (1u64 << 40));
+        let all_over = self.hov("dl_all");
+        let clear_over = self.hov("dl_clear");
+        col = col
+            .child(div().h(px(1.0)).mx(px(14.0)).my(px(4.0)).bg(t.rule))
+            .child(
+                div().flex().items_center().gap(px(4.0))
+                    .child(
+                        div().id("dl_all").flex_1().h(px(38.0)).px(px(14.0)).rounded(px(t.r_sm.min(12.0))).flex().items_center().gap(px(10.0)).cursor(CursorStyle::PointingHand)
+                            .bg(if all_over { t.hover } else { gpui::rgba(0) })
+                            .on_hover(cx.listener(|b, h: &bool, _w, cx| { if *h { b.hovered = Some("dl_all".into()) } else if b.hov("dl_all") { b.hovered = None } cx.notify(); }))
+                            .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.dl_open = false; b.open_page_tab(2, cx); }))
+                            .child(icons::icon("downloadTray", 15.0, t.ink2, t.accent, false, false))
+                            .child(div().text_size(px(13.5)).text_color(t.ink).child("Show all downloads")),
+                    )
+                    .children(finished.then(|| {
+                        div().id("dl_clear").h(px(38.0)).px(px(14.0)).rounded(px(t.r_sm.min(12.0))).flex().items_center().cursor(CursorStyle::PointingHand)
+                            .bg(if clear_over { t.hover } else { gpui::rgba(0) })
+                            .on_hover(cx.listener(|b, h: &bool, _w, cx| { if *h { b.hovered = Some("dl_clear".into()) } else if b.hov("dl_clear") { b.hovered = None } cx.notify(); }))
+                            .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.downloads.retain(|d| d.state == 0); downloads::save(&b.downloads); cx.notify(); }))
+                            .child(div().text_size(px(12.5)).text_color(t.ink2).child("Clear finished"))
+                    })),
+            );
         // Under its button, its right edge lined up with the button's.
         let b = self.dl_btn.get();
         let (left, top) = if f32::from(b.size.width) > 0.0 {
@@ -155,7 +174,9 @@ impl Browser {
         } else {
             ((ww - 428.0).max(8.0), BAR_H - 6.0)
         };
-        let m = div().absolute().left(px(left)).top(px(top + (1.0 - v) * 10.0)).w(px(404.0)).max_h(px(520.0)).overflow_hidden().opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(14.0)).occlude().child(col);
+        let m = div().absolute().left(px(left)).top(px(top + (1.0 - v) * 10.0)).w(px(404.0)).max_h(px(520.0)).opacity(quick(v)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).occlude()
+            .child(crate::accent_edge(&t, (t.r_sm + 8.0).min(18.0)))
+            .child(col);
         div().id("dl_scrim").absolute().size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dl_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dl_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))

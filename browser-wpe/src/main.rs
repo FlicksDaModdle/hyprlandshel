@@ -2958,7 +2958,8 @@ impl Browser {
             Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H + BAR_H - 4.0),
             _ => (ww - 288.0, BAR_H - 4.0),
         };
-        let mut m = div().absolute().left(px(mx)).top(px(my + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        let mut m = div().absolute().left(px(mx)).top(px(my + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
+            .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, it) in items.into_iter().enumerate() {
             match it {
                 It::Sep => m = m.child(div().h(px(1.0)).mx(px(8.0)).my(px(5.0)).bg(t.rule)),
@@ -3029,8 +3030,7 @@ impl Browser {
         let t = self.theme;
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
         let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(250.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
-            // The shell's tick of accent, along the top edge at the left (as the Firefox skin has it).
-            .child(div().absolute().top(px(-1.0)).left(px((t.r_sm + 8.0).min(18.0))).w(px(56.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent));
+            .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, (label, run)) in rows.into_iter().enumerate() {
             // A row called "-" is a line between groups.
             if label == "-" {
@@ -4156,4 +4156,13 @@ fn main() {
 /// Whether any tab comes before this one in the bar (a group's chip then keeps a little room).
 fn row_has_tabs(tabs: &[Tab], id: u64) -> bool {
     tabs.first().is_some_and(|t| t.id != id)
+}
+
+/// A popup's top edge in the accent, as the Firefox skin draws it: a thick line that follows the
+/// rounded corners, bright for its first stretch at the left and dim for the rest.
+pub fn accent_edge(t: &Theme, r: f32) -> gpui::Div {
+    let r = r.max(3.0);
+    div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(r + 3.0))
+        .child(div().absolute().top_0().left_0().right_0().h_full().rounded_t(px(r)).border_t(px(3.0)).border_color(with_alpha(t.accent, 0.32)))
+        .child(div().absolute().top_0().left_0().w(px(r + 52.0)).h_full().rounded_tl(px(r)).border_t(px(3.0)).border_color(t.accent))
 }
