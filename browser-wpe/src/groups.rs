@@ -359,15 +359,15 @@ impl Browser {
             ("layout", "Ungroup", Box::new(move |b, cx| b.ungroup(g, cx))),
             ("x", "Close group", Box::new(move |b, cx| b.close_group(g, cx))),
         ];
-        let mut m = div().absolute().left(px(x)).top(px(y)).w(px(230.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude()
-            .child(crate::accent_edge(&t, t.r_sm + 4.0))
+        let mut m = div().absolute().left(px(x)).top(px(y)).w(px(crate::MENU_W)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(crate::with_alpha(t.ink, 0.12)).shadow_lg().p(px(5.0)).flex().flex_col().occlude()
+            .child(crate::accent_edge(&t, (t.r_sm + 8.0).min(18.0)))
             .child(swatches).child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.rule));
         for (i, (icon, label, run)) in rows.into_iter().enumerate() {
             let hid: SharedString = format!("gm{i}").into();
             let hid2 = hid.clone();
             let run = std::rc::Rc::new(run);
             m = m.child(
-                div().id(hid.clone()).h(px(34.0)).px(px(10.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(10.0)).text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
+                div().id(hid.clone()).h(px(crate::MENU_ROW)).px(px(10.0)).rounded(px(t.r_sm.min(10.0))).flex().items_center().gap(px(9.0)).text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
                     .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
                     .on_hover(cx.listener(move |b, hv: &bool, _w, cx| {
                         if *hv { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }

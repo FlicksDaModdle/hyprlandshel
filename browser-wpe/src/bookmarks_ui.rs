@@ -289,7 +289,7 @@ impl Browser {
         let mut chips = div().flex().flex_wrap().gap(px(6.0));
         for (i, fname) in self.bookmarks.folders.clone().iter().enumerate() {
             let f2 = fname.clone();
-            let shown = if fname == crate::bookmarks::FAVORITES { "Bookmarks bar".to_string() } else { fname.clone() };
+            let shown = if fname == crate::bookmarks::FAVORITES { if self.style == crate::Style::Arc { "Favorites".to_string() } else { "Bookmarks bar".to_string() } } else { fname.clone() };
             chips = chips.child(self.bm_pill(format!("bff{i}"), &shown, *fname == folder, false, cx, move |b, cx| {
                 if let Some(f) = b.bm_form.as_mut() { f.folder = f2.clone(); }
                 cx.notify();

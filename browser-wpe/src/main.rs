@@ -324,6 +324,8 @@ struct Browser {
     bk_menu: Option<(String, gpui::Point<Pixels>)>,
     /// The bookmarks bar's own menu (a right click on it, not on a bookmark).
     bar_menu: Option<gpui::Point<Pixels>>,
+    /// The tab strip's menu (a right click between the tabs, or under them in the sidebar).
+    strip_menu: Option<gpui::Point<Pixels>>,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
     pw_pop: Option<passwords_ui::PwPop>,
@@ -502,6 +504,7 @@ impl Browser {
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
             bar_menu: None,
+            strip_menu: None,
             pdfs: HashMap::new(),
             pw_until: None,
             pw_pop: None,
@@ -1680,6 +1683,50 @@ impl Browser {
         }
     }
 
+    /// A right click on the tab strip (not on a tab, a group or a bookmark) opens its menu.
+    fn strip_menu_on(&mut self, d: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        d.on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _w, cx| {
+            if b.menu.is_none() && b.gmenu.is_none() && b.bk_menu.is_none() && b.bar_menu.is_none() {
+                b.editing = false;
+                b.strip_menu = Some(e.position);
+                cx.notify();
+            }
+        }))
+    }
+
+    /// The tab strip's menu, as Firefox has it.
+    fn strip_rows(&mut self) -> Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> {
+        type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
+        let off = |on: bool, s: &str| if on { s.to_string() } else { format!("~{s}") };
+        let id = self.current;
+        let web_page = self.tabs.iter().any(|x| x.id == id && !x.internal && !web::is_newtab(&x.uri) && !x.uri.is_empty());
+        let marked = self.tabs.iter().any(|x| x.id == id && self.bookmarks.has(&x.uri));
+        let side = self.layout == Layout::Side;
+        let bar = self.prefs.bookmarks_bar;
+        let mut rows: Vec<Row> = vec![
+            ("New tab".into(), Box::new(|b, cx| b.new_tab(None, cx))),
+            ("-".into(), Box::new(|_b, _cx| {})),
+            ("Reload selected tab".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Reload(id)))),
+            (off(web_page, if marked { "Edit bookmark…" } else { "Bookmark selected tab…" }), Box::new(move |b, cx| {
+                let (uri, title) = b.cur().map(|x| (x.uri.clone(), x.title.clone())).unwrap_or_default();
+                if b.bookmarks.has(&uri) { b.open_bm_form(Some(&uri), "", "", cx) } else { b.open_bm_form(None, &uri, &title, cx) }
+            })),
+            (off(!self.closed.is_empty() || !self.saved_groups.is_empty(), "Reopen closed tab"), Box::new(|b, cx| b.reopen_closed(cx))),
+            ("All tabs…".into(), Box::new(|b, cx| b.open_overview(cx))),
+            (off(!self.duplicates().is_empty(), "Close duplicate tabs"), Box::new(|b, cx| b.close_duplicates(cx))),
+            ("-".into(), Box::new(|_b, _cx| {})),
+        ];
+        // Arc and Zen keep their tabs in the sidebar.
+        if self.style != Style::Arc {
+            rows.push((if side { "Turn off vertical tabs".into() } else { "Turn on vertical tabs".into() }, Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))));
+        }
+        let what = if self.style == Style::Arc { "favorites" } else { "the bookmarks bar" };
+        rows.push((format!("{} {what}", if bar { "Hide" } else { "Show" }), Box::new(move |b, cx| b.set_prefs(|p| p.bookmarks_bar = !bar, cx))));
+        rows.push(("-".into(), Box::new(|_b, _cx| {})));
+        rows.push(("Customize…".into(), Box::new(|b, cx| b.open_settings_tab(cx))));
+        rows
+    }
+
     /// A bookmarklet: its script, run on the page in view (as if it were the page's own).
     fn run_bookmarklet(&mut self, u: &str, cx: &mut Context<Self>) {
         let id = self.current;
@@ -2756,7 +2803,14 @@ impl Browser {
             return None;
         }
         let tile_w = ((self.side_full - 16.0 - 18.0) / 4.0).floor();
-        let mut grid = div().pt(px(10.0)).flex().flex_wrap().gap(px(6.0));
+        let mut grid = div().id("arc_favs").pt(px(10.0)).flex().flex_wrap().gap(px(6.0))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _w, cx| {
+                if b.bk_menu.is_none() {
+                    b.editing = false;
+                    b.bar_menu = Some(e.position);
+                    cx.notify();
+                }
+            }));
         for (i, item) in favs.into_iter().enumerate() {
             let (url, title) = (item.url, item.title);
             let label = if title.is_empty() { web::split_uri(&url).0 } else { title.clone() };
@@ -2966,9 +3020,9 @@ impl Browser {
                     if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
                 })))
                 .child(wb);
-            return div().h(px(h)).flex_none().overflow_hidden().child(row).into_any_element();
+            return self.strip_menu_on(div().id("tabstrip").h(px(h)).flex_none().overflow_hidden().child(row), cx).into_any_element();
         }
-        div().h(px(h)).flex_none().overflow_hidden().border_b_1().border_color(t.rule).child(row).into_any_element()
+        self.strip_menu_on(div().id("tabstrip").h(px(h)).flex_none().overflow_hidden().border_b_1().border_color(t.rule).child(row), cx).into_any_element()
     }
 
     /// The tab sidebar (Safari's sidebar): pinned tiles, the tabs, a "+ New tab" row.
@@ -3025,7 +3079,7 @@ impl Browser {
             div().w(px(full)).h_full().p(px(8.0)).flex().flex_col()
                 .children(header.map(|h| div().mx(px(-8.0)).mt(px(-8.0)).child(h)))
                 .children((!pins.is_empty()).then(|| pin_row))
-                .child(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list)),
+                .child(self.strip_menu_on(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list), cx)),
         )
         .into_any_element()
     }
@@ -3199,12 +3253,12 @@ impl Browser {
     fn menu_rows(&mut self, rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>, x: f32, y: f32, prefix: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
-        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(250.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
+        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(MENU_W)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(5.0)).flex().flex_col().occlude()
             .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, (label, run)) in rows.into_iter().enumerate() {
             // A row called "-" is a line between groups.
             if label == "-" {
-                m = m.child(div().h(px(1.0)).mx(px(6.0)).my(px(6.0)).bg(t.rule));
+                m = m.child(div().h(px(1.0)).mx(px(6.0)).my(px(4.0)).bg(t.rule));
                 continue;
             }
             // "@nav": the page's back, forward, reload and bookmark, as a row of icons.
@@ -3220,12 +3274,12 @@ impl Browser {
                     ("pn_reload", "rotateCw", true, false, |b, id, _cx| b.engine.send(Cmd::Reload(id))),
                     ("pn_star", "star", can_mark, marked, |b, _id, cx| b.toggle_bookmark(cx)),
                 ];
-                let mut row = div().h(px(40.0)).flex().items_center().justify_around();
+                let mut row = div().h(px(34.0)).flex().items_center().justify_around();
                 for (hid, icon, on, lit, go) in items {
                     let over = on && self.hov(hid);
                     let ink = if !on { with_alpha(t.ink3, 0.5) } else if lit { t.accent } else { t.ink2 };
                     row = row.child(
-                        div().id(hid).size(px(36.0)).rounded(px((t.r_sm).min(18.0))).flex().items_center().justify_center()
+                        div().id(hid).size(px(30.0)).rounded(px((t.r_sm).min(18.0))).flex().items_center().justify_center()
                             .when(on, |d| d.cursor(CursorStyle::PointingHand))
                             .bg(if over { t.hover } else { gpui::rgba(0) })
                             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -3236,11 +3290,11 @@ impl Browser {
                                 if !on {
                                     return;
                                 }
-                                b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false;
+                                b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.strip_menu = None; b.gmenu = None; b.eng_menu = false;
                                 go(b, id, cx);
                                 cx.notify();
                             }))
-                            .child(icons::icon(icon, 17.0, ink, if lit { t.accent } else { ink }, false, false)),
+                            .child(icons::icon(icon, 15.0, ink, if lit { t.accent } else { ink }, false, false)),
                     );
                 }
                 m = m.child(row);
@@ -3248,14 +3302,14 @@ impl Browser {
             }
             // A row starting "~" is there but can't be used now.
             if let Some(l) = label.strip_prefix('~') {
-                m = m.child(div().h(px(36.0)).px(px(14.0)).flex().items_center().text_size(px(13.5)).text_color(with_alpha(t.ink3, 0.75)).child(l.to_string()));
+                m = m.child(div().h(px(MENU_ROW)).px(px(12.0)).flex().items_center().text_size(px(13.0)).text_color(with_alpha(t.ink3, 0.75)).child(l.to_string()));
                 continue;
             }
             let hid: SharedString = format!("{prefix}{i}").into();
             let hid2 = hid.clone();
             let run = Rc::new(run);
             m = m.child(
-                div().id(hid.clone()).h(px(36.0)).px(px(14.0)).rounded(px((t.r_sm).min(12.0))).flex().items_center().text_size(px(13.5)).text_color(t.ink).cursor(CursorStyle::PointingHand)
+                div().id(hid.clone()).h(px(MENU_ROW)).px(px(12.0)).rounded(px((t.r_sm).min(10.0))).flex().items_center().text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
                     .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
@@ -3264,15 +3318,15 @@ impl Browser {
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.menu = None;
                         b.gear = false;
-                        b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false;
+                        b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.strip_menu = None; b.gmenu = None; b.eng_menu = false;
                         run(b, cx);
                     }))
                     .child(label),
             );
         }
         div().id(SharedString::from(format!("{prefix}_scrim"))).absolute().size_full()
-            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.strip_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.bar_menu = None; b.strip_menu = None; b.gmenu = None; b.eng_menu = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .child(m)
             .into_any_element()
     }
@@ -3514,11 +3568,11 @@ impl Browser {
                 return;
             }
         }
-        if key == "escape" && (self.select.is_some() || self.page_menu.is_some()) {
+        if key == "escape" && (self.select.is_some() || self.page_menu.is_some() || self.menu.is_some() || self.bk_menu.is_some() || self.bar_menu.is_some() || self.strip_menu.is_some() || self.gmenu.is_some()) {
             if let Some(sel) = self.select.take() {
                 self.engine.send(Cmd::SelectPick(sel.id, None));
             }
-            self.page_menu = None;
+            self.page_menu = None; self.menu = None; self.bk_menu = None; self.bar_menu = None; self.strip_menu = None; self.gmenu = None;
             cx.notify();
             return;
         }
@@ -3983,6 +4037,11 @@ impl Render for Browser {
 
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];
+        if let Some(pos) = self.strip_menu {
+            let rows = self.strip_rows();
+            let y = f32::from(pos.y).min(wh - menu_height(&rows) - 8.0).max(8.0);
+            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "sm_", cx));
+        }
         if let Some((id, pos)) = self.menu {
             let pinned = self.tabs.iter().find(|x| x.id == id).map(|x| x.pinned).unwrap_or(false);
             let muted = self.tabs.iter().find(|x| x.id == id).map(|x| x.muted).unwrap_or(false);
@@ -4011,7 +4070,8 @@ impl Render for Browser {
                 ("Close duplicate tabs".into(), Box::new(move |b, cx| b.close_duplicates(cx))),
                 ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
             ]);
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 230.0), f32::from(pos.y), "tm_", cx));
+            let y = f32::from(pos.y).min(wh - menu_height(&rows) - 8.0).max(8.0);
+            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "tm_", cx));
         }
         if self.eng_menu {
             // The engine to search with: the same choice as in Settings → General.
@@ -4060,7 +4120,7 @@ impl Render for Browser {
                 pos
             } else {
                 let favs: Vec<String> = self.bookmarks.favorites().into_iter().map(|i| i.url).collect();
-                rows.push((format!("{}Open all bookmarks", if favs.is_empty() { "~" } else { "" }), Box::new(move |b, cx| { for u in &favs { b.new_tab(Some(u.clone()), cx); } })));
+                rows.push((format!("{}Open all {}", if favs.is_empty() { "~" } else { "" }, if self.style == Style::Arc { "favorites" } else { "bookmarks" }), Box::new(move |b, cx| { for u in &favs { b.new_tab(Some(u.clone()), cx); } })));
                 rows.push(("-".into(), Box::new(|_b, _cx| {})));
                 self.bar_menu.unwrap_or_default()
             };
@@ -4080,11 +4140,11 @@ impl Render for Browser {
             })));
             rows.push(("Add folder…".into(), Box::new(|b, cx| { b.bm_open = true; b.bm_creating = true; b.want_bm_focus = true; cx.notify(); })));
             rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            rows.push(("Hide the bookmarks bar".into(), Box::new(|b, cx| b.set_prefs(|p| p.bookmarks_bar = false, cx))));
+            rows.push((if self.style == Style::Arc { "Hide favorites".into() } else { "Hide the bookmarks bar".into() }, Box::new(|b, cx| b.set_prefs(|p| p.bookmarks_bar = false, cx))));
             rows.push(("Manage bookmarks".into(), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })));
-            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 * 36.0 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 13.0 + 24.0;
+            let n = menu_height(&rows);
             let y = f32::from(pos.y).min(wh - n).max(8.0);
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - 262.0), y, "bm_", cx));
+            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "bm_", cx));
         }
         if self.gear {
             overlays.push(self.hamburger(ww, cx));
@@ -4180,8 +4240,8 @@ impl Render for Browser {
                 }
                 rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
             }
-            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 * 38.0 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 13.0 + 10.0;
-            let x = f32::from(pos.x).min(ww - 262.0);
+            let n = menu_height(&rows);
+            let x = f32::from(pos.x).min(ww - MENU_W - 8.0);
             let y = f32::from(pos.y).min(wh - (n + 24.0)).max(8.0);
             overlays.push(self.menu_rows(rows, x, y, "pm_", cx));
             if self.page_menu.is_none() {
@@ -4433,4 +4493,13 @@ fn mime_of(name: &str) -> &'static str {
         Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
+}
+
+/// The right-click menus: their width and the height of a row.
+pub const MENU_W: f32 = 224.0;
+pub const MENU_ROW: f32 = 29.0;
+
+/// How tall a menu of these rows is (to keep it in the window).
+fn menu_height<T>(rows: &[(String, T)]) -> f32 {
+    rows.iter().map(|r| if r.0 == "-" { 9.0 } else if r.0 == "@nav" { 34.0 } else { MENU_ROW }).sum::<f32>() + 12.0
 }
