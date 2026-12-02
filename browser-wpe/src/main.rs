@@ -1306,6 +1306,23 @@ impl Browser {
                     self.open_pdf_tab(origin, path, uri, cx);
                 }
             }
+            Ev::Saved { path, error } => {
+                match error {
+                    None => {
+                        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        // In the list with the downloads: its own id, out of the engine's way.
+                        let id = (1u64 << 39) + (now_secs() % (1 << 30)) * 64 + (self.downloads.len() as u64 % 64);
+                        self.downloads.push(downloads::Dl { id, name: name.clone(), path, got: size, total: size, state: 1, why: String::new(), when: now_secs() });
+                        downloads::save(&self.downloads);
+                        self.dl_open = true;
+                        self.gear = false;
+                        self.say(&format!("Saved as {name}"), cx);
+                    }
+                    Some(e) => self.say(&format!("Couldn't save the page: {e}"), cx),
+                }
+                cx.notify();
+            }
             Ev::DlStart { id, name, path } => {
                 self.downloads.push(downloads::Dl { id, name, path, got: 0, total: 0, state: 0, why: String::new(), when: now_secs() });
                 // The list opens, as Safari's does, so the start is seen.
@@ -1568,6 +1585,34 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// The page as it is, with its pictures and styles, in one file in Downloads (named after its
+    /// title); it shows in the downloads list.
+    fn save_page(&mut self, cx: &mut Context<Self>) {
+        let id = self.current;
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
+        if tab.pdf {
+            self.say("Use the PDF's own Save (in its toolbar)", cx);
+            return;
+        }
+        if tab.internal || web::is_newtab(&tab.uri) || !tab.uri.starts_with("http") && !tab.uri.starts_with("file") {
+            self.say("This page can't be saved", cx);
+            return;
+        }
+        let base = if tab.title.trim().is_empty() { web::split_uri(&tab.uri).0 } else { tab.title.trim().to_string() };
+        let clean: String = base.chars().map(|c| if c == '/' || c == '\\' || c.is_control() || ":*?\"<>|".contains(c) { '_' } else { c }).collect::<String>().trim().chars().take(80).collect();
+        let clean = if clean.is_empty() { "page".to_string() } else { clean };
+        let dir = std::path::PathBuf::from(self.prefs.downloads_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        let mut path = dir.join(format!("{clean}.mhtml"));
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{clean} ({n}).mhtml"));
+            n += 1;
+        }
+        self.say("Saving the page…", cx);
+        self.engine.send(Cmd::SavePage(id, path.to_string_lossy().to_string()));
     }
 
     fn print_page(&mut self, cx: &mut Context<Self>) {
@@ -2276,7 +2321,11 @@ impl Browser {
         let wb = self.window_buttons(cx);
         // A page of the browser's own (Settings, a PDF) shows its name, not the address it came from.
         let (internal, is_pdf, own_name) = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.internal, x.pdf, x.title.clone())).unwrap_or((false, false, String::new()));
-        let (host, _rest) = if internal { (own_name, String::new()) } else if web::is_newtab(&uri) { (String::new(), String::new()) } else { web::split_uri(&uri) };
+        let (host, _rest) = if internal { (own_name, String::new()) } else if web::is_newtab(&uri) { (String::new(), String::new()) } else if uri.starts_with("file://") {
+            // A file: its name.
+            let name = uri.rsplit('/').next().unwrap_or("").to_string();
+            (glib::uri_unescape_string(name.as_str(), None::<&str>).map(|g| g.to_string()).unwrap_or(name), String::new())
+        } else { web::split_uri(&uri) };
         let secure = uri.starts_with("https://");
         let over = self.hov("addr");
         let tint = self.springs.get("addr_t", if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
@@ -2944,6 +2993,7 @@ impl Browser {
             It::Zoom,
             It::Row("doc", "Reader view".into(), self.keymap.hint("reader"), Box::new(|b, cx| b.start_reader(cx))),
             It::Row("globe", "Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
+            It::Row("downloadTray", "Save page".into(), self.keymap.hint("save_page"), Box::new(|b, cx| b.save_page(cx))),
             It::Row("file", "Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
             It::Row("search", "Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
@@ -3129,6 +3179,7 @@ impl Browser {
             "forward" => self.engine.send(Cmd::Forward(id)),
             "reload" => self.engine.send(Cmd::Reload(id)),
             "print" => self.print_page(cx),
+            "save_page" => self.save_page(cx),
             "passwords" => self.pw_need(passwords_ui::PwAction::Manager, cx),
             "downloads_page" => self.open_page_tab(2, cx),
             "find" if self.pdf_current() => self.pdf_open_find(cx),
@@ -3868,6 +3919,9 @@ impl Render for Browser {
             type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
             // As Firefox has it: back, forward, reload and the bookmark star in a row of their own at the top.
             let mut rows: Vec<Row> = vec![("@nav".into(), Box::new(|_b, _cx| {})), ("-".into(), Box::new(|_b, _cx| {}))];
+            if !link.is_some() && !editable && self.tabs.iter().any(|x| x.id == self.current && x.uri.starts_with("http") && !x.internal) {
+                rows.push(("Save page".into(), Box::new(|b, cx| b.save_page(cx))));
+            }
             let _ = (back, fwd);
             let sep = |rows: &mut Vec<Row>| {
                 if rows.last().is_some_and(|r| r.0 != "-") {
