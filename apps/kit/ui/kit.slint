@@ -889,31 +889,38 @@ export component TitleBar inherits Rectangle {
             alignment: center;
             Icon { name: root.app-icon; size: 20px; }
         }
-        Text {
+        // In a narrow window (a small tile) the subtitle goes first, then the name.
+        if root.width >= 520px: Text {
             text: root.app-name;
             vertical-alignment: center;
             font-size: Theme.fs(13);
             font-weight: 600;
             color: Theme.ink;
         }
-        Text {
+        if root.width >= 720px: Text {
             text: root.subtitle;
             vertical-alignment: center;
             font-size: Theme.fs(12);
             color: Theme.ink3;
             overflow: elide;
             min-width: 0px;
+            max-width: max(0px, root.width - 680px);
             horizontal-stretch: 0;
         }
-        HorizontalLayout {
+        // Whatever the app puts here, centred: it may be cut at its ends but never pushes the
+        // window's buttons off the window.
+        Rectangle {
             horizontal-stretch: 1;
-            alignment: center;
-            // Whatever the app puts here, centred top to bottom.
-            VerticalLayout {
+            min-width: 0px;
+            clip: true;
+            HorizontalLayout {
                 alignment: center;
-                HorizontalLayout {
-                    spacing: 6px;
-                    @children
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        @children
+                    }
                 }
             }
         }

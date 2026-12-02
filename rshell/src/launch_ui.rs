@@ -386,7 +386,7 @@ impl Host {
             }
             let mut scored: Vec<(u8, String, Hit)> = Vec::new();
             for (i, e) in self.entries.iter().enumerate() {
-                if let Some(s) = launcher::score(&e.name, &e.about, &q) {
+                if let Some(s) = launcher::score(&e.name, &format!("{} {}", e.about, e.terms), &q) {
                     scored.push((s, e.name.to_lowercase(), Hit::App(i)));
                 }
             }

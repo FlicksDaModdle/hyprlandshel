@@ -40,6 +40,50 @@ struct Seen {
     zoom: f32,
     #[serde(default)]
     opened: i64,
+    /// Pages (or chapters) in all, for how far through it you are.
+    #[serde(default)]
+    pages: i32,
+}
+
+/// The page a document was left on, small, for its card on the home page.
+fn thumb_path(doc: &str) -> PathBuf {
+    let mut h: u64 = 1469598103934665603;
+    for b in doc.bytes() {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    kit::home().join(format!(".cache/hyprshell-docs/thumbs/{h:016x}.png"))
+}
+
+/// What there is to read in the home folders: PDFs, comic books and e-books, two folders deep,
+/// newest first (path, modified, bytes).
+fn scan_home() -> Vec<(PathBuf, i64, u64)> {
+    let home = kit::home();
+    let mut out = vec![];
+    fn walk(d: &Path, depth: u32, out: &mut Vec<(PathBuf, i64, u64)>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if depth > 0 {
+                    walk(&p, depth - 1, out);
+                }
+            } else if matches!(kind_of(&p), "PDF" | "Comic" | "E-book") {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                out.push((p, t, m.len()));
+            }
+        }
+    }
+    for f in ["Documents", "Downloads", "Desktop", "Books"] {
+        walk(&home.join(f), 2, &mut out);
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out.truncate(200);
+    out
 }
 
 fn recent_file() -> PathBuf {
@@ -316,6 +360,11 @@ struct App {
     search_id: RefCell<i32>,
     lit: RefCell<HashSet<usize>>,
     thumbs_held: RefCell<Vec<usize>>,
+    /// The home folders' documents, once looked through; the search over the home page; the page
+    /// last kept as a document's card picture.
+    found: RefCell<Vec<(PathBuf, i64, u64)>>,
+    query: RefCell<String>,
+    thumb_kept: RefCell<Option<(String, usize)>>,
 }
 
 struct Drag {
@@ -347,25 +396,95 @@ impl App {
 
     fn show_recents(&self) {
         let ui = self.ui();
+        let q = self.query.borrow().to_lowercase();
+        let hit = |p: &Path| q.is_empty() || p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&q));
+        let place = |p: &Path| p.parent().map(|d| d.to_string_lossy().replace(&kit::home().to_string_lossy().to_string(), "~")).unwrap_or_default();
         let rows: Vec<Recent> = self
             .recents
             .borrow()
             .iter()
-            .filter(|r| Path::new(&r.path).exists())
+            .filter(|r| Path::new(&r.path).exists() && hit(Path::new(&r.path)))
             .map(|r| {
                 let p = Path::new(&r.path);
                 let kind = kind_of(p);
-                let place = p.parent().map(|d| d.to_string_lossy().replace(&kit::home().to_string_lossy().to_string(), "~")).unwrap_or_default();
-                let where_ = if kind == "E-book" { format!("chapter {}", r.chapter + 1) } else { format!("page {}", r.page + 1) };
+                let (unit, at) = if kind == "E-book" { ("Chapter", r.chapter) } else { ("Page", r.page) };
+                let where_ = if r.pages > 0 { format!("{unit} {} of {}", at + 1, r.pages) } else { format!("{unit} {}", at + 1) };
+                let thumb = Image::load_from_path(&thumb_path(&r.path)).ok();
                 Recent {
                     path: r.path.clone().into(),
                     name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into(),
-                    sub: format!("{kind} · {where_} · {place} · {}", kit::when(r.opened)).into(),
+                    sub: format!("{where_} · {}", kit::when(r.opened)).into(),
                     kind: kind.into(),
+                    has_thumb: thumb.is_some(),
+                    thumb: thumb.unwrap_or_default(),
+                    progress: if r.pages > 0 { (at + 1) as f32 / r.pages as f32 } else { -1.0 },
                 }
             })
             .collect();
-        ui.global::<Docs>().set_recents(ModelRc::new(VecModel::from(rows)));
+        let seen: HashSet<String> = self.recents.borrow().iter().map(|r| r.path.clone()).collect();
+        let found: Vec<Recent> = self
+            .found
+            .borrow()
+            .iter()
+            .filter(|(p, _, _)| !seen.contains(&p.to_string_lossy().to_string()) && hit(p))
+            .take(80)
+            .map(|(p, t, bytes)| {
+                let kind = kind_of(p);
+                let size = if *bytes >= 1 << 20 { format!("{:.1} MB", *bytes as f64 / 1048576.0) } else { format!("{} KB", (bytes / 1024).max(1)) };
+                Recent {
+                    path: p.to_string_lossy().to_string().into(),
+                    name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into(),
+                    sub: format!("{kind} · {size} · {} · {}", place(p), kit::when(*t)).into(),
+                    kind: kind.into(),
+                    thumb: Image::default(),
+                    has_thumb: false,
+                    progress: -1.0,
+                }
+            })
+            .collect();
+        let g = ui.global::<Docs>();
+        g.set_recents(ModelRc::new(VecModel::from(rows)));
+        g.set_found(ModelRc::new(VecModel::from(found)));
+    }
+
+    /// The home folders looked through again, off the window's thread; the home page shows them.
+    fn rescan(&self) {
+        let ui = self.ui();
+        ui.global::<Docs>().set_scanning(true);
+        let weak = self.ui.clone();
+        std::thread::spawn(move || {
+            let list = scan_home();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.global::<Docs>().set_scanning(false);
+                APP.with(|a| {
+                    if let Some(app) = a.borrow().as_ref() {
+                        *app.found.borrow_mut() = list;
+                        app.show_recents();
+                    }
+                });
+            });
+        });
+    }
+
+    /// The page in view, kept small as the document's card picture (once per document and page).
+    fn keep_thumb(&self, page: usize, w: u32, h: u32, rgba: &[u8]) {
+        let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.to_string_lossy().to_string()) else { return };
+        if self.thumb_kept.borrow().as_ref() == Some(&(path.clone(), page)) {
+            return;
+        }
+        *self.thumb_kept.borrow_mut() = Some((path.clone(), page));
+        let rgba = rgba.to_vec();
+        std::thread::spawn(move || {
+            let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else { return };
+            let tw = 300u32;
+            let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
+            let small = image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle);
+            let out = thumb_path(&path);
+            if let Some(d) = out.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = small.save(&out);
+        });
     }
 
     fn remember(&self) {
@@ -374,7 +493,7 @@ impl App {
         let Some(path) = self.doc.borrow().as_ref().map(|d| d.path.to_string_lossy().to_string()) else { return };
         let mut r = self.recents.borrow_mut();
         r.retain(|x| x.path != path);
-        r.insert(0, Seen { path, page: g.get_current(), chapter: g.get_chapter(), fit: self.fit.borrow().clone(), zoom: *self.zoom.borrow(), opened: kit::now() });
+        r.insert(0, Seen { pages: if g.get_mode() == "text" { g.get_chapters() } else { g.get_page_count() }, path, page: g.get_current(), chapter: g.get_chapter(), fit: self.fit.borrow().clone(), zoom: *self.zoom.borrow(), opened: kit::now() });
         r.truncate(30);
         save_recents(&r);
     }
@@ -539,6 +658,9 @@ impl App {
                 }
                 let pages = g.get_pages();
                 let Some(mut row) = pages.row_data(page) else { return };
+                if page == g.get_current().max(0) as usize {
+                    self.keep_thumb(page, w, h, &rgba);
+                }
                 let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h);
                 row.image = Image::from_rgba8(buf);
                 row.ready = true;
@@ -878,9 +1000,13 @@ fn main() {
         search_id: RefCell::new(0),
         lit: RefCell::new(HashSet::new()),
         thumbs_held: RefCell::new(Vec::new()),
+        found: RefCell::new(Vec::new()),
+        query: RefCell::new(String::new()),
+        thumb_kept: RefCell::new(None),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.show_recents();
+    app.rescan();
 
     let g = ui.global::<Docs>();
     let a = app.clone();
@@ -893,6 +1019,11 @@ fn main() {
         } else {
             a.toast("That file has moved or gone");
         }
+    });
+    let a = app.clone();
+    g.on_search(move |t| {
+        *a.query.borrow_mut() = t.to_string();
+        a.show_recents();
     });
     let a = app.clone();
     g.on_forget_recent(move |p| {

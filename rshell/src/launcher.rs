@@ -15,6 +15,8 @@ pub struct Entry {
     /// What the list shows under the name: its generic name, comment or
     /// first category.
     pub about: String,
+    /// What else it can be found by: its generic name, comment and keywords ("pdf" finds Documents).
+    pub terms: String,
     pub icon: String,
     pub exec: Vec<String>,
     pub terminal: bool,
@@ -111,10 +113,12 @@ fn parse(path: &Path, id: &str) -> Option<Entry> {
         .or_else(|| f.get("Categories").and_then(|c| c.split(';').next()).map(|s| s.to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Application".into());
+    let terms = ["GenericName", "Comment", "Keywords"].iter().filter_map(|k| f.get(*k)).map(|v| v.replace(';', " ")).collect::<Vec<_>>().join(" ");
     Some(Entry {
         id: id.to_string(),
         name,
         about,
+        terms,
         icon: f.get("Icon").unwrap_or(&"").to_string(),
         exec: split_exec(f.get("Exec").copied().unwrap_or("")),
         terminal: yes("Terminal"),

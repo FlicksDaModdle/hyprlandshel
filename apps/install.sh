@@ -64,7 +64,7 @@ LIST=(
     "snapshots|Snapshots|System Snapshots|Go back to an earlier state of the system (snapper, btrfs)|document-revert|System;||"
     "disks|Disks|Disk Utility|Drives and volumes: mount, unlock, format, check health and speed|drive-harddisk|System;||"
     "keys|Passwords and Keys|Password Manager|Saved passwords, SSH keys and GPG keys|dialog-password|System;Security;||"
-    "docs|Documents|Document Viewer|PDFs, comic books and e-books|x-office-document|Office;Viewer;|%f|application/pdf;application/x-pdf;application/epub+zip;application/vnd.comicbook+zip;application/x-cbz;"
+    "docs|Documents|Document Viewer|PDFs, comic books and e-books|x-office-document|Office;Viewer;|%f|application/pdf;application/x-pdf;application/epub+zip;application/vnd.comicbook+zip;application/x-cbz;|PDF;PDF viewer;Reader;Ebook;EPUB;Comic;CBZ;Book;"
     "music|Music|Music Player|Your music library, by album, artist and song|audio-x-generic|AudioVideo;Audio;Player;|%U|audio/mpeg;audio/mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/vorbis;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/x-m4a;"
     "video|Videos|Video Player|Films and clips, picked up where you stopped|video-x-generic|AudioVideo;Video;Player;|%U|video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-flv;video/3gpp;video/mp2t;video/x-ms-wmv;video/x-m4v;"
     "recorder|Sound Recorder|Audio Recorder|Voice memos, and what the computer is playing|audio-input-microphone|AudioVideo;Audio;Recorder;||"
