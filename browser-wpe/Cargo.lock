@@ -2994,6 +2994,7 @@ dependencies = [
  "hyprshell-gpui-kit",
  "image",
  "krilla",
+ "libc",
  "pdf-core",
  "serde_json",
  "smallvec",

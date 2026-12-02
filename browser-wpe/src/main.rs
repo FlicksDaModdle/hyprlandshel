@@ -971,8 +971,7 @@ impl Browser {
         }
         self.engine.send(Cmd::Close(id));
         if self.tabs.is_empty() {
-            self.save();
-            cx.quit();
+            self.close_and_quit(cx);
             return;
         }
         if self.current == id {
@@ -1014,6 +1013,37 @@ impl Browser {
             let _ = std::fs::create_dir_all(d);
         }
         let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs, "current": current }).to_string());
+    }
+
+    /// Closing as the person sees it: what is kept is written, the window goes off the screen at once,
+    /// and the process ends a moment later (the system takes a second or two to take a process with
+    /// pages open apart, which the window used to wait out).
+    fn close_and_quit(&mut self, cx: &mut Context<Self>) {
+        self.save();
+        save_history(&self.history);
+        for w in cx.windows() {
+            let _ = w.update(cx, |_, window, _| window.remove_window());
+        }
+        let _ = std::fs::remove_file(remote::socket_path());
+        // Not through the browser itself: the window going takes it with it.
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            exit_now();
+        })
+        .detach();
+    }
+
+    /// Closing: what is kept is written, then the browser goes at once. Taking WebKit and its processes
+    /// down in order took seconds with a few pages open, the window waiting all that time; its web
+    /// and network processes end by themselves when this one has gone.
+    fn quit_now(&self) -> ! {
+        if std::env::var("BROWSER_DEBUG").is_ok() {
+            eprintln!("quit at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+        }
+        self.save();
+        save_history(&self.history);
+        let _ = std::fs::remove_file(remote::socket_path());
+        exit_now()
     }
 
     fn say(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -1953,7 +1983,7 @@ impl Browser {
         div().flex().items_center().gap(px(2.0))
             .child(self.tool("t_min", "minus", true, false, false, cx, |_b, w, _c| w.minimize_window()))
             .child(self.tool("t_max", "square", true, false, false, cx, |_b, w, _c| w.zoom_window()))
-            .child(self.tool("t_close", "x", true, true, false, cx, |_b, _w, c| c.quit()))
+            .child(self.tool("t_close", "x", true, true, false, cx, |b, _w, c| b.close_and_quit(c)))
             .into_any_element()
     }
 
@@ -3713,6 +3743,17 @@ struct Scroll {
     running: bool,
 }
 
+/// The process ends now. Everything kept is written first; the libraries' own exit handlers (which
+/// wait on WebKit's processes) are skipped.
+fn exit_now() -> ! {
+    use std::io::Write;
+    if std::env::var("BROWSER_DEBUG").is_ok() {
+        eprintln!("exit at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+    }
+    let _ = std::io::stderr().flush();
+    unsafe { libc::_exit(0) }
+}
+
 /// What this browser was started to open, and the handovers from later ones (see remote.rs).
 static START: std::sync::OnceLock<remote::Ask> = std::sync::OnceLock::new();
 static INBOX: std::sync::Mutex<Option<futures::channel::mpsc::UnboundedReceiver<remote::Ask>>> = std::sync::Mutex::new(None);
@@ -3756,6 +3797,12 @@ fn main() {
                 });
                 let f = m.read(cx).focus.clone();
                 window.focus(&f);
+                // The compositor closing it (Super+Q, the window's menu): the same quick way out.
+                let m2 = m.clone();
+                window.on_window_should_close(cx, move |_w, cx| {
+                    m2.update(cx, |b, cx| b.close_and_quit(cx));
+                    false
+                });
                 m
             },
         )
