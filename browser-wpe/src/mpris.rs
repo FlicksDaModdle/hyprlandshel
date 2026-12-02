@@ -31,6 +31,8 @@ pub struct Now {
     pub rate: f64,
     pub next: bool,
     pub prev: bool,
+    /// What plays is a video (it can go into picture-in-picture).
+    pub video: bool,
 }
 
 impl Now {
@@ -51,6 +53,7 @@ impl Now {
             rate: v["rate"].as_f64().unwrap_or(1.0),
             next: v["next"] == true,
             prev: v["prev"] == true,
+            video: v["video"] == true,
         })
     }
     /// Where it is now: moved on since the report while it plays.

@@ -106,6 +106,10 @@ pub enum Cmd {
     SavePage(u64, String),
     /// A script run on the page, in its own world (a bookmarklet).
     RunJs(u64, String),
+    /// Picture-in-picture on (the page's video over the whole page) or off.
+    Pip { id: u64, on: bool },
+    /// Where the video in picture-in-picture is on its page now.
+    PipRect(u64),
     /// Files dropped on the page at (x, y) in its own pixels: handed to what is under them, as a drop
     /// (or into a file field). Each: path, name, type, contents in base64.
     DropFiles { id: u64, x: f64, y: f64, files: Vec<(String, String, String, String)> },
@@ -290,6 +294,9 @@ pub enum Ev {
     Saved { path: String, error: Option<String> },
     /// Whether the page took the files dropped on it (those it did not take are opened in tabs).
     Dropped { taken: bool, paths: Vec<String> },
+    /// Picture-in-picture began: the video's own size (none: there was no video).
+    /// Picture-in-picture began (or, `start` false, its video moved): where the video is on the page.
+    Pip { id: u64, start: bool, at: Option<PipAt> },
     /// The site's icon, RGBA, `w` × `h`.
     Favicon { id: u64, w: u32, h: u32, rgba: Vec<u8> },
     /// The page asked to close itself (window.close()).
@@ -316,7 +323,7 @@ impl Ev {
             PdfReady { origin, .. } => *origin,
             Loading { id, .. } | Nav { id, .. } | Hover { id, .. } | Capture { id, .. } | CaptureFailed { id } | Audio { id, .. } | PwSeen { id, .. } | PwSubmit { id, .. }
             | Spelling { id, .. } | Media { id, .. } | Notify { id, .. } | Select { id, .. } | SiteInfo { id, .. } | SiteCookies { id, .. } | Reader { id, .. }
-            | Favicon { id, .. } | Found { id, .. } | Permission { id, .. } | Dialog { id, .. } => *id,
+            | Favicon { id, .. } | Found { id, .. } | Permission { id, .. } | Dialog { id, .. } | Pip { id, .. } => *id,
             _ => return None,
         })
     }
@@ -1085,7 +1092,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1322,6 +1329,29 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                         Err(_) => false,
                     };
                     let _ = tx.unbounded_send(Ev::Dropped { taken, paths });
+                });
+            }
+        }
+        Cmd::Pip { id, on } => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let script = format!("window.__hsMedia?String(window.__hsMedia('{}',0)||''):''", if on { "pip" } else { "unpip" });
+                    let r = v.evaluate_javascript_future(&script, None, None).await.map(|x| x.to_str().to_string()).unwrap_or_default();
+                    if on {
+                        let _ = tx.unbounded_send(Ev::Pip { id, start: true, at: PipAt::parse(&r) });
+                    }
+                });
+            }
+        }
+        Cmd::PipRect(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let r = v.evaluate_javascript_future("window.__hsMedia?String(window.__hsMedia('piprect',0)||''):''", None, None).await.map(|x| x.to_str().to_string()).unwrap_or_default();
+                    if let Some(at) = PipAt::parse(&r) {
+                        let _ = tx.unbounded_send(Ev::Pip { id, start: false, at: Some(at) });
+                    }
                 });
             }
         }
@@ -1923,3 +1953,25 @@ const over=new DragEvent('dragover',o);el.dispatchEvent(over);
 if(over.defaultPrevented){el.dispatchEvent(new DragEvent('drop',o));return 'taken';}
 el.dispatchEvent(new DragEvent('dragleave',o));return 'no';
 }catch(e){return 'no';}"#;
+
+/// Where a video is on its page (CSS pixels, as the page is in view), the page's pixel ratio, and
+/// the video's own size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PipAt {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub dpr: f64,
+    pub vw: f64,
+    pub vh: f64,
+}
+
+impl PipAt {
+    pub fn parse(s: &str) -> Option<PipAt> {
+        let j: serde_json::Value = serde_json::from_str(s).ok()?;
+        let f = |k: &str| j[k].as_f64();
+        let at = PipAt { x: f("x")?, y: f("y")?, w: f("w")?, h: f("h")?, dpr: f("dpr").unwrap_or(1.0).max(0.1), vw: f("vw").unwrap_or(16.0), vh: f("vh").unwrap_or(9.0) };
+        (at.w > 1.0 && at.h > 1.0).then_some(at)
+    }
+}

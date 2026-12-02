@@ -76,8 +76,35 @@
         }
         return false;
     };
+    // Picture-in-picture: the video brought into view, left as the page has it; where it is on the
+    // page is said (the small window shows that part of the page).
+    const PIP = 'data-hs-pip';
+    const unpip = () => document.querySelectorAll('[' + PIP + ']').forEach((e) => e.removeAttribute(PIP));
+    const rect = (v) => {
+        const r = v.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height, dpr: devicePixelRatio || 1, vw: v.videoWidth || 16, vh: v.videoHeight || 9 };
+    };
+    const pip = (m) => {
+        unpip();
+        const vs = Array.from(document.querySelectorAll('video'));
+        const area = (a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight);
+        const v = (m && m.tagName === 'VIDEO') ? m : (vs.find((x) => !x.paused) || vs.filter((x) => x.readyState > 0).sort(area)[0] || vs.sort(area)[0]);
+        if (!v) return '';
+        v.setAttribute(PIP, '1');
+        last = v;
+        const r = v.getBoundingClientRect();
+        if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) v.scrollIntoView({ block: 'center', inline: 'center' });
+        return JSON.stringify(rect(v));
+    };
+    const pipRect = () => {
+        const v = document.querySelector('video[' + PIP + ']');
+        return v ? JSON.stringify(rect(v)) : '';
+    };
     window.__hsMedia = (action, value) => {
         const m = pick();
+        if (action === 'pip') return pip(m);
+        if (action === 'piprect') return pipRect();
+        if (action === 'unpip') { unpip(); return 'ok'; }
         switch (action) {
             case 'play':
                 if (!call('play') && m) m.play();

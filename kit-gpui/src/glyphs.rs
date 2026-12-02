@@ -55,6 +55,7 @@ pub const GLYPHS: &[Glyph] = &[
     Glyph { name: "x", ink: "M5.5 5.5L18.5 18.5 M18.5 5.5L5.5 18.5", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "minus", ink: "M5 12H19", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "menuAccent", ink: "M4 7H20 M4 17H20", acc: "M4 12H20", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
+    Glyph { name: "pip", ink: "M5 5H19A2 2 0 0 1 21 7V17A2 2 0 0 1 19 19H5A2 2 0 0 1 3 17V7A2 2 0 0 1 5 5Z", acc: "M12.5 12H17.5V16H12.5Z", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "downloadTray", ink: "M4.5 17V19.5H19.5V17", acc: "M12 4.5V14 M8 10L12 14L16 10", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "plus", ink: "M12 5V19 M5 12H19", acc: "", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },
     Glyph { name: "newTab", ink: "M12 5V19", acc: "M5 12H19", fill: "", fill_ink: "", dot: (0.0, 0.0, 0.0), dot_acc: false },

@@ -45,6 +45,7 @@ pub const ACTS: &[Act] = &[
     a("find", "Find in page", "Page", &["ctrl+f"]),
     a("print", "Print or save as PDF", "Page", &["ctrl+p"]),
     a("save_page", "Save page", "Page", &["ctrl+s"]),
+    a("pip", "Picture-in-picture", "Page", &["alt+p"]),
     a("find_next", "Find next", "Page", &["ctrl+g"]),
     a("find_prev", "Find previous", "Page", &["ctrl+shift+g"]),
     a("zoom_in", "Zoom in", "Page", &["ctrl+=", "ctrl+shift+="]),

@@ -26,6 +26,7 @@ mod groups;
 mod sites;
 mod web;
 mod windows;
+mod pip;
 
 use engine::{Cmd, Engine, Ev, SelectItem};
 use futures::StreamExt;
@@ -216,6 +217,10 @@ struct Browser {
     /// This window's number (see windows.rs), whether it is the first one, and whether it was in front.
     wid: u64,
     primary: bool,
+    /// A tab's video in picture-in-picture: the tab, its window, the window's view.
+    pip: Option<(u64, gpui::AnyWindowHandle, gpui::WeakEntity<pip::PipView>)>,
+    /// Where its video is on the page.
+    pip_at: engine::PipAt,
     was_active: bool,
     /// When this window last read what all windows share.
     synced_at: u64,
@@ -563,6 +568,8 @@ impl Browser {
             current: 0,
             wid: windows::next_win_id(),
             primary: false,
+            pip: None,
+            pip_at: engine::PipAt::default(),
             was_active: false,
             synced_at: now_secs(),
             closed: vec![],
@@ -641,6 +648,9 @@ impl Browser {
             let ok = this.update(cx, |b: &mut Browser, cx| {
                 b.media_tick();
                 b.sleep_tick(cx);
+                if let Some((id, _, _)) = b.pip {
+                    b.engine.send(Cmd::PipRect(id));
+                }
                 let s = theme::modified();
                 if s != b.theme_stamp {
                     b.theme_stamp = s;
@@ -1001,7 +1011,8 @@ impl Browser {
         }
     }
 
-    fn close_window_only(&mut self, _cx: &mut Context<Self>) {
+    fn close_window_only(&mut self, cx: &mut Context<Self>) {
+        self.stop_pip(false, true, cx);
         if windows::active() == self.wid {
             save_history(&self.history);
             downloads::save(&self.downloads);
@@ -1043,6 +1054,9 @@ impl Browser {
     /// As move_tab; dropped at a point in the other window, it goes in among its tabs there.
     fn move_tab_at(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, at: Option<gpui::Point<Pixels>>, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if self.pip.as_ref().is_some_and(|p| p.0 == id) {
+            self.stop_pip(false, true, cx);
+        }
         if to.is_none() && self.tabs.len() == 1 {
             return;
         }
@@ -1273,7 +1287,10 @@ impl Browser {
         let old = self.current;
         if old != 0 && old != id {
             self.engine.send(Cmd::Focus(old, false));
-            self.engine.send(Cmd::Visible(old, false));
+            // In picture-in-picture it goes on being drawn.
+            if self.pip.as_ref().is_none_or(|p| p.0 != old) {
+                self.engine.send(Cmd::Visible(old, false));
+            }
         }
         self.current = id;
         let now = std::time::Instant::now();
@@ -1293,6 +1310,9 @@ impl Browser {
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if self.pip.as_ref().is_some_and(|p| p.0 == id) {
+            self.stop_pip(false, true, cx);
+        }
         // In the tab bar, it shrinks away where it was while the others slide over.
         if self.layout == Layout::Bar {
             if let Some(b) = self.tab_bounds.borrow().get(&id) {
@@ -1362,6 +1382,14 @@ impl Browser {
             }
         });
         if !ready.is_empty() {
+            if let Some((_, pw, _)) = self.pip {
+                let r2 = ready.clone();
+                let _ = cx.update_window(pw, move |_, w, _| {
+                    for i in r2 {
+                        let _ = w.drop_image(i);
+                    }
+                });
+            }
             let win = self.win;
             let _ = cx.update_window(win, move |_, w, _| {
                 for i in ready {
@@ -1438,6 +1466,9 @@ impl Browser {
     fn on_event(&mut self, ev: Ev, cx: &mut Context<Self>) {
         match ev {
             Ev::Frame(id) => {
+                if let Some((_, _, v)) = self.pip.as_ref().filter(|p| p.0 == id) {
+                    let _ = v.update(cx, |_, cx| cx.notify());
+                }
                 let Some(f) = self.engine.take_frame(id) else { return };
                 let Some(img) = image::RgbaImage::from_raw(f.w, f.h, f.data) else { return };
                 let ri = Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)));
@@ -1563,6 +1594,21 @@ impl Browser {
                     self.open_pdf_tab(origin, path, uri, cx);
                 }
             }
+            Ev::Pip { id, start, at } => match at {
+                Some(a) if start => {
+                    self.pip_at = a;
+                    self.open_pip(id, a.vw, a.vh, cx);
+                }
+                Some(a) => {
+                    if self.pip.as_ref().is_some_and(|p| p.0 == id) && a != self.pip_at {
+                        self.pip_at = a;
+                        if let Some((_, _, v)) = &self.pip {
+                            let _ = v.update(cx, |_, cx| cx.notify());
+                        }
+                    }
+                }
+                None => self.say("There's no video on this page", cx),
+            },
             Ev::Dropped { taken, paths } => {
                 if taken {
                     self.say(if paths.len() == 1 { "Handed the file to the page" } else { "Handed the files to the page" }, cx);
@@ -1958,6 +2004,62 @@ impl Browser {
         rows.push(("-".into(), Box::new(|_b, _cx| {})));
         rows.push(("Customize…".into(), Box::new(|b, cx| b.open_settings_tab(cx))));
         rows
+    }
+
+    /// Picture-in-picture for this tab's video (or, already, back to the tab).
+    fn toggle_pip(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.pip.as_ref().is_some_and(|p| p.0 == id) {
+            return self.stop_pip(true, true, cx);
+        }
+        if self.pip.is_some() {
+            self.stop_pip(false, true, cx);
+        }
+        self.engine.send(Cmd::Pip { id, on: true });
+    }
+
+    fn open_pip(&mut self, id: u64, w: f64, h: f64, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|t| t.id == id) {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let theme = self.theme;
+        // Opened outside this update: the new window reads this browser as it is first drawn.
+        cx.defer(move |cx| {
+            let opened = pip::open(me.clone(), id, w, h, theme, cx);
+            let _ = me.update(cx, |b, cx| {
+                match opened {
+                    Some((win, view)) => {
+                        b.pip = Some((id, win, view));
+                        b.engine.send(Cmd::Visible(id, true));
+                    }
+                    None => b.engine.send(Cmd::Pip { id, on: false }),
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Picture-in-picture over: the video back in its page (and, `back`, that tab in front). `close`:
+    /// the small window too (not when it is closing by itself).
+    fn stop_pip(&mut self, back: bool, close: bool, cx: &mut Context<Self>) {
+        let Some((id, win, _)) = self.pip.take() else { return };
+        self.engine.send(Cmd::Pip { id, on: false });
+        if id != self.current {
+            self.engine.send(Cmd::Visible(id, false));
+        }
+        if close {
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, w, _| w.remove_window());
+            });
+        }
+        if back && self.tabs.iter().any(|t| t.id == id) {
+            self.select(id, cx);
+            let me = self.win;
+            cx.defer(move |cx| {
+                let _ = me.update(cx, |_, w, _| w.activate_window());
+            });
+        }
+        cx.notify();
     }
 
     /// A bookmarklet: its script, run on the page in view (as if it were the page's own).
@@ -3512,6 +3614,7 @@ impl Browser {
             It::Row("globe", "Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
             It::Row("downloadTray", "Save page".into(), self.keymap.hint("save_page"), Box::new(|b, cx| b.save_page(cx))),
             It::Row("file", "Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
+            It::Row("pip", if self.pip.as_ref().is_some_and(|p| p.0 == self.current) { "Back from picture-in-picture".into() } else { "Picture-in-picture".into() }, self.keymap.hint("pip"), Box::new(|b, cx| { let id = b.current; b.toggle_pip(id, cx); })),
             It::Row("search", "Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
             It::Row("panelsTopLeft", if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
@@ -3703,6 +3806,10 @@ impl Browser {
             "reload" => self.engine.send(Cmd::Reload(id)),
             "print" => self.print_page(cx),
             "save_page" => self.save_page(cx),
+            "pip" => {
+                let id = self.current;
+                self.toggle_pip(id, cx);
+            }
             "passwords" => self.pw_need(passwords_ui::PwAction::Manager, cx),
             "downloads_page" => self.open_page_tab(2, cx),
             "find" if self.pdf_current() => self.pdf_open_find(cx),
@@ -4056,6 +4163,9 @@ impl Render for Browser {
             Some(x) => (x.loading, x.progress, x.image.clone(), x.link.clone(), x.editable, Some(x.sent.clone()), x.id),
             None => (false, 0.0, None, None, false, None, 0),
         };
+        // Its video in picture-in-picture: the page is there, not here.
+        let in_pip = self.pip.as_ref().is_some_and(|p| p.0 == cid);
+        let (image, sent) = if in_pip { (None, None) } else { (image, sent) };
         let engine = self.engine.clone();
         let bounds_cell = self.page_bounds.clone();
 
@@ -4152,6 +4262,15 @@ impl Render for Browser {
                 .top_0()
                 .left_0()
                 .size_full(),
+            );
+        }
+        if in_pip {
+            let back = self.dbtn_like("pip_return", "Play it here", cx, |b, cx| b.stop_pip(true, true, cx));
+            page = page.child(
+                div().absolute().size_full().bg(t.ground).occlude().flex().flex_col().items_center().justify_center().gap(px(14.0))
+                    .child(icons::icon("pip", 40.0, t.ink3, t.accent, false, false))
+                    .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Playing in picture-in-picture"))
+                    .child(back),
             );
         }
         let crashed = self.tabs.iter().find(|x| x.id == self.current).map(|x| x.crashed).unwrap_or(false);
@@ -4540,6 +4659,11 @@ impl Render for Browser {
             type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
             // As Firefox has it: back, forward, reload and the bookmark star in a row of their own at the top.
             let mut rows: Vec<Row> = vec![("@nav".into(), Box::new(|_b, _cx| {})), ("-".into(), Box::new(|_b, _cx| {}))];
+            // A video on the page: into a window of its own.
+            if self.media.get(&id).is_some_and(|m| m.video) {
+                rows.push(("Picture-in-picture".into(), Box::new(move |b, cx| b.toggle_pip(id, cx))));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            }
             if !link.is_some() && !editable && self.tabs.iter().any(|x| x.id == self.current && x.uri.starts_with("http") && !x.internal) {
                 rows.push(("Save page".into(), Box::new(|b, cx| b.save_page(cx))));
             }
