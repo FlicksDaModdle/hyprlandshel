@@ -81,6 +81,11 @@ pub enum Cmd {
     /// The desktop's media controls, for what a page plays (media.js): play, pause, toggle, stop,
     /// next, prev, seekby (seconds), seekto (seconds).
     MediaAct { id: u64, action: String, value: f64 },
+    /// A page's notification was clicked on the desktop (the page hears it), or put away there.
+    NoteClicked(u64),
+    NoteClose(u64),
+    /// The sites that may show notifications, and those that may not (WebKit answers them itself).
+    NoteSites { allow: Vec<String>, block: Vec<String> },
     /// Show this HTML in the tab, as if it were the page at `base`.
     LoadHtml { id: u64, html: String, base: String },
     /// Stop a download.
@@ -222,6 +227,11 @@ pub enum Ev {
     PwSubmit { id: u64, site: String, user: String, pass: String },
     /// What a page plays now (media.js's report, as JSON).
     Media { id: u64, json: String },
+    /// A page shows a notification: its tab, our key for it, what it says, its tag (one with the same
+    /// tag replaces the last), and the page's address.
+    Notify { id: u64, key: u64, title: String, body: String, tag: String, uri: String },
+    /// The page took it back (or it was answered).
+    NoteGone(u64),
     /// A PDF the page led to is on disk, for the viewer: the tab it came from, where it is, its address.
     PdfReady { origin: u64, path: String, uri: String },
     DlProgress { id: u64, got: u64, total: u64 },
@@ -314,6 +324,11 @@ struct Host {
     menus: RefCell<HashMap<u64, wk::OptionMenu>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
+    /// Notifications pages have shown, by our own key, until they close.
+    notes: RefCell<HashMap<u64, wk::Notification>>,
+    note_counter: std::cell::Cell<u64>,
+    /// Sites allowed and blocked notifications, given to each new web process when it asks.
+    note_sites: Rc<RefCell<(Vec<String>, Vec<String>)>>,
     prefs: RefCell<EnginePrefs>,
     context: wk::WebContext,
     downloads: Rc<RefCell<HashMap<u64, wk::Download>>>,
@@ -364,7 +379,12 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             let dls: Rc<RefCell<HashMap<u64, wk::Download>>> = Rc::new(RefCell::new(HashMap::new()));
             let dl_counter = Rc::new(std::cell::Cell::new(0u64));
             attach_downloads(&session, ev_tx.clone(), dls.clone(), dl_counter.clone());
-            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let note_sites: Rc<RefCell<(Vec<String>, Vec<String>)>> = Rc::new(RefCell::new((vec![], vec![])));
+            {
+                let ns = note_sites.clone();
+                context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
+            }
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -767,6 +787,22 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             });
             true
         });
+        // A page's notification: shown on the desktop by the window (main.rs), kept here for its click.
+        let h = host.clone();
+        view.connect_show_notification(move |v, n| {
+            let key = h.note_counter.get() + 1;
+            h.note_counter.set(key);
+            h.notes.borrow_mut().insert(key, n.clone());
+            let tx = h.ev.clone();
+            let h2 = h.clone();
+            n.connect_closed(move |_n| {
+                h2.notes.borrow_mut().remove(&key);
+                let _ = tx.unbounded_send(Ev::NoteGone(key));
+            });
+            let s = |o: Option<glib::GString>| o.map(|g| g.to_string()).unwrap_or_default();
+            let _ = h.ev.unbounded_send(Ev::Notify { id, key, title: s(n.title()), body: s(n.body()), tag: s(n.tag()), uri: s(v.uri()) });
+            true
+        });
         // A page asks to use location, notifications, the camera...: the window asks the person.
         let h = host.clone();
         view.connect_permission_request(move |_v, req| {
@@ -896,7 +932,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::MediaAct { .. } => "MediaAct", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1171,6 +1207,22 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
         }
+        Cmd::NoteClicked(key) => {
+            if let Some(n) = host.notes.borrow().get(&key) {
+                n.clicked();
+            }
+        }
+        Cmd::NoteClose(key) => {
+            let n = host.notes.borrow_mut().remove(&key);
+            if let Some(n) = n {
+                n.close();
+            }
+        }
+        Cmd::NoteSites { allow, block } => {
+            // Kept for WebKit to ask for (initialize-notification-permissions, as each web process
+            // starts): giving it unasked, before it has made its notification provider, crashes it.
+            *host.note_sites.borrow_mut() = (allow, block);
+        }
         Cmd::MediaAct { id, action, value } => {
             if let Some((v, _, _)) = tab(id) {
                 glib::MainContext::ref_thread_default().spawn_local(async move {
@@ -1376,5 +1428,39 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
                 v.set_zoom_level(z);
             }
         }
+    }
+}
+
+/// Notification permissions, given to WebKit when it asks for them (as a web process starts).
+fn set_note_sites(c: &wk::WebContext, sites: &(Vec<String>, Vec<String>)) {
+    // Decisions are kept by host: both of its origins.
+    let origins = |hosts: &[String]| -> Vec<wk::SecurityOrigin> {
+        // (kept without "www.": the site with it is the same one)
+        // (only for a name: "www." on an address or with a port makes an origin WebKit crashes on)
+        let named = |h: &str| !h.contains(':') && h.chars().any(|c| c.is_ascii_alphabetic());
+        hosts
+            .iter()
+            .flat_map(|h| if named(h) { vec![h.clone(), format!("www.{h}")] } else { vec![h.clone()] })
+            .flat_map(|h| ["https", "http"].map(|scheme| wk::SecurityOrigin::for_uri(&format!("{scheme}://{h}"))))
+            .filter(|o| o.host().is_some_and(|h| !h.is_empty()))
+            .collect()
+    };
+    let (a, b) = (origins(&sites.0), origins(&sites.1));
+    // The binding hands WebKit an array where it reads a GList (and crashes): the lists are made here.
+    unsafe {
+        let list = |v: &[wk::SecurityOrigin]| -> *mut glib::ffi::GList {
+            let mut l: *mut glib::ffi::GList = std::ptr::null_mut();
+            for o in v {
+                let p: *mut wpe_webkit::ffi::WebKitSecurityOrigin = o.to_glib_none().0;
+                l = glib::ffi::g_list_append(l, p as glib::ffi::gpointer);
+            }
+            l
+        };
+        let (la, lb) = (list(&a), list(&b));
+        let ctx: *mut wpe_webkit::ffi::WebKitWebContext = c.to_glib_none().0;
+        wpe_webkit::ffi::webkit_web_context_initialize_notification_permissions(ctx, la, lb);
+        // Transfer none: the lists are ours to free; the origins are freed with `a` and `b`.
+        glib::ffi::g_list_free(la);
+        glib::ffi::g_list_free(lb);
     }
 }

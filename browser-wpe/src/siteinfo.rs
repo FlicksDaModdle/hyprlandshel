@@ -98,9 +98,9 @@ impl Browser {
             let cur = self.sites.get(&host, kind);
             let (h1, h2, h3) = (host.clone(), host.clone(), host.clone());
             let k = *kind;
-            let ask = self.si_pill(&format!("si_{kind}_a"), "Ask", cur.is_none(), cx, move |b, cx| { b.sites.set(&h1, k, None); cx.notify(); });
-            let allow = self.si_pill(&format!("si_{kind}_y"), "Allow", cur == Some(true), cx, move |b, cx| { b.sites.set(&h2, k, Some(true)); cx.notify(); });
-            let block = self.si_pill(&format!("si_{kind}_n"), "Block", cur == Some(false), cx, move |b, cx| { b.sites.set(&h3, k, Some(false)); cx.notify(); });
+            let ask = self.si_pill(&format!("si_{kind}_a"), "Ask", cur.is_none(), cx, move |b, cx| { b.sites.set(&h1, k, None); b.send_note_sites(); cx.notify(); });
+            let allow = self.si_pill(&format!("si_{kind}_y"), "Allow", cur == Some(true), cx, move |b, cx| { b.sites.set(&h2, k, Some(true)); b.send_note_sites(); cx.notify(); });
+            let block = self.si_pill(&format!("si_{kind}_n"), "Block", cur == Some(false), cx, move |b, cx| { b.sites.set(&h3, k, Some(false)); b.send_note_sites(); cx.notify(); });
             col = col.child(row(label, div().flex().p(px(2.0)).rounded_full().bg(t.hover).gap(px(1.0)).child(ask).child(allow).child(block).into_any_element()));
         }
         let fw = (ww - 2.0 * crate::CLUSTER - 24.0).clamp(200.0, 660.0);

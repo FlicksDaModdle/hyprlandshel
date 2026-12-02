@@ -34,6 +34,11 @@ impl Sites {
         s
     }
 
+    /// The sites decided one way for a kind: allowed (true) or blocked (false).
+    pub fn hosts(&self, kind: &str, allow: bool) -> Vec<String> {
+        self.map.iter().filter(|(_, m)| m.get(kind) == Some(&allow)).map(|(h, _)| h.clone()).collect()
+    }
+
     /// Allowed, blocked, or not decided (ask).
     pub fn get(&self, host: &str, kind: &str) -> Option<bool> {
         self.map.get(host).and_then(|m| m.get(kind)).copied()

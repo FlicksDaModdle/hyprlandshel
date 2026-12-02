@@ -16,6 +16,7 @@ mod passwords;
 mod passwords_ui;
 mod pdf;
 mod mpris;
+mod notify;
 mod prefs;
 mod remote;
 mod settings;
@@ -235,6 +236,11 @@ struct Browser {
     media: HashMap<u64, mpris::Now>,
     media_tab: Option<u64>,
     mpris: mpris::Mpris,
+    /// Pages' notifications on the desktop: the desktop's id → (the engine's key, the tab); and the last
+    /// shown for each site and tag, which a new one with that tag replaces.
+    desktop: notify::Desktop,
+    notes: HashMap<u32, (u64, u64)>,
+    note_tags: HashMap<(String, String), u32>,
     /// Settings: what is chosen, whether the page is showing, and its text boxes.
     prefs: prefs::Prefs,
     settings_open: bool,
@@ -394,6 +400,7 @@ impl Browser {
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
         let prefs = prefs::Prefs::load();
         let (media_tx, mut media_rx) = futures::channel::mpsc::unbounded::<mpris::Ask>();
+        let (desktop, mut note_rx) = notify::Desktop::start();
         web::set_search(&prefs.search_template());
         engine::set_downloads_dir(&prefs.downloads_dir());
         let mk = |cx: &mut Context<Self>, hint: &str| cx.new(|cx| TextInput::new(cx, hint, theme.ink, theme.ink3, theme.accent, 13.0));
@@ -504,7 +511,19 @@ impl Browser {
             media: HashMap::new(),
             media_tab: None,
             mpris: mpris::Mpris::new(media_tx),
+            desktop,
+            notes: HashMap::new(),
+            note_tags: HashMap::new(),
         };
+        // The desktop, about pages' notifications: clicked, or put away.
+        cx.spawn(async move |this, cx| {
+            while let Some(said) = note_rx.next().await {
+                if this.update(cx, |b: &mut Browser, cx| b.note_said(said, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // The media keys and the shell's controls, asking.
         cx.spawn(async move |this, cx| {
             while let Some(ask) = media_rx.next().await {
@@ -602,6 +621,7 @@ impl Browser {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        self.send_note_sites();
         self.start_blocker(false);
         if std::env::var("BROWSER_SETTINGS").is_ok() {
             self.open_settings_tab(cx);
@@ -698,6 +718,33 @@ impl Browser {
             })
             .detach();
         }
+    }
+
+    /// The desktop about a page's notification: a click brings its tab forward and tells the page;
+    /// putting it away tells the page too.
+    fn note_said(&mut self, said: notify::Said, cx: &mut Context<Self>) {
+        match said {
+            notify::Said::Clicked(d) => {
+                if let Some(&(key, tab)) = self.notes.get(&d) {
+                    if self.tabs.iter().any(|t| t.id == tab) {
+                        self.select(tab, cx);
+                    }
+                    remote::raise();
+                    self.engine.send(Cmd::NoteClicked(key));
+                }
+            }
+            notify::Said::Closed(d) => {
+                if let Some((key, _)) = self.notes.remove(&d) {
+                    self.engine.send(Cmd::NoteClose(key));
+                }
+                self.note_tags.retain(|_, v| *v != d);
+            }
+        }
+    }
+
+    /// The sites that may (or may not) show notifications, told to the engine: they are not asked again.
+    fn send_note_sites(&self) {
+        self.engine.send(Cmd::NoteSites { allow: self.sites.hosts("notifications", true), block: self.sites.hosts("notifications", false) });
     }
 
     /// The tab the media controls are for: the one they were on if it still has media, unless another
@@ -1036,6 +1083,25 @@ impl Browser {
                 }
             }
             Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
+            Ev::Notify { id, key, title, body, tag, uri } => {
+                let host = web::split_uri(&uri).0;
+                let (summary, text) = notify::words(&title, &body, &host);
+                let replaces = if tag.is_empty() { 0 } else { self.note_tags.get(&(host.clone(), tag.clone())).copied().unwrap_or(0) };
+                let shown = self.desktop.show(replaces, &summary, &text);
+                if shown != 0 {
+                    self.notes.retain(|d, _| *d != shown);
+                    self.notes.insert(shown, (key, id));
+                    if !tag.is_empty() {
+                        self.note_tags.insert((host, tag), shown);
+                    }
+                }
+            }
+            Ev::NoteGone(key) => {
+                if let Some(d) = self.notes.iter().find(|(_, v)| v.0 == key).map(|(d, _)| *d) {
+                    self.notes.remove(&d);
+                    self.desktop.close(d);
+                }
+            }
             Ev::Media { id, json } => {
                 if std::env::var("BROWSER_DEBUG").is_ok() {
                     eprintln!("media {id}: {json}");
@@ -2994,6 +3060,7 @@ impl Render for Browser {
                 b.permission = None;
                 b.sites.set(&host_a, kind, Some(true));
                 b.engine.send(Cmd::Permission { id: pid, allow: true });
+                b.send_note_sites();
                 cx.notify();
             });
             let host_b = host.clone();
@@ -3003,6 +3070,7 @@ impl Render for Browser {
                     b.permission = None;
                     b.sites.set(&host_b, kind, Some(false));
                     b.engine.send(Cmd::Permission { id: pid, allow: false });
+                    b.send_note_sites();
                     cx.notify();
                 }))
                 .child("Block");
