@@ -23,6 +23,10 @@ impl Browser {
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
+        if self.prefs.block_off != before.block_off && self.prefs.blocker {
+            self.blocker_asked_reload = true;
+            self.start_blocker(false);
+        }
         if self.prefs.blocker != before.blocker {
             self.blocker_asked_reload = self.prefs.blocker;
             self.start_blocker(false);
@@ -366,11 +370,13 @@ impl Browser {
         // Tracking and cookies.
         let cookies = self.s_choice("p_cookies", &pills(&["Allow all", "Not from other sites", "Block all"], p.cookies as usize), cx, |p, i| p.cookies = i as u8);
         let track = self.s_switch("track", p.tracking, cx, |p, on| p.tracking = on);
+        let strip = self.s_switch("strip_tracking", p.strip_tracking, cx, |p, on| p.strip_tracking = on);
         let fresh = self.s_switch("fresh", p.fresh_start, cx, |p, on| p.fresh_start = on);
         page = page.child(self.s_section("Tracking and cookies", vec![
             self.s_row("Cookies", "Sites use them to keep you signed in. \"Not from other sites\" stops most tracking across sites", cookies),
             self.s_row("Prevent cross-site tracking", "Limits what sites that follow you around can learn, and removes their data after a while", track),
             self.s_row("Start each session signed out", "Cookies and site data are cleared every time the browser opens", fresh),
+            self.s_row("Remove tracking tags from addresses", "utm_source, fbclid, gclid and the like come off a link before it opens, so the site can't tell where you came from", strip),
         ]));
 
         // Security.

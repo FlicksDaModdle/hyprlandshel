@@ -137,6 +137,8 @@ pub struct EnginePrefs {
     pub spell_langs: Vec<String>,
     /// Plain-HTTP addresses go over HTTPS instead (a site without it is offered as-is, on a page that says so).
     pub https_only: bool,
+    /// Tracking tags (utm_…, fbclid…) taken off the addresses pages open.
+    pub strip_tracking: bool,
     /// Real-time calls in pages (WebRTC), and 3D drawing (WebGL): both can be used to fingerprint.
     pub webrtc: bool,
     pub webgl: bool,
@@ -145,7 +147,7 @@ pub struct EnginePrefs {
 
 impl Default for EnginePrefs {
     fn default() -> Self {
-        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, webrtc: true, webgl: true }
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, strip_tracking: true, webrtc: true, webgl: true }
     }
 }
 
@@ -938,8 +940,26 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             });
         }
         // A file the engine cannot show, or one the site marks as an attachment, is a download.
-        view.connect_decide_policy(move |_v, decision, kind| {
+        let h = host.clone();
+        view.connect_decide_policy(move |v, decision, kind| {
             use wpe_webkit::PolicyDecisionType as K;
+            // A page opened with tracking tags on its address opens without them (plain GETs only:
+            // a form's POST is left as it is).
+            if kind == K::NavigationAction && h.prefs.borrow().strip_tracking {
+                if let Some(mut act) = decision.downcast_ref::<wk::NavigationPolicyDecision>().and_then(|d| d.navigation_action()) {
+                    if let Some(req) = act.request() {
+                        let uri = req.uri().map(|u| u.to_string()).unwrap_or_default();
+                        let get = req.http_method().map_or(true, |m| m.eq_ignore_ascii_case("GET"));
+                        let clean = strip_tracking(&uri);
+                        if get && clean != uri {
+                            decision.ignore();
+                            v.load_uri(&clean);
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
             if kind != K::Response {
                 return false;
             }
@@ -1777,4 +1797,56 @@ button{{margin-top:14px;height:38px;padding:0 22px;border:0;border-radius:19px;b
 <button onclick="location.href='{go}'">Open the insecure page</button><p style="font-size:13px">It is let through for this site until the browser closes.</p>"#,
         h = esc(&host_of(&plain)),
     ))
+}
+
+// ── tracking tags ───────────────────────────────────────────────────────
+
+/// Tags sites add to addresses to follow who clicked what, from where (taken off when the browser
+/// opens an address, and off links as they are clicked). Exact names, and prefixes ending in "_".
+pub const TRACKING: &[&str] = &[
+    "utm_", "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "mc_cid", "mc_eid", "yclid", "_ga", "_gl", "igshid", "igsh", "twclid", "ttclid",
+    "li_fat_id", "_hsenc", "_hsmi", "__hssc", "__hstc", "__hsfp", "hsCtaTracking", "mkt_tok", "oly_anon_id", "oly_enc_id", "vero_id", "wickedid", "rb_clickid", "s_cid",
+    "ef_id", "srsltid", "epik", "pk_campaign", "pk_kwd", "piwik_campaign", "piwik_kwd", "matomo_campaign", "matomo_kwd",
+];
+
+fn tracking_name(name: &str) -> bool {
+    TRACKING.iter().any(|t| if t.ends_with('_') && t.len() > 1 { name.starts_with(t) } else { name == *t })
+}
+
+/// The address without its tracking tags (the rest of its query, and its fragment, as they were).
+pub fn strip_tracking(url: &str) -> String {
+    let (base, frag) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url, None),
+    };
+    let Some((path, query)) = base.split_once('?') else { return url.to_string() };
+    if !url.starts_with("http") {
+        return url.to_string();
+    }
+    let kept: Vec<&str> = query.split('&').filter(|kv| !kv.is_empty() && !tracking_name(kv.split('=').next().unwrap_or(""))).collect();
+    let mut out = path.to_string();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn tags_come_off_and_the_rest_stays() {
+        assert_eq!(strip_tracking("https://a.test/p?id=3&utm_source=x&utm_medium=y&fbclid=Z"), "https://a.test/p?id=3");
+        assert_eq!(strip_tracking("https://a.test/p?utm_campaign=a#sec"), "https://a.test/p#sec");
+        assert_eq!(strip_tracking("https://a.test/p?q=utm_source&gclid=1&page=2"), "https://a.test/p?q=utm_source&page=2");
+        assert_eq!(strip_tracking("https://a.test/p?_ga=1&_gallery=2"), "https://a.test/p?_gallery=2");
+        assert_eq!(strip_tracking("https://a.test/plain"), "https://a.test/plain");
+        assert_eq!(strip_tracking("file:///x?utm_source=1"), "file:///x?utm_source=1");
+    }
 }

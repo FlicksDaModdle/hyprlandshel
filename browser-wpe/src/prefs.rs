@@ -53,6 +53,10 @@ pub struct Prefs {
     pub fresh_start: bool,
     /// The ad-block lists are fetched again by themselves every few days (off: only when asked).
     pub lists_auto: bool,
+    /// Sites ad and tracker blocking is off on (the site's panel switches it).
+    pub block_off: Vec<String>,
+    /// Tracking tags (utm_…, fbclid, gclid…) taken off addresses before they are opened.
+    pub strip_tracking: bool,
     pub agent: u8,
     /// 0 accept all, 1 not from other sites, 2 none
     pub cookies: u8,
@@ -96,6 +100,8 @@ impl Default for Prefs {
             webgl: true,
             fresh_start: false,
             lists_auto: true,
+            block_off: vec![],
+            strip_tracking: true,
             agent: 0,
             cookies: 1,
             tracking: true,
@@ -146,6 +152,8 @@ impl Prefs {
             webgl: b("webgl", d.webgl),
             fresh_start: b("freshStart", d.fresh_start),
             lists_auto: b("listsAuto", d.lists_auto),
+            block_off: v["blockOff"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            strip_tracking: b("stripTracking", d.strip_tracking),
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
             tracking: b("tracking", d.tracking),
@@ -170,7 +178,7 @@ impl Prefs {
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
             "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
-            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off, "stripTracking": self.strip_tracking,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
             "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
@@ -209,6 +217,7 @@ impl Prefs {
             spellcheck: self.spellcheck,
             spell_langs: spell_langs(&self.spell_langs),
             https_only: self.https_only,
+            strip_tracking: self.strip_tracking,
             webrtc: self.webrtc,
             webgl: self.webgl,
             user_agent: AGENTS[self.agent as usize].1.to_string(),

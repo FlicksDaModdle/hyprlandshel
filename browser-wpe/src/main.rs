@@ -1822,6 +1822,7 @@ impl Browser {
         // Refreshed by itself every five days, unless that is off (then only when asked, or when a
         // list is missing).
         let max_age = if force || self.prefs.lists_auto { Duration::from_secs(5 * 86400) } else { Duration::from_secs(u64::MAX / 4) };
+        let off = self.prefs.block_off.clone();
         std::thread::spawn(move || {
             let dir = adblock::dir();
             let marker = dir.join("compiled");
@@ -1832,9 +1833,13 @@ impl Browser {
                 }
             }
             let (texts, changed) = adblock::fetch_lists(max_age);
+            // The sites blocking is off on, as the rules were last made for: a change makes them again.
+            let key_path = dir.join("off");
+            let key = adblock::off_key(&off);
+            let same_off = std::fs::read_to_string(&key_path).unwrap_or_default() == key;
             // The scriptlets (YouTube's ads, anti-adblock walls): made again when the lists change.
-            let scripts = if changed || adblock::load_scripts().is_none() {
-                let s = adblock::scriptlet_scripts(&adblock::scriptlet_rules(&texts));
+            let scripts = if changed || !same_off || adblock::load_scripts().is_none() {
+                let s = adblock::scriptlet_scripts_off(&adblock::scriptlet_rules(&texts), &off);
                 adblock::save_scripts(&s);
                 s
             } else {
@@ -1843,12 +1848,13 @@ impl Browser {
             if !texts.is_empty() {
                 engine.send(Cmd::Scriptlets(scripts));
             }
-            if texts.is_empty() || (!changed && marker.exists()) {
+            if texts.is_empty() || (!changed && same_off && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
                 return;
             }
-            let (json, n) = adblock::convert(&texts);
+            let (json, n) = adblock::convert_with(&texts, &off);
             let _ = std::fs::write(&marker, format!("{n}"));
+            let _ = std::fs::write(&key_path, &key);
             engine.send(Cmd::BlockerSet(json));
         });
     }

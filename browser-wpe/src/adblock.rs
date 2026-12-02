@@ -268,6 +268,31 @@ fn plain_selector(s: &str) -> bool {
 
 /// All the lists' text into one rule list (JSON) and how many rules it has.
 pub fn convert(texts: &[String]) -> (String, usize) {
+    convert_with(texts, &[])
+}
+
+/// The rules, with blocking left off on the sites in `off` (and their subdomains): one rule at the very
+/// end tells WebKit to forget every rule before it on those sites' pages.
+pub fn convert_with(texts: &[String], off: &[String]) -> (String, usize) {
+    let (json, n) = convert_lists(texts);
+    if off.is_empty() {
+        return (json, n);
+    }
+    let mut all: Vec<Value> = serde_json::from_str(&json).unwrap_or_default();
+    let domains: Vec<String> = off.iter().map(|h| format!("*{h}")).collect();
+    all.push(json!({ "trigger": { "url-filter": ".*", "if-domain": domains }, "action": { "type": "ignore-previous-rules" } }));
+    let n = all.len();
+    (Value::Array(all).to_string(), n)
+}
+
+/// Sites blocking is off on, as kept with the compiled rules: when it changes, they are made again.
+pub fn off_key(off: &[String]) -> String {
+    let mut v = off.to_vec();
+    v.sort();
+    v.join(",")
+}
+
+fn convert_lists(texts: &[String]) -> (String, usize) {
     let mut bad: HashSet<String> = HashSet::new();
     for t in texts {
         for l in t.lines() {
@@ -529,6 +554,11 @@ pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
 /// runs what was left for it (and the "example.*" rules, checking the site itself). What is left is
 /// taken away before the page's own scripts run, so a page never sees it.
 pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
+    scriptlet_scripts_off(rules, &[])
+}
+
+/// The same, run nowhere on the sites in `off`.
+pub fn scriptlet_scripts_off(rules: &[Scriptlet], off: &[String]) -> Vec<(Vec<String>, String)> {
     let lib = library();
     let mut by_host: std::collections::BTreeMap<String, Vec<&Scriptlet>> = Default::default();
     let mut by_entity: Vec<&Scriptlet> = vec![];
@@ -558,6 +588,7 @@ pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
     runner.push_str(&format!("const DEBUG = {debug};\nif (DEBUG) console.log('[hs-scriptlet] ' + location.hostname + ': ' + q.length + ' rules');\n"));
     // In debug, on YouTube's own page: whether its player is showing an ad, every few seconds.
     runner.push_str("if (DEBUG && location.hostname === 'www.youtube.com' && window.top === window) setInterval(() => { const p = document.querySelector('#movie_player'); console.log('[hs-scriptlet] yt player=' + !!p + ' ad-showing=' + !!document.querySelector('.ad-showing') + ' ad-interrupting=' + !!document.querySelector('.ad-interrupting') + ' t=' + (document.querySelector('video') ? Math.round(document.querySelector('video').currentTime) : -1)); }, 4000);\n");
+    runner.push_str(&format!("const OFF = {};\nif (OFF.some((d) => location.hostname === d || location.hostname.endsWith('.' + d))) return;\n", json!(off)));
     runner.push_str("if (!q.length) return;\ntry {\n");
     runner.push_str(lib.get("helpers").map(String::as_str).unwrap_or(""));
     runner.push_str("const S = {};\n");

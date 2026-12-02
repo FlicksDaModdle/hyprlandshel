@@ -92,6 +92,23 @@ impl Browser {
         // Zoom.
         let reset = self.si_pill("si_zoom", "Reset", false, cx, |b, cx| { b.zoom(0.0); cx.notify(); });
         col = col.child(row("Zoom", div().flex().items_center().gap(px(10.0)).child(div().text_size(px(12.0)).text_color(t.ink).child(format!("{zoom}%"))).children((zoom != 100).then_some(reset)).into_any_element()));
+        // Ad and tracker blocking, for this site: off for one that breaks with it.
+        if self.prefs.blocker && !host.is_empty() {
+            // The site, not its port: the rules know sites by name.
+            let site = if host.starts_with('[') { host.clone() } else { host.split(':').next().unwrap_or("").to_string() };
+            let off = self.prefs.block_off.contains(&site);
+            let (h1, h2) = (site.clone(), site.clone());
+            let on_p = self.si_pill("si_blk_on", "On", !off, cx, move |b, cx| {
+                b.set_prefs(|p| p.block_off.retain(|x| *x != h1), cx);
+                b.say("Blocking is back on here: reload the page", cx);
+            });
+            let off_p = self.si_pill("si_blk_off", "Off", off, cx, move |b, cx| {
+                let h = h2.clone();
+                b.set_prefs(|p| if !p.block_off.contains(&h) { p.block_off.push(h.clone()) }, cx);
+                b.say("Blocking is off on this site: reload the page", cx);
+            });
+            col = col.child(row("Ad blocking", div().flex().p(px(2.0)).rounded_full().bg(t.hover).gap(px(1.0)).child(on_p).child(off_p).into_any_element()));
+        }
         col = col.child(div().h(px(1.0)).bg(t.rule)).child(div().pt(px(8.0)).pb(px(2.0)).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink3).child("ALLOWED TO USE"));
         // What the site may use: ask, allow or block, kept per site.
         for (kind, label) in KINDS {
@@ -103,9 +120,16 @@ impl Browser {
             let block = self.si_pill(&format!("si_{kind}_n"), "Block", cur == Some(false), cx, move |b, cx| { b.sites.set(&h3, k, Some(false)); b.send_note_sites(); cx.notify(); });
             col = col.child(row(label, div().flex().p(px(2.0)).rounded_full().bg(t.hover).gap(px(1.0)).child(ask).child(allow).child(block).into_any_element()));
         }
-        let fw = (ww - 2.0 * crate::CLUSTER - 24.0).clamp(200.0, 660.0);
-        let left = ((ww - fw) / 2.0).max(8.0);
-        let m = div().absolute().left(px(left)).top(px(BAR_H - 6.0 + (1.0 - v) * 10.0)).w(px(380.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(14.0)).occlude().child(col);
+        // Under the address field, wherever the browser's style has it.
+        let ab = self.addr_bounds.get();
+        let (left, top) = if f32::from(ab.size.width) > 50.0 {
+            (f32::from(ab.origin.x), f32::from(ab.origin.y) + f32::from(ab.size.height) + 6.0)
+        } else {
+            let fw = (ww - 2.0 * crate::CLUSTER - 24.0).clamp(200.0, 660.0);
+            (((ww - fw) / 2.0).max(8.0), BAR_H - 6.0)
+        };
+        let left = left.min(ww - 388.0).max(8.0);
+        let m = div().absolute().left(px(left)).top(px(top + (1.0 - v) * 10.0)).w(px(380.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(14.0)).occlude().child(col);
         div().id("si_scrim").absolute().size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.site_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.site_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
