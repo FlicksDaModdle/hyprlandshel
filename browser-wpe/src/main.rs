@@ -1807,6 +1807,17 @@ impl Browser {
                 }
             }
             let (texts, changed) = adblock::fetch_lists(max_age);
+            // The scriptlets (YouTube's ads, anti-adblock walls): made again when the lists change.
+            let scripts = if changed || adblock::load_scripts().is_none() {
+                let s = adblock::scriptlet_scripts(&adblock::scriptlet_rules(&texts));
+                adblock::save_scripts(&s);
+                s
+            } else {
+                adblock::load_scripts().unwrap_or_default()
+            };
+            if !texts.is_empty() {
+                engine.send(Cmd::Scriptlets(scripts));
+            }
             if texts.is_empty() || (!changed && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
                 return;

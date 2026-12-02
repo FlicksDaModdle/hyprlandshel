@@ -377,6 +377,218 @@ pub fn fetch_lists(max_age: Duration) -> (Vec<String>, bool) {
     (texts, changed)
 }
 
+// ── scriptlets (`##+js(...)`) ───────────────────────────────────────────
+
+/// The lists that may use the "trusted" scriptlets (which rewrite what a site's server sends): uBlock
+/// Origin's own, as uBlock itself allows only them.
+const TRUSTED_LISTS: usize = 4;
+
+/// The lists' short names for scriptlets, and the name each section of scriptlets.js has.
+fn canonical(name: &str) -> &str {
+    match name {
+        "set" | "set-constant" => "set-constant",
+        "aopr" | "abort-on-property-read" => "abort-on-property-read",
+        "aopw" | "abort-on-property-write" => "abort-on-property-write",
+        "acs" | "abort-current-script" | "abort-current-inline-script" | "acis" => "abort-current-script",
+        "aost" | "abort-on-stack-trace" => "abort-on-stack-trace",
+        "aeld" | "addEventListener-defuser" | "ael" => "addEventListener-defuser",
+        "nostif" | "no-setTimeout-if" | "setTimeout-defuser" => "no-setTimeout-if",
+        "nosiif" | "no-setInterval-if" | "setInterval-defuser" => "no-setInterval-if",
+        "nano-stb" | "nano-setTimeout-booster" => "nano-setTimeout-booster",
+        "nano-sib" | "nano-setInterval-booster" => "nano-setInterval-booster",
+        "nowoif" | "no-window-open-if" | "window.open-defuser" => "no-window-open-if",
+        "ra" | "remove-attr" => "remove-attr",
+        "rmnt" | "remove-node-text" => "remove-node-text",
+        "rpnt" | "replace-node-text" | "trusted-rpnt" | "trusted-replace-node-text" => "replace-node-text",
+        "no-xhr-if" | "prevent-xhr" => "no-xhr-if",
+        "no-fetch-if" | "prevent-fetch" | "trusted-prevent-fetch" => "no-fetch-if",
+        "cookie-remover" | "remove-cookie" => "remove-cookie",
+        "trusted-rpfr" | "trusted-replace-fetch-response" => "trusted-replace-fetch-response",
+        "trusted-replace-xhr-response" => "trusted-replace-xhr-response",
+        other => other,
+    }
+}
+
+/// The rule's arguments: split at commas not escaped with "\", trimmed, quotes taken off.
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&',') {
+            cur.push(',');
+            chars.next();
+        } else if c == ',' {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|a| {
+            let a = a.trim().to_string();
+            let q = a.len() >= 2 && ((a.starts_with('\'') && a.ends_with('\'')) || (a.starts_with('"') && a.ends_with('"')));
+            if q { a[1..a.len() - 1].to_string() } else { a }
+        })
+        .collect()
+}
+
+/// scriptlets.js, cut at its `//@name` lines.
+fn library() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut name = String::new();
+    let mut body = String::new();
+    for line in include_str!("scriptlets.js").lines() {
+        if let Some(n) = line.strip_prefix("//@") {
+            if !name.is_empty() {
+                map.insert(std::mem::take(&mut name), std::mem::take(&mut body));
+            }
+            name = n.trim().to_string();
+            body.clear();
+        } else if !name.is_empty() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    if !name.is_empty() {
+        map.insert(name, body);
+    }
+    map
+}
+
+/// One scriptlet rule: where (hosts; names of the "example.*" kind; hosts left out), what, and with what.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scriptlet {
+    pub hosts: Vec<String>,
+    pub entities: Vec<String>,
+    pub not: Vec<String>,
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// The `##+js(...)` rules of the lists (in LISTS order) that scriptlets.js can run, with the lists'
+/// exceptions (`#@#+js(...)`) taken out. Rules for every site are left out: too broad to run blind.
+pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
+    let lib = library();
+    let mut rules = vec![];
+    let mut off: HashSet<(String, String)> = HashSet::new();
+    let mut all_off: HashSet<String> = HashSet::new();
+    for (li, t) in texts.iter().enumerate() {
+        for line in t.lines() {
+            let line = line.trim();
+            let (exception, sep) = if line.contains("#@#+js(") { (true, "#@#+js(") } else if line.contains("##+js(") { (false, "##+js(") } else { continue };
+            let Some((domains, rest)) = line.split_once(sep) else { continue };
+            let Some(inner) = rest.strip_suffix(')') else { continue };
+            let args = split_args(inner);
+            let name = canonical(args.first().map(String::as_str).unwrap_or("")).to_string();
+            if exception {
+                for d in domains.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                    if inner.trim().is_empty() {
+                        all_off.insert(d.to_string());
+                    } else {
+                        off.insert((d.to_string(), format!("{name}|{}", args[1..].join("|"))));
+                    }
+                }
+                continue;
+            }
+            if name.is_empty() || !lib.contains_key(&name) || (name.starts_with("trusted-") && li >= TRUSTED_LISTS) || domains.trim().is_empty() {
+                continue;
+            }
+            let (mut hosts, mut entities, mut not) = (vec![], vec![], vec![]);
+            for d in domains.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                if let Some(n) = d.strip_prefix('~') {
+                    not.push(n.to_string());
+                } else if let Some(e) = d.strip_suffix(".*") {
+                    entities.push(e.to_string());
+                } else {
+                    hosts.push(d.to_string());
+                }
+            }
+            if hosts.is_empty() && entities.is_empty() {
+                continue;
+            }
+            rules.push(Scriptlet { hosts, entities, not, name, args: args[1..].to_vec() });
+        }
+    }
+    for r in &mut rules {
+        let key = format!("{}|{}", r.name, r.args.join("|"));
+        r.hosts.retain(|h| !all_off.contains(h) && !off.contains(&(h.clone(), key.clone())));
+    }
+    rules.retain(|r| !r.hosts.is_empty() || !r.entities.is_empty());
+    rules
+}
+
+/// The scripts to run, in order: for each site, a few lines that leave its rules for the runner (WebKit
+/// matches it by the patterns); then the runner, on every page, which holds the scriptlets once and
+/// runs what was left for it (and the "example.*" rules, checking the site itself). What is left is
+/// taken away before the page's own scripts run, so a page never sees it.
+pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
+    let lib = library();
+    let mut by_host: std::collections::BTreeMap<String, Vec<&Scriptlet>> = Default::default();
+    let mut by_entity: Vec<&Scriptlet> = vec![];
+    for r in rules {
+        for h in &r.hosts {
+            by_host.entry(h.clone()).or_default().push(r);
+        }
+        if !r.entities.is_empty() {
+            by_entity.push(r);
+        }
+    }
+    let row = |r: &Scriptlet, ents: bool| json!([r.name, r.args, r.not, if ents { json!(r.entities) } else { json!([]) }]);
+    let mut out = vec![];
+    for (host, list) in &by_host {
+        let rows: Vec<Value> = list.iter().map(|r| row(r, false)).collect();
+        out.push((
+            vec![format!("*://{host}/*"), format!("*://*.{host}/*")],
+            format!("(window[{KEY:?}] = window[{KEY:?}] || []).push(...{});", Value::Array(rows)),
+        ));
+    }
+    let mut runner = String::from("(() => {\nconst q = window[");
+    runner.push_str(&format!("{KEY:?}] || [];\ntry {{ delete window[{KEY:?}]; }} catch (e) {{}}\n"));
+    let ent_rows: Vec<Value> = by_entity.iter().map(|r| row(r, true)).collect();
+    runner.push_str(&format!("q.push(...{});\n", Value::Array(ent_rows)));
+    runner.push_str("if (!q.length) return;\ntry {\n");
+    runner.push_str(lib.get("helpers").map(String::as_str).unwrap_or(""));
+    runner.push_str("const S = {};\n");
+    let mut names: Vec<&String> = lib.keys().filter(|k| k.as_str() != "helpers").collect();
+    names.sort();
+    for n in names {
+        runner.push_str(&format!("S[{}] = {};\n", json!(n), lib[n].trim_end().trim_end_matches(';')));
+    }
+    runner.push_str(
+        "const host = location.hostname;\n\
+         const under = (d) => host === d || host.endsWith('.' + d);\n\
+         const entity = (e) => new RegExp('(^|\\\\.)' + e.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&') + '\\\\.[^.]+(\\\\.[^.]+)?$').test(host);\n\
+         for (const [n, a, not, ents] of q) {\n\
+           if (!S[n] || not.some(under)) continue;\n\
+           if (ents.length && !ents.some(entity)) continue;\n\
+           try { S[n](...a); } catch (e) {}\n\
+         }\n} catch (e) {}\n})();\n",
+    );
+    out.push((vec!["*://*/*".to_string()], runner));
+    out
+}
+
+/// Where a site's scripts leave its rules for the runner (gone before the page's own scripts run).
+const KEY: &str = "__hs_scriptlets_7f3a";
+
+/// The scripts as kept between runs, next to the compiled rules.
+pub fn save_scripts(scripts: &[(Vec<String>, String)]) {
+    let v: Vec<Value> = scripts.iter().map(|(a, js)| json!({ "allow": a, "js": js })).collect();
+    let _ = std::fs::write(dir().join("scriptlets.json"), Value::Array(v).to_string());
+}
+
+pub fn load_scripts() -> Option<Vec<(Vec<String>, String)>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir().join("scriptlets.json")).ok()?).ok()?;
+    Some(
+        v.as_array()?
+            .iter()
+            .filter_map(|x| Some((x["allow"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect(), x["js"].as_str()?.to_string())))
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +662,50 @@ mod sizes {
             let (_, n) = convert(&[t.clone()]);
             eprintln!("{:<16} {} rules (capped at {MAX_RULES})", LISTS[i].0, n);
         }
+    }
+
+    #[test]
+    fn scriptlet_rules_and_scripts() {
+        let ublock = "www.youtube.com,m.youtube.com##+js(set, ytInitialPlayerResponse.adPlacements, undefined)\nwww.youtube.com##+js(trusted-rpfr, '\"adSlots\"', '\"no_ads\"', player?)\nexample.com,~sub.example.com##+js(aopr, adblock\\, maybe)\nfoo.*##+js(nowoif)\n##+js(set, everywhere, true)\nexample.com#@#+js(aopr, adblock\\, maybe)\nbar.com##+js(unknown-thing)".to_string();
+        let easylist = "evil.com##+js(trusted-rpfr, a, b, c)\nads.com##+js(acs, document.write, ad)".to_string();
+        let texts = vec![ublock, String::new(), String::new(), String::new(), easylist];
+        let rules = scriptlet_rules(&texts);
+        let names: Vec<(&str, Vec<&str>)> = rules.iter().map(|r| (r.name.as_str(), r.hosts.iter().map(String::as_str).collect())).collect();
+        assert!(names.contains(&("set-constant", vec!["www.youtube.com", "m.youtube.com"])));
+        assert!(names.contains(&("trusted-replace-fetch-response", vec!["www.youtube.com"])));
+        assert!(names.contains(&("abort-current-script", vec!["ads.com"])));
+        // Trusted from EasyList refused; every-site and unknown rules left out; the exception took
+        // example.com out of the aopr rule (leaving nothing).
+        assert!(!rules.iter().any(|r| r.hosts.contains(&"evil.com".to_string())));
+        assert!(!rules.iter().any(|r| r.args.first().is_some_and(|a| a == "everywhere")));
+        assert!(!rules.iter().any(|r| r.name == "abort-on-property-read"));
+        let ent = rules.iter().find(|r| r.name == "no-window-open-if").unwrap();
+        assert_eq!(ent.entities, vec!["foo".to_string()]);
+        let yt = rules.iter().find(|r| r.name == "trusted-replace-fetch-response").unwrap();
+        assert_eq!(yt.args, vec!["\"adSlots\"".to_string(), "\"no_ads\"".to_string(), "player?".to_string()]);
+        let scripts = scriptlet_scripts(&rules);
+        let (allow, js) = scripts.iter().find(|(a, _)| a.iter().any(|p| p.contains("www.youtube.com"))).unwrap();
+        assert_eq!(allow, &vec!["*://www.youtube.com/*".to_string(), "*://*.www.youtube.com/*".to_string()]);
+        assert!(js.contains("set-constant") && js.contains("trusted-replace-fetch-response") && js.len() < 400);
+        // The runner last, everywhere, with the library and the entity rule.
+        let (allow, runner) = scripts.last().unwrap();
+        assert_eq!(allow, &vec!["*://*/*".to_string()]);
+        assert!(runner.contains("S[\"no-window-open-if\"]") && runner.contains("\"foo\""));
+        assert_eq!(split_args(r#"aopr, a\, b, 'c d'"#), vec!["aopr", "a, b", "c d"]);
+    }
+
+    /// HS_DUMP_SCRIPTLETS=dir: the scripts made from the downloaded lists, written there (for checking).
+    #[test]
+    #[ignore]
+    fn dump_scriptlets_from_the_lists() {
+        let Ok(out) = std::env::var("HS_DUMP_SCRIPTLETS") else { return };
+        let texts: Vec<String> = (0..LISTS.len()).map(|i| std::fs::read_to_string(dir().join(format!("{i}.txt"))).unwrap_or_default()).collect();
+        let rules = scriptlet_rules(&texts);
+        let scripts = scriptlet_scripts(&rules);
+        std::fs::create_dir_all(&out).unwrap();
+        for (i, (allow, js)) in scripts.iter().enumerate() {
+            std::fs::write(format!("{out}/{i}.js"), format!("// {}\n{js}", allow.join(" "))).unwrap();
+        }
+        eprintln!("{} rules, {} scripts, {} bytes", rules.len(), scripts.len(), scripts.iter().map(|s| s.1.len()).sum::<usize>());
     }
 }

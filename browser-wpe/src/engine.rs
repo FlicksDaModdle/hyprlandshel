@@ -70,6 +70,9 @@ pub enum Cmd {
     BlockerSet(String),
     BlockerLoad,
     BlockerOff,
+    /// The lists' scriptlets: (WebKit's URL patterns, script), in order (adblock.rs). They replace the
+    /// ones before.
+    Scriptlets(Vec<(Vec<String>, String)>),
     /// Pull the article out of the page (answered with `Reader`).
     Reader(u64),
     /// The whole page as a picture and its words with their places, for making a PDF of it.
@@ -346,6 +349,8 @@ struct Host {
     menus: RefCell<HashMap<u64, wk::OptionMenu>>,
     /// WebKit's right-click menu over a misspelled word, kept so a suggestion picked in ours runs its item.
     spell_menus: RefCell<HashMap<u64, wk::ContextMenu>>,
+    /// The scriptlet scripts in the content manager now (taken out again as a set).
+    scriptlets: RefCell<Vec<wk::UserScript>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
     /// Notifications pages have shown, by our own key, until they close.
@@ -412,7 +417,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ns = note_sites.clone();
                 context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
             }
-            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), scriptlets: RefCell::new(vec![]), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -1031,7 +1036,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1296,7 +1301,29 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 }
             });
         }
-        Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::BlockerOff => {
+            host.ucm.remove_all_filters();
+            for sc in host.scriptlets.borrow_mut().drain(..) {
+                host.ucm.remove_script(&sc);
+            }
+        }
+        Cmd::Scriptlets(list) => {
+            // In every frame, before any of the page's own scripts, in the page's own world.
+            for sc in host.scriptlets.borrow_mut().drain(..) {
+                host.ucm.remove_script(&sc);
+            }
+            let mut added = vec![];
+            for (allow, js) in list {
+                let pats: Vec<&str> = allow.iter().map(String::as_str).collect();
+                let sc = wk::UserScript::new(&js, wk::UserContentInjectedFrames::AllFrames, wk::UserScriptInjectionTime::Start, &pats, &[]);
+                host.ucm.add_script(&sc);
+                added.push(sc);
+            }
+            if std::env::var("BROWSER_DEBUG").is_ok() {
+                eprintln!("scriptlets: {} scripts", added.len());
+            }
+            *host.scriptlets.borrow_mut() = added;
+        }
         Cmd::SelectWord(id) => {
             if let Some((v, _, _)) = tab(id) {
                 glib::MainContext::ref_thread_default().spawn_local(async move {
