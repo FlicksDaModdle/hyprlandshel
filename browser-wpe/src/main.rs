@@ -250,6 +250,11 @@ struct Browser {
     settings_open: bool,
     /// Settings' page: 0 General, 1 Privacy & data. What sites keep here, once asked for.
     pub s_page: u8,
+    /// The Settings drop-down that is open.
+    pub s_drop: Option<String>,
+    /// Scrolling with momentum: which view, where the pointer is, the touchpad's last speed (pixels a
+    /// frame), what a mouse wheel's notches still have to travel, and whether the frames are running.
+    scroll: Scroll,
     pub site_data: Option<Vec<(String, String, u64)>>,
     /// When a menu's backdrop last closed one: the click that follows must not open it again.
     scrim_closed: std::time::Instant,
@@ -421,6 +426,8 @@ impl Browser {
             prefs,
             settings_open: false,
             s_page: 0,
+            s_drop: None,
+            scroll: Scroll::default(),
             site_data: None,
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
             want_find: false,
@@ -907,6 +914,7 @@ impl Browser {
     }
 
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.stop_scroll();
         self.wake(id);
         let old = self.current;
         if old != 0 && old != id {
@@ -1503,7 +1511,7 @@ impl Browser {
         let hid2 = hid.clone();
         let over = self.hov(&hid);
         Some(
-            div().id(hid).size(px(size + 8.0)).flex_none().rounded(px(5.0)).bg(if over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+            div().id(hid).size(px(size + 8.0)).flex_none().rounded(px((t.r_sm - 4.0).clamp(0.0, 10.0))).bg(if over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
                 .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
@@ -2083,7 +2091,7 @@ impl Browser {
             }))
             .children(if small { None } else { self.audio_btn(id, 14.0, cx) })
             .children((!small && (over || close_over)).then(|| {
-                div().id(SharedString::from(format!("x{id}"))).size(px(24.0)).flex_none().rounded(px(6.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
+                div().id(SharedString::from(format!("x{id}"))).size(px(24.0)).flex_none().rounded(px((t.r_sm - 3.0).clamp(0.0, 12.0))).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         let k = format!("x{id}");
@@ -2271,15 +2279,150 @@ impl Browser {
                     .children((!strip).then(|| div().flex().items_center().child(div().w(px(6.0))).child(wb)))
                     .into_any_element()
             }
+            // Arc and Zen: the sidebar holds the browser's own controls, the address and the favourite
+            // sites; the window's buttons stay at the top right, over the page (render's arc_top).
             Style::Arc => {
-                let row = |h: f32| div().h(px(h)).flex().items_center().gap(px(2.0));
+                let _ = wb;
+                let favs = self.arc_favorites(cx);
                 div().flex().flex_col().px(px(8.0)).pb(px(8.0))
-                    .child(drag(row(40.0).id("bar"), cx).child(bead).child(div().flex_1()).child(wb))
-                    .child(row(36.0).child(back).child(fwd).child(reload).child(div().flex_1()).children(dl).child(gear))
-                    .child(div().pt(px(4.0)).child(field))
+                    .child(drag(div().id("bar").h(px(44.0)).flex().items_center().gap(px(2.0)), cx).child(bead).child(back).child(fwd).child(reload).child(div().flex_1()).children(dl).child(gear))
+                    .child(div().pt(px(2.0)).child(field))
+                    .children(favs)
                     .into_any_element()
             }
         }
+    }
+
+    /// A scroll from the touchpad or the wheel, with momentum (see `Scroll`).
+    fn scroll_input(&mut self, id: u64, x: f64, y: f64, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let m = mods(&e.modifiers);
+        let sc = &mut self.scroll;
+        if sc.id != id {
+            *sc = Scroll::default();
+        }
+        sc.id = id;
+        sc.at = (x, y);
+        sc.mods = m;
+        let now = std::time::Instant::now();
+        match e.delta {
+            gpui::ScrollDelta::Pixels(p) => {
+                let (dx, dy) = (f64::from(f32::from(p.x)) / 2.5, f64::from(f32::from(p.y)) / 2.5);
+                if matches!(e.touch_phase, gpui::TouchPhase::Ended) {
+                    // Fingers up: glide on if it was moving (and recently).
+                    let fresh = sc.last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(80));
+                    sc.gliding = fresh && (sc.v.0.abs() > 0.8 || sc.v.1.abs() > 0.8);
+                } else {
+                    sc.gliding = false;
+                    sc.wheel = (0.0, 0.0);
+                    // Speed in pixels a 16 ms frame, smoothed over the last few events.
+                    let dt = sc.last.map(|t| now.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(16.0).clamp(4.0, 50.0);
+                    let inst = (dx * 16.0 / dt, dy * 16.0 / dt);
+                    sc.v = (sc.v.0 * 0.4 + inst.0 * 0.6, sc.v.1 * 0.4 + inst.1 * 0.6);
+                    sc.last = Some(now);
+                    self.engine.send(Cmd::Scroll { id, x, y, dx, dy, mods: m });
+                }
+            }
+            gpui::ScrollDelta::Lines(l) => {
+                // A notch: a little over two lines of text, travelled over a few frames.
+                sc.gliding = false;
+                sc.wheel.0 += f64::from(l.x) * 20.0 / 2.5;
+                sc.wheel.1 += f64::from(l.y) * 20.0 / 2.5;
+            }
+        }
+        self.run_scroll(cx);
+    }
+
+    /// The frames for gliding and wheel travel, while there is any.
+    fn run_scroll(&mut self, cx: &mut Context<Self>) {
+        let sc = &self.scroll;
+        let busy = sc.gliding || sc.wheel.0.abs() > 0.3 || sc.wheel.1.abs() > 0.3;
+        if !busy || sc.running {
+            return;
+        }
+        self.scroll.running = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let more = this.update(cx, |b: &mut Browser, _cx| b.scroll_frame()).unwrap_or(false);
+            if !more {
+                let _ = this.update(cx, |b: &mut Browser, _cx| b.scroll.running = false);
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// One frame: a share of the wheel's travel, and the glide slowing down. False once it is still.
+    fn scroll_frame(&mut self) -> bool {
+        let sc = &mut self.scroll;
+        let (mut dx, mut dy) = (0.0, 0.0);
+        if sc.wheel.0.abs() > 0.3 || sc.wheel.1.abs() > 0.3 {
+            let k = 0.28;
+            let (sx, sy) = (sc.wheel.0 * k, sc.wheel.1 * k);
+            let (sx, sy) = (if sc.wheel.0.abs() < 1.0 { sc.wheel.0 } else { sx }, if sc.wheel.1.abs() < 1.0 { sc.wheel.1 } else { sy });
+            sc.wheel.0 -= sx;
+            sc.wheel.1 -= sy;
+            dx += sx;
+            dy += sy;
+        }
+        if sc.gliding {
+            // Friction: a flick at speed glides about a third of a second to a second.
+            sc.v = (sc.v.0 * 0.95, sc.v.1 * 0.95);
+            dx += sc.v.0;
+            dy += sc.v.1;
+            if sc.v.0.abs() < 0.25 && sc.v.1.abs() < 0.25 {
+                sc.gliding = false;
+                sc.v = (0.0, 0.0);
+            }
+        }
+        if dx != 0.0 || dy != 0.0 {
+            let (id, (x, y), m) = (sc.id, sc.at, sc.mods);
+            self.engine.send(Cmd::Scroll { id, x, y, dx, dy, mods: m });
+        }
+        self.scroll.gliding || self.scroll.wheel.0.abs() > 0.3 || self.scroll.wheel.1.abs() > 0.3
+    }
+
+    /// A click or a new tab stops a glide.
+    fn stop_scroll(&mut self) {
+        self.scroll.gliding = false;
+        self.scroll.wheel = (0.0, 0.0);
+        self.scroll.v = (0.0, 0.0);
+    }
+
+    /// Arc's favourites: the bookmarks bar's sites as icon tiles in the sidebar, four to a row.
+    fn arc_favorites(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = self.theme;
+        let favs = self.bookmarks.favorites();
+        if !self.prefs.bookmarks_bar || favs.is_empty() {
+            return None;
+        }
+        let tile_w = ((self.side_full - 16.0 - 18.0) / 4.0).floor();
+        let mut grid = div().pt(px(10.0)).flex().flex_wrap().gap(px(6.0));
+        for (i, item) in favs.into_iter().enumerate() {
+            let (url, title) = (item.url, item.title);
+            let label = if title.is_empty() { web::split_uri(&url).0 } else { title.clone() };
+            let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
+            let hid: SharedString = format!("af{i}").into();
+            let hid2 = hid.clone();
+            let over = self.hov(&hid);
+            let tint = self.springs.get(&format!("af_t{i}"), if over { 1.0 } else { 0.0 }, 140.0, 0.0) as f32;
+            let (u1, u2, u3) = (url.clone(), url.clone(), url.clone());
+            grid = grid.child(
+                div().id(hid).w(px(tile_w)).h(px(40.0)).rounded(px(t.r_sm)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(theme::mix(t.hover, t.sel, tint))
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.go_current(u1.clone(), cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
+                        b.bk_menu = Some((u3.clone(), e.position));
+                        cx.notify();
+                    }))
+                    .child(self.site_icon(&url, 18.0, 5.0, initial, 10.0, false)),
+            );
+        }
+        Some(grid.into_any_element())
     }
 
     /// Safari's tab bar: flat, equal-width tabs under the toolbar; pinned ones compact at the left.
@@ -2388,7 +2531,7 @@ impl Browser {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
                     .children(self.audio_btn(id, 12.0, cx))
                     .children((over || close_over || active).then(|| {
-                        div().id(SharedString::from(format!("x{id}"))).size(px(18.0)).flex_none().rounded(px(4.0)).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
+                        div().id(SharedString::from(format!("x{id}"))).size(px(18.0)).flex_none().rounded(px((t.r_sm - 4.0).clamp(0.0, 9.0))).bg(if close_over { t.sel } else { gpui::rgba(0) }).flex().items_center().justify_center()
                             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
                             .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                                 let k = format!("x{id}");
@@ -2525,32 +2668,39 @@ impl Browser {
         let zoom = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         type Act = Box<dyn Fn(&mut Browser, &mut Context<Browser>)>;
         enum It {
-            Row(String, String, Act),
+            Row(&'static str, String, String, Act),
             Sep,
             Zoom,
         }
         let items: Vec<It> = vec![
-            It::Row("New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
-            It::Row("New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
-            It::Row("Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
-            It::Row("Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
-            It::Row("Downloads".into(), self.keymap.hint("downloads_page"), Box::new(|b, cx| b.open_page_tab(2, cx))),
-            It::Row("Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
-            It::Row("History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
-            It::Row("Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
-            It::Row(if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
+            It::Row("plus", "New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("shield", "New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("refresh", "Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| { if let Some(u) = b.closed.pop() { b.new_tab(Some(u), cx); } })),
+            It::Row("key", "Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
+            It::Row("download", "Downloads".into(), self.keymap.hint("downloads_page"), Box::new(|b, cx| b.open_page_tab(2, cx))),
+            It::Row("list", "Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
+            It::Row("timer", "History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
+            It::Row("star", "Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
+            It::Row("panels", if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
             It::Zoom,
-            It::Row("Reader view".into(), self.keymap.hint("reader"), Box::new(|b, cx| b.start_reader(cx))),
-            It::Row("Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
-            It::Row("Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
-            It::Row("Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
+            It::Row("doc", "Reader view".into(), self.keymap.hint("reader"), Box::new(|b, cx| b.start_reader(cx))),
+            It::Row("globe", "Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
+            It::Row("file", "Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
+            It::Row("search", "Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Sep,
-            It::Row(if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
+            It::Row("panelsTopLeft", if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
             It::Sep,
-            It::Row("Settings…".into(), self.keymap.hint("settings"), Box::new(|b, cx| b.open_settings_tab(cx))),
+            It::Row("settings", "Settings…".into(), self.keymap.hint("settings"), Box::new(|b, cx| b.open_settings_tab(cx))),
         ];
-        let mut m = div().absolute().left(px(ww - 288.0)).top(px(BAR_H - 4.0 + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        // Under its button: at the right of the toolbar; under the tab strip in the Firefox and Chrome
+        // style; in the sidebar, at its top, for Arc.
+        let (mx, my) = match self.style {
+            Style::Arc => ((self.side_full - 272.0 - 8.0).max(8.0), 44.0),
+            Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H + BAR_H - 4.0),
+            _ => (ww - 288.0, BAR_H - 4.0),
+        };
+        let mut m = div().absolute().left(px(mx)).top(px(my + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
         for (i, it) in items.into_iter().enumerate() {
             match it {
                 It::Sep => m = m.child(div().h(px(1.0)).mx(px(8.0)).my(px(5.0)).bg(t.rule)),
@@ -2571,6 +2721,7 @@ impl Browser {
                     let reset_over = self.hov("hz_reset");
                     m = m.child(
                         div().h(px(40.0)).px(px(10.0)).flex().items_center().gap(px(6.0))
+                            .child(div().w(px(26.0)).flex_none().child(icons::icon("monitor", 15.0, t.ink2, t.accent, false, false)))
                             .child(div().flex_1().text_size(px(13.0)).text_color(t.ink).child("Zoom"))
                             .child(minus)
                             .child(
@@ -2586,7 +2737,7 @@ impl Browser {
                             .child(plus),
                     );
                 }
-                It::Row(label, keys, run) => {
+                It::Row(icon, label, keys, run) => {
                     let hid: SharedString = format!("hm{i}").into();
                     let hid2 = hid.clone();
                     let run = Rc::new(run);
@@ -2602,6 +2753,7 @@ impl Browser {
                                 run(b, cx);
                                 cx.notify();
                             }))
+                            .child(div().w(px(26.0)).flex_none().child(icons::icon(icon, 15.0, t.ink2, t.accent, false, false)))
                             .child(div().flex_1().text_size(px(13.0)).text_color(t.ink).child(label))
                             .child(div().text_size(px(11.5)).text_color(t.ink3).child(keys)),
                     );
@@ -2991,6 +3143,7 @@ impl Render for Browser {
                 b.menu = None;
                 b.gear = false;
                 let (x, y) = local(&b2.get(), e.position);
+                b.stop_scroll();
                 b.engine.send(Cmd::Button { id: b.current, down: true, button: 1, x, y, mods: mods(&e.modifiers) | Modifiers::POINTER_BUTTON1.bits(), count: e.click_count as u32 });
                 cx.notify();
             }))
@@ -3030,11 +3183,11 @@ impl Render for Browser {
             .on_mouse_up(MouseButton::Middle, cx.listener(|b, e: &MouseUpEvent, _w, _cx| {
                 b.engine.send(Cmd::Button { id: b.current, down: false, button: 2, x: 0.0, y: 0.0, mods: mods(&e.modifiers), count: 0 });
             }))
-            .on_scroll_wheel(cx.listener(move |b, e: &ScrollWheelEvent, _w, _cx| {
+            .on_scroll_wheel(cx.listener(move |b, e: &ScrollWheelEvent, _w, cx| {
                 let o = b.page_bounds.get();
                 let (x, y) = local(&o, e.position);
-                let d = e.delta.pixel_delta(px(20.0));
-                b.engine.send(Cmd::Scroll { id: b.current, x, y, dx: f64::from(f32::from(d.x)) / 2.5, dy: f64::from(f32::from(d.y)) / 2.5, mods: mods(&e.modifiers) });
+                let id = b.current;
+                b.scroll_input(id, x, y, e, cx);
             }));
         if let Some((ri, pw, ph)) = image {
             page = page.child(img(ri).absolute().top_0().left_0().w(px(pw as f32 / scale)).h(px(ph as f32 / scale)));
@@ -3264,14 +3417,28 @@ impl Render for Browser {
         let (toolbar, header) = if arc { (div().into_any_element(), Some(bar)) } else { (bar, None) };
         self.side_full = (ww * 0.34).clamp(170.0, SIDE_W);
         let side = self.sidebar(header, cx);
-        let page_box = if arc { div().flex_1().min_w_0().h_full().flex().p(px(8.0)).pl(px(0.0)).child(page_box.rounded(px(10.0)).border_1().border_color(t.rule)).into_any_element() } else { page_box.into_any_element() };
+        let page_box = if arc {
+            // A slim strip over the page to move the window by, with its buttons at the right.
+            let top = div().id("arc_top").h(px(40.0)).flex_none().flex().items_center().justify_end().pr(px(4.0))
+                .on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
+                    if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
+                }))
+                .child(self.window_buttons(cx));
+            div().flex_1().min_w_0().h_full().flex().flex_col().pr(px(8.0)).pb(px(8.0))
+                .child(top)
+                .child(div().flex_1().min_h_0().flex().child(page_box.rounded(px(10.0)).border_1().border_color(t.rule)))
+                .into_any_element()
+        } else {
+            page_box.into_any_element()
+        };
         let body = if self.fullscreen {
             div().flex_1().min_h_0().flex().child(page_box).into_any_element()
         } else {
             if self.style == Style::Classic {
                 div().flex_1().min_h_0().flex().flex_col().child(tabbar).child(toolbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
             } else {
-                div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).child(bkbar).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
+                // (Arc keeps its favourites in the sidebar, not as a bar across the window.)
+                div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(tabbar).children((!arc).then_some(bkbar)).child(div().flex_1().min_h_0().flex().child(side).child(page_box)).into_any_element()
             }
         };
 
@@ -3509,6 +3676,23 @@ impl Render for Browser {
         }
         root
     }
+}
+
+/// Scrolling that carries on: a touchpad flick glides to a stop after the fingers lift, and a wheel's
+/// notch is travelled over a few frames instead of in one jump.
+#[derive(Default)]
+struct Scroll {
+    id: u64,
+    at: (f64, f64),
+    mods: u32,
+    /// Pixels a frame, from the last touchpad movements.
+    v: (f64, f64),
+    last: Option<std::time::Instant>,
+    /// Still to travel from a wheel.
+    wheel: (f64, f64),
+    /// Gliding after a flick.
+    gliding: bool,
+    running: bool,
 }
 
 /// What this browser was started to open, and the handovers from later ones (see remote.rs).

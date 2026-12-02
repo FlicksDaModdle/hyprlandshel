@@ -4,7 +4,7 @@ use crate::engine::Cmd;
 use crate::prefs::{Prefs, AGENTS, ENGINES};
 use crate::keys::{self, ACTS};
 use crate::{theme, Browser, Layout, Style};
-use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, SharedString};
+use gpui::{anchored, deferred, div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 
 type Els = Vec<gpui::AnyElement>;
 
@@ -68,18 +68,23 @@ impl Browser {
             .into_any_element()
     }
 
-    /// Choices as pills; the one in use filled.
+    /// A choice: two as a segmented control, more as a drop-down list (pills wrapped onto a second
+    /// line once there were more than fit).
     fn s_choice(&mut self, id: &str, options: &[(String, bool)], cx: &mut Context<Self>, pick: impl Fn(&mut Prefs, usize) + Clone + 'static) -> gpui::AnyElement {
+        if options.len() >= 3 {
+            return self.s_dropdown(id, options, cx, pick);
+        }
         let t = self.theme;
-        let mut row = div().flex().flex_wrap().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0)).max_w(px(420.0));
+        let mut row = div().flex().flex_none().p(px(3.0)).rounded(px(t.r_sm + 3.0)).bg(t.hover).gap(px(2.0));
         for (i, (label, on)) in options.iter().enumerate() {
             let hid: SharedString = format!("{id}{i}").into();
             let hid2 = hid.clone();
             let over = self.hov(&hid);
             let pick = pick.clone();
+            let k = self.springs.get(&format!("{id}_on{i}"), if *on { 1.0 } else { 0.0 }, 200.0, 0.6) as f32;
             row = row.child(
-                div().id(hid).h(px(28.0)).px(px(14.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
-                    .bg(if *on { t.accent } else if over { t.sel } else { gpui::rgba(0) })
+                div().id(hid).h(px(28.0)).px(px(14.0)).rounded(px(t.r_sm)).flex().items_center().cursor(CursorStyle::PointingHand)
+                    .bg(if *on || k > 0.02 { crate::with_alpha(t.accent, t.accent.a * k.clamp(0.0, 1.0)) } else if over { t.sel } else { gpui::rgba(0) })
                     .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if *on { t.on_accent } else { t.ink })
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
@@ -90,6 +95,65 @@ impl Browser {
             );
         }
         row.into_any_element()
+    }
+
+    /// A drop-down: the choice in use, and the list under it when open, drawn above the page (so no
+    /// section clips it). It springs open and fades; a click anywhere else closes it.
+    fn s_dropdown(&mut self, id: &str, options: &[(String, bool)], cx: &mut Context<Self>, pick: impl Fn(&mut Prefs, usize) + Clone + 'static) -> gpui::AnyElement {
+        let t = self.theme;
+        let open = self.s_drop.as_deref() == Some(id);
+        let v = self.springs.get(&format!("dd_{id}"), if open { 1.0 } else { 0.0 }, 260.0, 0.72) as f32;
+        let current = options.iter().find(|o| o.1).map(|o| o.0.clone()).unwrap_or_default();
+        let bid: SharedString = format!("{id}_btn").into();
+        let bid2 = bid.clone();
+        let over = self.hov(&bid);
+        let key = id.to_string();
+        let width = 220.0;
+        let button = div().id(bid).w(px(width)).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+            .bg(if open { t.sel } else if over { theme::mix(t.hover, t.sel, 0.6) } else { t.hover }).border_1().border_color(if open { t.accent } else { t.edge })
+            .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+            .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                if *h { b.hovered = Some(bid2.to_string()) } else if b.hovered.as_deref() == Some(bid2.as_ref()) { b.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                b.s_drop = if b.s_drop.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
+                cx.notify();
+            }))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(current))
+            .child(div().flex_none().top(px(v * 1.5)).child(crate::icons::icon(if open { "chevronUp" } else { "chevronDown" }, 14.0, if open { t.accent } else { t.ink3 }, t.accent, false, false)));
+        let mut wrap = div().flex().flex_col().flex_none().child(button);
+        if v > 0.01 {
+            let mut list = div().w(px(width)).mt(px(6.0 - (1.0 - v) * 10.0)).p(px(5.0)).rounded(px(t.r_sm + 4.0)).bg(crate::with_alpha(t.dialog, 0.97)).border_1().border_color(t.edge)
+                .shadow_lg().opacity(crate::quick(v)).flex().flex_col().gap(px(1.0)).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()));
+            for (i, (label, on)) in options.iter().enumerate() {
+                let hid: SharedString = format!("{id}_o{i}").into();
+                let hid2 = hid.clone();
+                let rover = self.hov(&hid);
+                let tint = self.springs.get(&format!("{id}_ot{i}"), if rover { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
+                let pick = pick.clone();
+                // Each row comes in a moment after the one above.
+                let rv = ((v * 1.25) - i as f32 * 0.04).clamp(0.0, 1.0);
+                list = list.child(
+                    div().id(hid).h(px(32.0)).px(px(10.0)).rounded(px(t.r_sm - 1.0)).flex().items_center().gap(px(8.0)).cursor(CursorStyle::PointingHand)
+                        .bg(crate::with_alpha(t.hover, t.hover.a * tint)).opacity(rv)
+                        .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                            if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                            b.s_drop = None;
+                            b.set_prefs(|p| pick(p, i), cx);
+                            cx.notify();
+                        }))
+                        .child(div().flex_1().pl(px(tint * 3.0 + (1.0 - rv) * 8.0)).text_size(px(13.0)).font_weight(if *on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(if *on { t.accent } else { t.ink }).child(label.clone()))
+                        .children(on.then(|| crate::icons::icon("check", 14.0, t.accent, t.accent, false, false))),
+                );
+            }
+            wrap = wrap.child(deferred(anchored().snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2));
+        }
+        wrap.into_any_element()
     }
 
     fn s_button(&mut self, id: &'static str, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
@@ -194,7 +258,7 @@ impl Browser {
         let t = self.theme;
         let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
         let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
-        for (i, label) in ["General", "Privacy & data"].into_iter().enumerate() {
+        for (i, label) in ["General", "Appearance", "Privacy & data", "Websites", "Shortcuts", "Advanced"].into_iter().enumerate() {
             let on = self.s_page as usize == i;
             let hid: SharedString = format!("s_page{i}").into();
             let hid2 = hid.clone();
@@ -209,7 +273,7 @@ impl Browser {
                     }))
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
                         b.s_page = i as u8;
-                        if i == 1 {
+                        if i == 2 {
                             b.engine.send(Cmd::ListSiteData);
                         }
                         cx.notify();
@@ -409,101 +473,19 @@ impl Browser {
 
 
         let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
-        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
+        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
+                if b.s_drop.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(page.mx_auto().flex_none()).into_any_element()
     }
 
-    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Settings' keyboard shortcuts, a page of their own: every action, each with as many keys as wanted.
+    pub fn shortcuts_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let p = self.prefs.clone();
-        let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
-
-        if self.s_page == 1 {
-            return self.privacy_view(cx);
-        }
         let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
-
-        // Browser style.
-        let cards = self.style_cards(cx);
-        page = page.child(self.s_section("Browser style", vec![cards]));
-
-        // General.
-        let start = self.s_choice("g_start", &pills(&["Last session", "Home page", "New tab"], p.on_start as usize), cx, |p, i| p.on_start = i as u8);
-        let newtab = self.s_choice("g_newtab", &pills(&["Start page", "Home page", "Blank"], p.new_tab as usize), cx, |p, i| p.new_tab = i as u8);
-        let layout = self.layout;
-        let lay = {
-            let opts = pills(&["Tab bar", "Sidebar"], (layout == Layout::Side) as usize);
-            let mut row = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
-            for (i, (label, on)) in opts.into_iter().enumerate() {
-                let hid: SharedString = format!("g_lay{i}").into();
-                row = row.child(
-                    div().id(hid).h(px(28.0)).px(px(14.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
-                        .bg(if on { t.accent } else { gpui::rgba(0) }).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if on { t.on_accent } else { t.ink })
-                        .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.set_layout(if i == 1 { Layout::Side } else { Layout::Bar }, cx)))
-                        .child(label),
-                );
-            }
-            row.into_any_element()
-        };
-        let bkbar = self.s_switch("bkbar", p.bookmarks_bar, cx, |p, on| p.bookmarks_bar = on);
-        page = page.child(self.s_section("General", vec![
-            self.s_row("When the browser opens", "", start),
-            self.s_row("New tabs open with", "", newtab),
-            self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
-            self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
-            self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
-            self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
-        ]));
-
-        // Search.
-        let mut names: Vec<(String, bool)> = ENGINES.iter().map(|e| (e.1.to_string(), e.0 == p.search)).collect();
-        names.push(("Other…".into(), p.search == "custom"));
-        let keys: Vec<&'static str> = ENGINES.iter().map(|e| e.0).chain(std::iter::once("custom")).collect();
-        let engine = self.s_choice("s_eng", &names, cx, move |p, i| p.search = keys[i].to_string());
-        let sugg = self.s_switch("sugg", p.suggestions, cx, |p, on| p.suggestions = on);
-        let mut rows = vec![
-            self.s_row("Search engine", "What the address field and the start page search with", engine),
-            self.s_row("Address suggestions", "Show tabs and pages you have visited as you type", sugg),
-        ];
-        if p.search == "custom" {
-            rows.push(self.s_row("Search address", "Where the words go as %s, like https://example.com/?q=%s", self.s_field(&self.s_custom)));
-        }
-        page = page.child(self.s_section("Search", rows));
-
-        // Appearance.
-        let theme_c = self.s_choice("a_theme", &pills(&["Like the system", "Light", "Dark"], p.page_theme as usize), cx, |p, i| p.page_theme = i as u8);
-        let zooms = [80u32, 90, 100, 110, 125, 150, 200];
-        let zlabels: Vec<(String, bool)> = zooms.iter().map(|z| (format!("{z}%"), *z == p.zoom)).collect();
-        let zoom = self.s_choice("a_zoom", &zlabels, cx, move |p, i| p.zoom = zooms[i]);
-        let fonts = [0u32, 10, 12, 14, 16, 20];
-        let flabels: Vec<(String, bool)> = fonts.iter().map(|f| (if *f == 0 { "Off".to_string() } else { format!("{f} px") }, *f == p.min_font)).collect();
-        let minf = self.s_choice("a_font", &flabels, cx, move |p, i| p.min_font = fonts[i]);
-        page = page.child(self.s_section("Appearance", vec![
-            self.s_row("Websites look", "Sites that offer a dark and a light design follow this", theme_c),
-            self.s_row("Page zoom", "For pages you open from now on; Ctrl + and − change one tab", zoom),
-            self.s_row("Smallest text", "Text smaller than this is made larger", minf),
-        ]));
-
-        // Websites.
-        let js = self.s_switch("js", p.javascript, cx, |p, on| p.javascript = on);
-        let img = self.s_switch("img", p.images, cx, |p, on| p.images = on);
-        let pop = self.s_switch("pop", !p.popups, cx, |p, on| p.popups = !on);
-        let auto = self.s_switch("auto", p.autoplay, cx, |p, on| p.autoplay = on);
-        let spell = self.s_switch("spell", p.spellcheck, cx, |p, on| p.spellcheck = on);
-        let langs = crate::prefs::spell_langs(&p.spell_langs);
-        let missing = crate::prefs::spell_missing(&langs);
-        let spell_note = if missing.is_empty() {
-            format!("Misspellings underlined in text boxes; right-click one for suggestions. In {}", langs.join(", "))
-        } else {
-            format!("Needs a dictionary: sudo pacman -S {}", missing.iter().map(|l| format!("hunspell-{}", l.to_lowercase())).collect::<Vec<_>>().join(" "))
-        };
-        page = page.child(self.s_section("Websites", vec![
-            self.s_row("JavaScript", "Most sites need it to work", js),
-            self.s_row("Load images", "", img),
-            self.s_row("Block pop-up windows", "Pages can only open a window when you click", pop),
-            self.s_row("Play videos and sound by themselves", "Off: a page has to wait for you to press play", auto),
-            self.s_row("Check spelling as you type", &spell_note, spell),
-        ]));
-
         // Keyboard shortcuts: every one of them, each with as many keys as wanted.
         let reset_all = self.s_button("k_reset_all", "Reset all shortcuts", cx, |b, cx| { b.keymap.reset_all(); b.capture = None; cx.notify(); });
         page = page.child(self.s_section("Keyboard shortcuts", vec![self.s_row("Shortcuts", "Press Add, then the keys you want. Esc cancels. A key that already does something is moved to the new action.", reset_all)]));
@@ -579,6 +561,119 @@ impl Browser {
             page = page.child(self.s_section(group, rows));
         }
 
+
+        let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
+        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
+                if b.s_drop.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(page.mx_auto().flex_none()).into_any_element()
+    }
+
+    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let p = self.prefs.clone();
+        let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
+
+        if self.s_page == 2 {
+            return self.privacy_view(cx);
+        }
+        if self.s_page == 4 {
+            return self.shortcuts_view(cx);
+        }
+        let pg = self.s_page;
+        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+
+        // Browser style.
+        let cards = self.style_cards(cx);
+        if pg == 1 {
+            page = page.child(self.s_section("Browser style", vec![cards]));
+        }
+
+        // General.
+        let start = self.s_choice("g_start", &pills(&["Last session", "Home page", "New tab"], p.on_start as usize), cx, |p, i| p.on_start = i as u8);
+        let newtab = self.s_choice("g_newtab", &pills(&["Start page", "Home page", "Blank"], p.new_tab as usize), cx, |p, i| p.new_tab = i as u8);
+        let layout = self.layout;
+        let lay = {
+            let opts = pills(&["Tab bar", "Sidebar"], (layout == Layout::Side) as usize);
+            let mut row = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
+            for (i, (label, on)) in opts.into_iter().enumerate() {
+                let hid: SharedString = format!("g_lay{i}").into();
+                row = row.child(
+                    div().id(hid).h(px(28.0)).px(px(14.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                        .bg(if on { t.accent } else { gpui::rgba(0) }).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if on { t.on_accent } else { t.ink })
+                        .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.set_layout(if i == 1 { Layout::Side } else { Layout::Bar }, cx)))
+                        .child(label),
+                );
+            }
+            row.into_any_element()
+        };
+        let bkbar = self.s_switch("bkbar", p.bookmarks_bar, cx, |p, on| p.bookmarks_bar = on);
+        if pg == 0 { page = page.child(self.s_section("General", vec![
+            self.s_row("When the browser opens", "", start),
+            self.s_row("New tabs open with", "", newtab),
+            self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
+            self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
+        ])); }
+
+        // Search.
+        let mut names: Vec<(String, bool)> = ENGINES.iter().map(|e| (e.1.to_string(), e.0 == p.search)).collect();
+        names.push(("Other…".into(), p.search == "custom"));
+        let keys: Vec<&'static str> = ENGINES.iter().map(|e| e.0).chain(std::iter::once("custom")).collect();
+        let engine = self.s_choice("s_eng", &names, cx, move |p, i| p.search = keys[i].to_string());
+        let sugg = self.s_switch("sugg", p.suggestions, cx, |p, on| p.suggestions = on);
+        let mut rows = vec![
+            self.s_row("Search engine", "What the address field and the start page search with", engine),
+            self.s_row("Address suggestions", "Show tabs and pages you have visited as you type", sugg),
+        ];
+        if p.search == "custom" {
+            rows.push(self.s_row("Search address", "Where the words go as %s, like https://example.com/?q=%s", self.s_field(&self.s_custom)));
+        }
+        if pg == 0 {
+            page = page.child(self.s_section("Search", rows));
+        }
+
+        // Appearance.
+        let theme_c = self.s_choice("a_theme", &pills(&["Like the system", "Light", "Dark"], p.page_theme as usize), cx, |p, i| p.page_theme = i as u8);
+        let zooms = [80u32, 90, 100, 110, 125, 150, 200];
+        let zlabels: Vec<(String, bool)> = zooms.iter().map(|z| (format!("{z}%"), *z == p.zoom)).collect();
+        let zoom = self.s_choice("a_zoom", &zlabels, cx, move |p, i| p.zoom = zooms[i]);
+        let fonts = [0u32, 10, 12, 14, 16, 20];
+        let flabels: Vec<(String, bool)> = fonts.iter().map(|f| (if *f == 0 { "Off".to_string() } else { format!("{f} px") }, *f == p.min_font)).collect();
+        let minf = self.s_choice("a_font", &flabels, cx, move |p, i| p.min_font = fonts[i]);
+        if pg == 1 { page = page.child(self.s_section("Tabs and bars", vec![
+            self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
+            self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
+        ])); }
+        if pg == 1 { page = page.child(self.s_section("Websites' look", vec![
+            self.s_row("Websites look", "Sites that offer a dark and a light design follow this", theme_c),
+            self.s_row("Page zoom", "For pages you open from now on; Ctrl + and − change one tab", zoom),
+            self.s_row("Smallest text", "Text smaller than this is made larger", minf),
+        ])); }
+
+        // Websites.
+        let js = self.s_switch("js", p.javascript, cx, |p, on| p.javascript = on);
+        let img = self.s_switch("img", p.images, cx, |p, on| p.images = on);
+        let pop = self.s_switch("pop", !p.popups, cx, |p, on| p.popups = !on);
+        let auto = self.s_switch("auto", p.autoplay, cx, |p, on| p.autoplay = on);
+        let spell = self.s_switch("spell", p.spellcheck, cx, |p, on| p.spellcheck = on);
+        let langs = crate::prefs::spell_langs(&p.spell_langs);
+        let missing = crate::prefs::spell_missing(&langs);
+        let spell_note = if missing.is_empty() {
+            format!("Misspellings underlined in text boxes; right-click one for suggestions. In {}", langs.join(", "))
+        } else {
+            format!("Needs a dictionary: sudo pacman -S {}", missing.iter().map(|l| format!("hunspell-{}", l.to_lowercase())).collect::<Vec<_>>().join(" "))
+        };
+        if pg == 3 { page = page.child(self.s_section("What websites may do", vec![
+            self.s_row("JavaScript", "Most sites need it to work", js),
+            self.s_row("Load images", "", img),
+            self.s_row("Block pop-up windows", "Pages can only open a window when you click", pop),
+            self.s_row("Play videos and sound by themselves", "Off: a page has to wait for you to press play", auto),
+            self.s_row("Check spelling as you type", &spell_note, spell),
+        ])); }
+
         // Advanced.
         let agents: Vec<(String, bool)> = AGENTS.iter().enumerate().map(|(i, a)| (a.0.to_string(), i == p.agent as usize)).collect();
         let agent = self.s_choice("v_agent", &agents, cx, |p, i| p.agent = i as u8);
@@ -591,15 +686,21 @@ impl Browser {
             b.s_custom.update(cx, |i, cx| i.set_text("", cx));
             b.say("Settings reset", cx);
         });
-        page = page.child(self.s_section("Advanced", vec![
+        if pg == 5 { page = page.child(self.s_section("Advanced", vec![
             self.s_row("Identify as", "Some sites send a different page to a browser they do not know", agent),
             self.s_row("Developer tools", "Adds Inspect element to the right-click menu", dev),
             self.s_row("Inspector in the browser's own style", "Elements, Console and Network drawn here; off is WebKit's own inspector, with every panel", native),
             self.s_row("Start over", "Put every setting back as it was", reset),
-        ]));
+        ])); }
 
         let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
-        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
+        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
+                if b.s_drop.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(page.mx_auto().flex_none()).into_any_element()
     }
 }
 
