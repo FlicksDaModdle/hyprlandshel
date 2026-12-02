@@ -19,6 +19,8 @@ pub const LISTS: &[(&str, &str)] = &[
     ("uBlock unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
     ("EasyList", "https://ublockorigin.github.io/uAssets/thirdparties/easylist.txt"),
     ("EasyPrivacy", "https://ublockorigin.github.io/uAssets/thirdparties/easyprivacy.txt"),
+    // uBlock's quick fixes: where its newest YouTube and anti-adblock defences go first.
+    ("uBlock quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"),
 ];
 
 /// WebKit takes 150,000 rules; this leaves room and keeps what is loaded small.
@@ -380,8 +382,10 @@ pub fn fetch_lists(max_age: Duration) -> (Vec<String>, bool) {
 // ── scriptlets (`##+js(...)`) ───────────────────────────────────────────
 
 /// The lists that may use the "trusted" scriptlets (which rewrite what a site's server sends): uBlock
-/// Origin's own, as uBlock itself allows only them.
-const TRUSTED_LISTS: usize = 4;
+/// Origin's own (the first four and its quick fixes), as uBlock itself allows only them.
+fn trusted_list(i: usize) -> bool {
+    i < 4 || LISTS.get(i).is_some_and(|l| l.0 == "uBlock quick fixes")
+}
 
 /// The lists' short names for scriptlets, and the name each section of scriptlets.js has.
 fn canonical(name: &str) -> &str {
@@ -405,6 +409,7 @@ fn canonical(name: &str) -> &str {
         "cookie-remover" | "remove-cookie" => "remove-cookie",
         "trusted-rpfr" | "trusted-replace-fetch-response" => "trusted-replace-fetch-response",
         "trusted-replace-xhr-response" => "trusted-replace-xhr-response",
+        "json-prune-xhr" => "json-prune-xhr-response",
         other => other,
     }
 }
@@ -492,7 +497,7 @@ pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
                 }
                 continue;
             }
-            if name.is_empty() || !lib.contains_key(&name) || (name.starts_with("trusted-") && li >= TRUSTED_LISTS) || domains.trim().is_empty() {
+            if name.is_empty() || !lib.contains_key(&name) || (name.starts_with("trusted-") && !trusted_list(li)) || domains.trim().is_empty() {
                 continue;
             }
             let (mut hosts, mut entities, mut not) = (vec![], vec![], vec![]);
@@ -548,6 +553,11 @@ pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
     runner.push_str(&format!("{KEY:?}] || [];\ntry {{ delete window[{KEY:?}]; }} catch (e) {{}}\n"));
     let ent_rows: Vec<Value> = by_entity.iter().map(|r| row(r, true)).collect();
     runner.push_str(&format!("q.push(...{});\n", Value::Array(ent_rows)));
+    // HS_SCRIPTLET_DEBUG when the scripts are made: they say in the console what they run and change.
+    let debug = std::env::var("HS_SCRIPTLET_DEBUG").is_ok();
+    runner.push_str(&format!("const DEBUG = {debug};\nif (DEBUG) console.log('[hs-scriptlet] ' + location.hostname + ': ' + q.length + ' rules');\n"));
+    // In debug, on YouTube's own page: whether its player is showing an ad, every few seconds.
+    runner.push_str("if (DEBUG && location.hostname === 'www.youtube.com' && window.top === window) setInterval(() => { const p = document.querySelector('#movie_player'); console.log('[hs-scriptlet] yt player=' + !!p + ' ad-showing=' + !!document.querySelector('.ad-showing') + ' ad-interrupting=' + !!document.querySelector('.ad-interrupting') + ' t=' + (document.querySelector('video') ? Math.round(document.querySelector('video').currentTime) : -1)); }, 4000);\n");
     runner.push_str("if (!q.length) return;\ntry {\n");
     runner.push_str(lib.get("helpers").map(String::as_str).unwrap_or(""));
     runner.push_str("const S = {};\n");
@@ -563,8 +573,8 @@ pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
          for (const [n, a, not, ents] of q) {\n\
            if (!S[n] || not.some(under)) continue;\n\
            if (ents.length && !ents.some(entity)) continue;\n\
-           try { S[n](...a); } catch (e) {}\n\
-         }\n} catch (e) {}\n})();\n",
+           try { S[n](...a); if (DEBUG) console.log('[hs-scriptlet] ' + n + ' ' + JSON.stringify(a).slice(0, 120)); } catch (e) { if (DEBUG) console.log('[hs-scriptlet] failed ' + n + ': ' + e); }\n\
+         }\n} catch (e) { if (DEBUG) console.log('[hs-scriptlet] runner failed: ' + e); }\n})();\n",
     );
     out.push((vec!["*://*/*".to_string()], runner));
     out
@@ -573,16 +583,30 @@ pub fn scriptlet_scripts(rules: &[Scriptlet]) -> Vec<(Vec<String>, String)> {
 /// Where a site's scripts leave its rules for the runner (gone before the page's own scripts run).
 const KEY: &str = "__hs_scriptlets_7f3a";
 
-/// The scripts as kept between runs, next to the compiled rules.
+/// The scripts as kept between runs, next to the compiled rules, with a fingerprint of the scriptlets
+/// they were made from: a browser with new scriptlets makes them again (not only when the lists change).
 pub fn save_scripts(scripts: &[(Vec<String>, String)]) {
     let v: Vec<Value> = scripts.iter().map(|(a, js)| json!({ "allow": a, "js": js })).collect();
-    let _ = std::fs::write(dir().join("scriptlets.json"), Value::Array(v).to_string());
+    let _ = std::fs::write(dir().join("scriptlets.json"), json!({ "made_from": made_from(), "scripts": v }).to_string());
+}
+
+fn made_from() -> String {
+    let mut h: u64 = 1469598103934665603;
+    for b in include_str!("scriptlets.js").bytes().chain(env!("CARGO_PKG_VERSION").bytes()) {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    // The generator's own shape counts too.
+    format!("{h:016x}-2")
 }
 
 pub fn load_scripts() -> Option<Vec<(Vec<String>, String)>> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir().join("scriptlets.json")).ok()?).ok()?;
+    if v["made_from"].as_str() != Some(made_from().as_str()) {
+        return None;
+    }
     Some(
-        v.as_array()?
+        v["scripts"]
+            .as_array()?
             .iter()
             .filter_map(|x| Some((x["allow"].as_array()?.iter().filter_map(|a| a.as_str().map(str::to_string)).collect(), x["js"].as_str()?.to_string())))
             .collect(),

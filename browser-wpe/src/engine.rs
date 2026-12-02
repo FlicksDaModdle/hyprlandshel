@@ -185,6 +185,8 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     }
     st.set_minimum_font_size(p.min_font);
     st.set_enable_webrtc(p.webrtc);
+    // BROWSER_DEBUG: pages' console messages on stdout (the blocker's scriptlets say what they did).
+    st.set_enable_write_console_messages_to_stdout(std::env::var("BROWSER_DEBUG").is_ok());
     st.set_enable_webgl(p.webgl);
     if !p.user_agent.is_empty() {
         st.set_user_agent(Some(&p.user_agent));

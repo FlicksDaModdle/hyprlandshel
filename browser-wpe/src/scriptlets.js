@@ -251,7 +251,7 @@ const H = (() => {
 }
 //@json-prune
 (props, required) => {
-    const paths = (props || '').split(/\s+/).filter(Boolean), need = (required || '').split(/\s+/).filter(Boolean);
+    const paths = (props || '').split(/\s+/).filter((p) => p && p !== 'important' && p !== 'legacyImportant'), need = (required || '').split(/\s+/).filter(Boolean);
     const clean = (o) => { if (need.every((p) => H.has(o, p))) H.prune(o, paths); return o; };
     JSON.parse = new Proxy(JSON.parse, { apply(target, self, args) { return clean(Reflect.apply(target, self, args)); } });
     Response.prototype.json = new Proxy(Response.prototype.json, { apply(target, self, args) { return Reflect.apply(target, self, args).then(clean); } });
@@ -290,6 +290,7 @@ const H = (() => {
                     const text = String(this.responseText);
                     const out = text.replace(re, rep);
                     if (out !== text) {
+                        if (typeof DEBUG !== 'undefined' && DEBUG) console.log('[hs-scriptlet] xhr rewritten: ' + url2);
                         Object.defineProperty(this, 'responseText', { value: out });
                         Object.defineProperty(this, 'response', { value: out });
                     }
@@ -312,6 +313,7 @@ const H = (() => {
             if (!u.test(addr)) return p;
             return p.then((r) => r.clone().text().then((text) => {
                 const out = text.replace(re, rep);
+                if (typeof DEBUG !== 'undefined' && DEBUG) console.log('[hs-scriptlet] fetch ' + addr.slice(0, 80) + (out === text ? ' unchanged' : ' rewritten'));
                 return out === text ? r : new Response(out, { status: r.status, statusText: r.statusText, headers: r.headers });
             }).catch(() => r));
         },
@@ -342,11 +344,13 @@ const H = (() => {
 //@remove-node-text
 (nodeName, text) => {
     const name = H.needle(nodeName), n = H.needle(text);
+    const done = new WeakSet();
     H.watch(() => {
         const walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
         const gone = [];
         for (let node = walk.nextNode(); node; node = walk.nextNode()) {
-            if (name.test(node.nodeName.toLowerCase()) && n.test(node.textContent)) gone.push(node);
+            if (done.has(node)) continue;
+            if (name.test(node.nodeName.toLowerCase()) && n.test(node.textContent)) { gone.push(node); done.add(node); }
         }
         for (const node of gone) node.textContent = '';
     });
@@ -356,9 +360,13 @@ const H = (() => {
     const name = H.needle(nodeName);
     const m = /^\/(.+)\/([gimsu]*)$/.exec(pattern || '');
     const re = m ? new RegExp(m[1], m[2]) : null;
+    // Each element once: the replacement may still match what it made (a rule putting code in front
+    // of a script's own would put it there again at every change of the page).
+    const done = new WeakSet();
     H.watch(() => {
         for (const el of document.querySelectorAll(nodeName && !nodeName.startsWith('/') ? nodeName : '*')) {
-            if (!name.test(el.nodeName.toLowerCase()) || el.childElementCount) continue;
+            if (done.has(el) || !name.test(el.nodeName.toLowerCase()) || el.childElementCount) continue;
+            done.add(el);
             const t = el.textContent;
             const out = re ? t.replace(re, replacement || '') : t.split(pattern).join(replacement || '');
             if (out !== t) el.textContent = out;
@@ -427,4 +435,141 @@ const H = (() => {
 //@popads.net
 () => {
     for (const k of ['_pop', '_popAds', 'popAds']) { try { Object.defineProperty(H.win, k, { configurable: true, get() { throw new ReferenceError(k); }, set() {} }); } catch (e) {} }
+}
+//@json-prune-xhr-response
+(props, required, ...rest) => {
+    const paths = (props || '').split(/\s+/).filter(Boolean), need = (required || '').split(/\s+/).filter(Boolean);
+    let url = H.needle('');
+    for (let i = 0; i + 1 < rest.length; i += 2) if (rest[i] === 'propsToMatch') url = H.needle(rest[i + 1].replace(/^url:/, ''));
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, addr) {
+        if (url.test(addr)) {
+            this.addEventListener('readystatechange', () => {
+                if (this.readyState !== 4) return;
+                try {
+                    const o = JSON.parse(String(this.responseText));
+                    if (!need.every((q) => H.has(o, q)) || !H.prune(o, paths)) return;
+                    const out = JSON.stringify(o);
+                    Object.defineProperty(this, 'responseText', { value: out });
+                    Object.defineProperty(this, 'response', { value: this.responseType === 'json' ? o : out });
+                } catch (e) {}
+            });
+        }
+        return open.apply(this, arguments);
+    };
+}
+//@trusted-prevent-dom-bypass
+(method, prop) => {
+    // A frame made to get an untouched copy of something (fetch, Request) gets ours instead.
+    const path = (method || '').split('.');
+    let owner = H.win;
+    for (const p of path.slice(0, -1)) { owner = owner && owner[p]; }
+    const name = path[path.length - 1];
+    if (!owner || typeof owner[name] !== 'function') return;
+    const keys = (prop || '').split('.');
+    const give = (w) => {
+        try {
+            let src = H.win, dst = w;
+            for (const k of keys.slice(0, -1)) { src = src[k]; dst = dst[k]; }
+            const k = keys[keys.length - 1];
+            if (dst && src) dst[k] = src[k];
+        } catch (e) {}
+    };
+    owner[name] = new Proxy(owner[name], {
+        apply(target, self, args) {
+            const r = Reflect.apply(target, self, args);
+            try {
+                const node = args[0];
+                const frames = node instanceof HTMLIFrameElement ? [node] : node && node.querySelectorAll ? [...node.querySelectorAll('iframe')] : [];
+                for (const f of frames) if (f.contentWindow) give(f.contentWindow);
+            } catch (e) {}
+            return r;
+        },
+    });
+}
+//@trusted-edit-inbound-object
+(fnPath, argIndex, expr) => {
+    // uBlock's JSON-path edits, as its documentation gives them: from the object, `.a.b` goes down,
+    // `[?...]` keeps what passes a test (`.p` is there, `!.p` isn't, `.p=="v"`, `.p*="v"` contains,
+    // `.p=/re/` matches), then `+={...}` merges, `=repl({"regex","replacement"})` rewrites a string,
+    // `=value` sets.
+    const steps = [];
+    let i = 0, edit = null;
+    const src = expr || '';
+    while (i < src.length) {
+        if (src[i] === '.') {
+            let j = i + 1;
+            while (j < src.length && /[\w$-]/.test(src[j])) j++;
+            steps.push({ down: src.slice(i + 1, j) });
+            i = j;
+        } else if (src.startsWith('[?', i)) {
+            let depth = 0, j = i, q = null;
+            for (; j < src.length; j++) {
+                const c = src[j];
+                if (q) { if (c === q && src[j - 1] !== '\\') q = null; continue; }
+                if (c === '"' || c === "'") { q = c; continue; }
+                if (c === '[') depth++;
+                if (c === ']') { depth--; if (depth === 0) break; }
+            }
+            steps.push({ test: src.slice(i + 2, j) });
+            i = j + 1;
+        } else if (src.startsWith('+=', i)) { edit = { merge: src.slice(i + 2) }; break; }
+        else if (src[i] === '=') { edit = { set: src.slice(i + 1) }; break; }
+        else i++;
+    }
+    const get = (o, path) => { for (const p of path.split('.').filter(Boolean)) { if (!(o instanceof Object)) return undefined; o = o[p]; } return o; };
+    const passes = (node, t) => {
+        let not = false;
+        if (t.startsWith('!')) { not = true; t = t.slice(1); }
+        const m = /^((?:\.[\w$-]+)+)\s*(==|\*=|\^=|\$=|=)?\s*(.*)$/.exec(t);
+        if (!m) return false;
+        const v = get(node, m[1]);
+        let ok;
+        if (!m[2]) ok = v !== undefined;
+        else {
+            const want = m[3];
+            if (m[2] === '=' && /^\/.*\/[a-z]*$/.test(want)) { const r = /^\/(.*)\/([a-z]*)$/.exec(want); ok = typeof v === 'string' && new RegExp(r[1], r[2]).test(v); }
+            else {
+                let w; try { w = JSON.parse(want); } catch (e) { w = want; }
+                const sv = typeof v === 'string' ? v : JSON.stringify(v);
+                ok = m[2] === '==' ? v === w : m[2] === '*=' ? sv !== undefined && sv.includes(w) : m[2] === '^=' ? sv !== undefined && sv.startsWith(w) : m[2] === '$=' ? sv !== undefined && sv.endsWith(w) : v === w;
+            }
+        }
+        return not ? !ok : ok;
+    };
+    const apply = (root) => {
+        if (!(root instanceof Object) || !edit) return;
+        let nodes = [{ owner: null, key: null, node: root }];
+        for (const st of steps) {
+            if (st.down !== undefined) nodes = nodes.filter((n) => n.node instanceof Object && st.down in n.node).map((n) => ({ owner: n.node, key: st.down, node: n.node[st.down] }));
+            else nodes = nodes.filter((n) => passes(n.node, st.test));
+            if (!nodes.length) return;
+        }
+        for (const n of nodes) {
+            if (edit.merge !== undefined) { try { Object.assign(n.node, JSON.parse(edit.merge)); } catch (e) {} }
+            else if (n.owner) {
+                const r = /^repl\((.*)\)$/.exec(edit.set);
+                if (r) {
+                    try {
+                        const spec = JSON.parse(r[1]);
+                        const rm = /^\/(.*)\/([a-z]*)$/.exec(spec.regex);
+                        const re = rm ? new RegExp(rm[1], rm[2]) : new RegExp(spec.regex);
+                        if (typeof n.node === 'string') n.owner[n.key] = n.node.replace(re, spec.replacement);
+                    } catch (e) {}
+                } else { let v; try { v = JSON.parse(edit.set); } catch (e) { v = edit.set; } n.owner[n.key] = v; }
+            }
+        }
+    };
+    const path = (fnPath || '').split('.');
+    let owner = H.win;
+    for (const p of path.slice(0, -1)) owner = owner && owner[p];
+    const name = path[path.length - 1];
+    if (!owner || typeof owner[name] !== 'function') return;
+    const at = Number(argIndex) || 0;
+    owner[name] = new Proxy(owner[name], {
+        apply(target, self, args) {
+            try { apply(args[at]); } catch (e) {}
+            return Reflect.apply(target, self, args);
+        },
+    });
 }
