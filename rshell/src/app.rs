@@ -783,6 +783,12 @@ pub struct App {
     eq: slint::Timer,
     eq_tick: Rc<RefCell<i32>>,
     sharing: bool,
+    /// Hyprland's word on screen capture, and when its "stopped" takes effect: a recorder's capture can
+    /// stop and start between frames, and the bar's indicator came and went with each.
+    hypr_sharing: bool,
+    sharing_off_at: Option<Instant>,
+    /// The shell's own recording (capture.rs), as last shown.
+    recording_shown: bool,
 
     hypr_rx: Receiver<String>,
     /// When the overview next reads the windows again (after one was moved).
@@ -1296,6 +1302,9 @@ impl App {
             eq: slint::Timer::default(),
             eq_tick: Rc::new(RefCell::new(0)),
             sharing: false,
+            hypr_sharing: false,
+            sharing_off_at: None,
+            recording_shown: false,
             hypr_rx,
             overview_refresh: None,
             bad_custom: false,
@@ -1460,8 +1469,14 @@ impl App {
                 }
             }
             if let Some(d) = line.strip_prefix("screencast>>") {
-                self.sharing = d.starts_with('1');
-                self.refresh_privacy();
+                if d.starts_with('1') {
+                    self.hypr_sharing = true;
+                    self.sharing_off_at = None;
+                    self.update_sharing();
+                } else if self.hypr_sharing {
+                    // Only once it has stayed stopped for a moment.
+                    self.sharing_off_at = Some(Instant::now() + Duration::from_secs(2));
+                }
             }
         }
         if hypr_changed {
@@ -3195,6 +3210,9 @@ impl App {
         }
         self.sync_idle();
         self.sync_gamma();
+        if self.sharing_off_at.is_some() || crate::capture::recording() != self.recording_shown {
+            self.update_sharing();
+        }
         if self.ddc_asked != self.bars.len() {
             self.ddc_asked = self.bars.len();
             self.daemon.send(json!({ "cmd": "ddc-refresh" }));
@@ -3561,6 +3579,22 @@ impl App {
         self.net_id += 1;
         cmd["id"] = json!(self.net_id);
         self.daemon.send(cmd);
+    }
+
+    /// The screen is being captured: by Hyprland's word (held through brief stops), or because the shell
+    /// itself is recording. The bar's indicator changes only when this does.
+    fn update_sharing(&mut self) {
+        if self.sharing_off_at.is_some_and(|t| Instant::now() >= t) {
+            self.sharing_off_at = None;
+            self.hypr_sharing = false;
+        }
+        let rec = crate::capture::recording();
+        self.recording_shown = rec;
+        let now = self.hypr_sharing || rec;
+        if now != self.sharing {
+            self.sharing = now;
+            self.refresh_privacy();
+        }
     }
 
     fn refresh_privacy(&mut self) {
