@@ -148,7 +148,14 @@ impl Browser {
                     .child(div().flex().justify_end().child(actions)),
             );
         }
-        let m = div().absolute().left(px((ww - 428.0).max(8.0))).top(px(BAR_H - 6.0 + (1.0 - v) * 10.0)).w(px(404.0)).max_h(px(520.0)).overflow_hidden().opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(14.0)).occlude().child(col);
+        // Under its button, its right edge lined up with the button's.
+        let b = self.dl_btn.get();
+        let (left, top) = if f32::from(b.size.width) > 0.0 {
+            ((f32::from(b.origin.x) + f32::from(b.size.width) + 8.0 - 404.0).clamp(8.0, (ww - 412.0).max(8.0)), f32::from(b.origin.y) + f32::from(b.size.height) + 6.0)
+        } else {
+            ((ww - 428.0).max(8.0), BAR_H - 6.0)
+        };
+        let m = div().absolute().left(px(left)).top(px(top + (1.0 - v) * 10.0)).w(px(404.0)).max_h(px(520.0)).overflow_hidden().opacity(quick(v)).rounded(px(t.r_sm + 6.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(14.0)).occlude().child(col);
         div().id("dl_scrim").absolute().size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dl_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))
             .on_mouse_down(MouseButton::Right, cx.listener(|b, _e: &MouseDownEvent, _w, cx| { b.dl_open = false; b.scrim_closed = std::time::Instant::now(); cx.notify(); }))

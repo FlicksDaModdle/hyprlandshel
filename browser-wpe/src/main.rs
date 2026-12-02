@@ -235,6 +235,8 @@ struct Browser {
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the downloads button is, for its panel to open under it.
+    dl_btn: Rc<Cell<Bounds<Pixels>>>,
     /// The sidebar's width when open: narrower in a narrow window (a small tile), so the page keeps room.
     side_full: f32,
     /// The last right-click on a misspelled word: its tab and WebKit's suggestions.
@@ -564,6 +566,7 @@ impl Browser {
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
+            dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
             spell: None,
             rail_small: load_settings().1,
@@ -2430,7 +2433,9 @@ impl Browser {
         let fwd = self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))).into_any_element();
         let reload = self.tool("t_reload", "rotateCw", true, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Reload(cid))).into_any_element();
         // Downloads, always there; a line; the menu.
-        let dl = Some(self.tool("t_dl", "downloadTray", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx)).into_any_element());
+        let dl_cell = self.dl_btn.clone();
+        let dl = Some(div().relative().flex_none().child(self.tool("t_dl", "downloadTray", true, false, self.dl_open, cx, |b, _w, cx| b.toggle_downloads(cx)))
+            .child(canvas(move |b, _w, _c| dl_cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).into_any_element());
         let gear_btn = self.tool("t_gear", "menuAccent", true, false, self.gear, cx, |b, _w, cx| {
             if b.scrim_closed.elapsed() > Duration::from_millis(300) {
                 b.gear = !b.gear;
@@ -3023,18 +3028,57 @@ impl Browser {
     fn menu_rows(&mut self, rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>, x: f32, y: f32, prefix: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
-        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(220.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).p(px(6.0)).flex().flex_col().occlude();
+        let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(250.0)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude();
         for (i, (label, run)) in rows.into_iter().enumerate() {
             // A row called "-" is a line between groups.
             if label == "-" {
-                m = m.child(div().h(px(1.0)).mx(px(8.0)).my(px(5.0)).bg(t.rule));
+                m = m.child(div().h(px(1.0)).mx(px(6.0)).my(px(6.0)).bg(t.rule));
+                continue;
+            }
+            // "@nav": the page's back, forward, reload and bookmark, as a row of icons.
+            if label == "@nav" {
+                let (back, fwd, uri) = self.cur().map(|x| (x.back, x.fwd, x.uri.clone())).unwrap_or((false, false, String::new()));
+                let id = self.current;
+                let marked = self.bookmarks.has(&uri);
+                let can_mark = !uri.is_empty() && !web::is_newtab(&uri);
+                type Go = fn(&mut Browser, u64, &mut Context<Browser>);
+                let items: [(&'static str, &'static str, bool, bool, Go); 4] = [
+                    ("pn_back", "chevronLeft", back, false, |b, id, _cx| b.engine.send(Cmd::Back(id))),
+                    ("pn_fwd", "chevronRight", fwd, false, |b, id, _cx| b.engine.send(Cmd::Forward(id))),
+                    ("pn_reload", "rotateCw", true, false, |b, id, _cx| b.engine.send(Cmd::Reload(id))),
+                    ("pn_star", "star", can_mark, marked, |b, _id, cx| b.toggle_bookmark(cx)),
+                ];
+                let mut row = div().h(px(40.0)).flex().items_center().justify_around();
+                for (hid, icon, on, lit, go) in items {
+                    let over = on && self.hov(hid);
+                    let ink = if !on { with_alpha(t.ink3, 0.5) } else if lit { t.accent } else { t.ink2 };
+                    row = row.child(
+                        div().id(hid).size(px(36.0)).rounded(px((t.r_sm).min(18.0))).flex().items_center().justify_center()
+                            .when(on, |d| d.cursor(CursorStyle::PointingHand))
+                            .bg(if over { t.hover } else { gpui::rgba(0) })
+                            .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                                if *h { b.hovered = Some(hid.into()) } else if b.hov(hid) { b.hovered = None }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                                if !on {
+                                    return;
+                                }
+                                b.menu = None; b.gear = false; b.page_menu = None; b.bk_menu = None; b.gmenu = None; b.eng_menu = false;
+                                go(b, id, cx);
+                                cx.notify();
+                            }))
+                            .child(icons::icon(icon, 17.0, ink, if lit { t.accent } else { ink }, false, false)),
+                    );
+                }
+                m = m.child(row);
                 continue;
             }
             let hid: SharedString = format!("{prefix}{i}").into();
             let hid2 = hid.clone();
             let run = Rc::new(run);
             m = m.child(
-                div().id(hid.clone()).h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).flex().items_center().text_size(px(13.0)).text_color(t.ink).cursor(CursorStyle::PointingHand)
+                div().id(hid.clone()).h(px(36.0)).px(px(14.0)).rounded(px((t.r_sm).min(12.0))).flex().items_center().text_size(px(13.5)).text_color(t.ink).cursor(CursorStyle::PointingHand)
                     .bg(if self.hov(&hid) { t.hover } else { gpui::rgba(0) })
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
@@ -3820,7 +3864,9 @@ impl Render for Browser {
             };
             let id = self.current;
             type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
-            let mut rows: Vec<Row> = vec![];
+            // As Firefox has it: back, forward, reload and the bookmark star in a row of their own at the top.
+            let mut rows: Vec<Row> = vec![("@nav".into(), Box::new(|_b, _cx| {})), ("-".into(), Box::new(|_b, _cx| {}))];
+            let _ = (back, fwd);
             let sep = |rows: &mut Vec<Row>| {
                 if rows.last().is_some_and(|r| r.0 != "-") {
                     rows.push(("-".into(), Box::new(|_b, _cx| {})));
@@ -3881,19 +3927,10 @@ impl Render for Browser {
                 }
                 rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
             }
-            sep(&mut rows);
-            if back {
-                rows.push(("Back".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Back(id)))));
-            }
-            if fwd {
-                rows.push(("Forward".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Forward(id)))));
-            }
-            rows.push(("Reload".into(), Box::new(move |b, _cx| b.engine.send(Cmd::Reload(id)))));
             if !web::is_newtab(&page_uri) {
                 sep(&mut rows);
                 let (u1, u2) = (page_uri.clone(), page_uri.clone());
                 rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
-                rows.push((if self.bookmarks.has(&page_uri) { "Remove bookmark".into() } else { "Bookmark this page".into() }, Box::new(|b, cx| b.toggle_bookmark(cx))));
                 if page_uri.starts_with("http") {
                     let u3 = page_uri.clone();
                     rows.push(("Open page in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&u3, cx))));
@@ -3901,9 +3938,9 @@ impl Render for Browser {
                 }
                 rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
             }
-            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 0.35;
-            let x = f32::from(pos.x).min(ww - 232.0);
-            let y = f32::from(pos.y).min(wh - (n * 34.0 + 20.0));
+            let n = rows.iter().filter(|r| r.0 != "-").count() as f32 * 38.0 + rows.iter().filter(|r| r.0 == "-").count() as f32 * 13.0 + 10.0;
+            let x = f32::from(pos.x).min(ww - 262.0);
+            let y = f32::from(pos.y).min(wh - (n + 24.0)).max(8.0);
             overlays.push(self.menu_rows(rows, x, y, "pm_", cx));
             if self.page_menu.is_none() {
                 self.page_menu = None;
