@@ -107,6 +107,10 @@ pub enum Cmd {
     Prefs(EnginePrefs),
     /// Forget site data: 0 cookies and site storage, 1 cached files, 2 both.
     ClearData(u8),
+    /// Every site with something stored here (cookies, storage, cache), for Privacy & data.
+    ListSiteData,
+    /// One site's stored data, removed.
+    RemoveSiteData(String),
 }
 
 /// What the Settings page changes inside the engine.
@@ -128,12 +132,17 @@ pub struct EnginePrefs {
     pub min_font: u32,
     pub spellcheck: bool,
     pub spell_langs: Vec<String>,
+    /// Plain-HTTP addresses go over HTTPS instead (a site without it is offered as-is, on a page that says so).
+    pub https_only: bool,
+    /// Real-time calls in pages (WebRTC), and 3D drawing (WebGL): both can be used to fingerprint.
+    pub webrtc: bool,
+    pub webgl: bool,
     pub zoom: f64,
 }
 
 impl Default for EnginePrefs {
     fn default() -> Self {
-        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()] }
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, webrtc: true, webgl: true }
     }
 }
 
@@ -172,6 +181,8 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
         st.set_enable_mock_capture_devices(true);
     }
     st.set_minimum_font_size(p.min_font);
+    st.set_enable_webrtc(p.webrtc);
+    st.set_enable_webgl(p.webgl);
     if !p.user_agent.is_empty() {
         st.set_user_agent(Some(&p.user_agent));
     } else {
@@ -236,6 +247,8 @@ pub enum Ev {
     Spelling { id: u64, misspelled: bool, guesses: Vec<String> },
     /// What a page plays now (media.js's report, as JSON).
     Media { id: u64, json: String },
+    /// What sites keep here: (site, what kinds, bytes).
+    SiteData(Vec<(String, String, u64)>),
     /// A page shows a notification: its tab, our key for it, what it says, its tag (one with the same
     /// tag replaces the last), and the page's address.
     Notify { id: u64, key: u64, title: String, body: String, tag: String, uri: String },
@@ -338,6 +351,10 @@ struct Host {
     /// Notifications pages have shown, by our own key, until they close.
     notes: RefCell<HashMap<u64, wk::Notification>>,
     note_counter: std::cell::Cell<u64>,
+    /// HTTPS-only: sites let through over plain HTTP this session, and each tab's address that was
+    /// upgraded (to offer the plain one if the secure one fails).
+    http_ok: RefCell<std::collections::HashSet<String>>,
+    upgraded: RefCell<HashMap<u64, String>>,
     /// Sites allowed and blocked notifications, given to each new web process when it asks.
     note_sites: Rc<RefCell<(Vec<String>, Vec<String>)>>,
     prefs: RefCell<EnginePrefs>,
@@ -395,7 +412,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ns = note_sites.clone();
                 context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
             }
-            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -772,10 +789,48 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             true
         });
         let h = host.clone();
+        // HTTPS-only, for what the page itself goes to (a link, a redirect): this is said for the page
+        // and never for its frames. The plain request has gone out by now; its page is not shown.
+        let hu = host.clone();
+        view.connect_load_changed(move |v, ev| {
+            if !matches!(ev, wk::LoadEvent::Started | wk::LoadEvent::Redirected) {
+                // The secure page has started to arrive: the upgrade worked. (Not on Finished: a
+                // load stopped for the upgrade says so too, with the secure address already shown.)
+                if ev == wk::LoadEvent::Committed && v.uri().is_some_and(|u| u.starts_with("https://")) {
+                    hu.upgraded.borrow_mut().remove(&id);
+                }
+                return;
+            }
+            let Some(uri) = v.uri().map(|u| u.to_string()) else { return };
+            if uri.contains(ALLOW_HTTP) {
+                hu.http_ok.borrow_mut().insert(host_of(&uri));
+                return;
+            }
+            // Upgraded, and the site sends it straight back to plain HTTP: it has no HTTPS to give
+            // (upgrading again would go round for ever).
+            let came_back = uri.starts_with("http://") && hu.upgraded.borrow().get(&id).is_some_and(|u| host_of(u) == host_of(&uri));
+            if came_back {
+                let secure = format!("https://{}", &uri["http://".len()..]);
+                if let Some(page) = no_https_page(&hu, id, &secure) {
+                    v.stop_loading();
+                    v.load_alternate_html(&page, &secure, None);
+                }
+                return;
+            }
+            let up = upgrade_for(&hu, id, &uri);
+            if up != uri {
+                v.stop_loading();
+                v.load_uri(&up);
+            }
+        });
         view.connect_load_failed(move |v, _ev, uri, err| {
             // Stopping a load, or a page replacing it, is not a failure to show.
             if err.matches(wk::NetworkError::Cancelled) || err.matches(wk::PolicyError::FrameLoadInterruptedByPolicyChange) {
                 return false;
+            }
+            if let Some(page) = no_https_page(&h, id, uri) {
+                v.load_alternate_html(&page, uri, None);
+                return true;
             }
             let page = error_page(&h.theme.borrow(), "This page can't be opened", err.message(), uri);
             v.load_alternate_html(&page, uri, None);
@@ -783,6 +838,10 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         });
         let h = host.clone();
         view.connect_load_failed_with_tls_errors(move |v, uri, _cert, _errs| {
+            if let Some(page) = no_https_page(&h, id, uri) {
+                v.load_alternate_html(&page, uri, None);
+                return true;
+            }
             let page = error_page(&h.theme.borrow(), "The connection isn't private", "The site's certificate can't be trusted, so the page was not opened.", uri);
             v.load_alternate_html(&page, uri, None);
             true
@@ -972,7 +1031,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1003,7 +1062,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             t.wpe.focus_in();
             host.tabs.borrow_mut().insert(id, t);
             match url {
-                Some(u) => view.load_uri(&u),
+                Some(u) => view.load_uri(&upgrade_for(host, id, &u)),
                 None => view.load_html("<body style='background:#201e1d'></body>", None),
             }
         }
@@ -1014,7 +1073,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         }
         Cmd::Load(id, u) => {
             if let Some((v, _, _)) = tab(id) {
-                v.load_uri(&u);
+                v.load_uri(&upgrade_for(host, id, &u));
             }
         }
         Cmd::Html(id, html) => {
@@ -1463,6 +1522,64 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
                 }
             }
         }
+        Cmd::ListSiteData => {
+            let Some(m) = host.session.website_data_manager() else { return };
+            let tx = host.ev.clone();
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let all = m.fetch_future(wk::WebsiteDataTypes::ALL).await.unwrap_or_default();
+                let mut rows: Vec<(String, String, u64)> = all
+                    .iter()
+                    .map(|d| {
+                        let t = d.types();
+                        let mut kinds = vec![];
+                        if t.contains(wk::WebsiteDataTypes::COOKIES) {
+                            kinds.push("cookies");
+                        }
+                        if t.intersects(wk::WebsiteDataTypes::LOCAL_STORAGE | wk::WebsiteDataTypes::SESSION_STORAGE | wk::WebsiteDataTypes::INDEXEDDB_DATABASES) {
+                            kinds.push("stored data");
+                        }
+                        if t.intersects(wk::WebsiteDataTypes::DISK_CACHE | wk::WebsiteDataTypes::MEMORY_CACHE) {
+                            kinds.push("cache");
+                        }
+                        if t.intersects(wk::WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS) {
+                            kinds.push("offline worker");
+                        }
+                        if kinds.is_empty() {
+                            kinds.push("other data");
+                        }
+                        (d.name().map(|n| n.to_string()).unwrap_or_default(), kinds.join(", "), d.size(wk::WebsiteDataTypes::ALL))
+                    })
+                    .filter(|r| !r.0.is_empty())
+                    .collect();
+                rows.sort_by(|a, b| a.0.cmp(&b.0));
+                let _ = tx.unbounded_send(Ev::SiteData(rows));
+            });
+        }
+        Cmd::RemoveSiteData(name) => {
+            let Some(m) = host.session.website_data_manager() else { return };
+            let tx = host.ev.clone();
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let all = m.fetch_future(wk::WebsiteDataTypes::ALL).await.unwrap_or_default();
+                let hits: Vec<wk::WebsiteData> = all.into_iter().filter(|d| d.name().is_some_and(|n| n == name.as_str())).collect();
+                if hits.is_empty() {
+                    return;
+                }
+                // The binding has no remove: WebKit's own call, with the GList it takes (which it
+                // copies before returning).
+                use glib::translate::{IntoGlib, ToGlibPtr};
+                unsafe {
+                    let mut list: *mut glib::ffi::GList = std::ptr::null_mut();
+                    for d in &hits {
+                        let p: *mut wpe_webkit::ffi::WebKitWebsiteData = d.to_glib_none().0;
+                        list = glib::ffi::g_list_append(list, p as glib::ffi::gpointer);
+                    }
+                    let mp: *mut wpe_webkit::ffi::WebKitWebsiteDataManager = m.to_glib_none().0;
+                    wpe_webkit::ffi::webkit_website_data_manager_remove(mp, wk::WebsiteDataTypes::ALL.into_glib(), list, std::ptr::null_mut(), None, std::ptr::null_mut());
+                    glib::ffi::g_list_free(list);
+                }
+                let _ = tx;
+            });
+        }
         Cmd::Theme { ground, ink, ink3, accent, dark } => {
             // Pages see prefers-color-scheme follow the shell's light or dark.
             if let Some(st) = host.display.settings() {
@@ -1559,3 +1676,76 @@ const SELECT_WORD_JS: &str = r#"(() => {
   const s = getSelection();
   if (s && s.isCollapsed) { try { s.modify('move', 'backward', 'word'); s.modify('extend', 'forward', 'word'); } catch (e) {} }
 })()"#;
+
+// ── HTTPS-only ──────────────────────────────────────────────────────────
+
+/// On a plain-HTTP address (after the "#"), lets that site through for the rest of the session.
+const ALLOW_HTTP: &str = "#hs-allow-http";
+
+/// The host of an address, lower case, without its port.
+fn host_of(uri: &str) -> String {
+    let rest = uri.split_once("://").map(|x| x.1).unwrap_or(uri);
+    let hostport = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if hostport.starts_with('[') { hostport.split(']').next().map(|h| format!("{h}]")).unwrap_or_default() } else { hostport.rsplit_once(':').map(|x| x.0.to_string()).unwrap_or_else(|| hostport.to_string()) };
+    host.to_ascii_lowercase()
+}
+
+/// A machine on this network (or this one): HTTPS is not to be expected of it.
+pub fn is_local(host: &str) -> bool {
+    let h = host.trim_end_matches('.');
+    if h.is_empty() || h == "localhost" || !h.contains('.') && !h.starts_with('[') {
+        return true;
+    }
+    if [".localhost", ".local", ".lan", ".internal", ".home.arpa", ".test"].iter().any(|s| h.ends_with(s)) {
+        return true;
+    }
+    if h.starts_with("[::1]") || h.starts_with("[fe80") || h.starts_with("[fc") || h.starts_with("[fd") {
+        return true;
+    }
+    match h.split('.').map(|p| p.parse::<u8>()).collect::<Result<Vec<u8>, _>>() {
+        Ok(o) if o.len() == 4 => o[0] == 10 || o[0] == 127 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && (16..32).contains(&o[1])) || (o[0] == 169 && o[1] == 254),
+        _ => false,
+    }
+}
+
+/// The address to load, with HTTPS-only on: a plain-HTTP one on the internet goes over HTTPS (and is
+/// remembered, to offer it back if that fails).
+fn upgrade_for(host: &Host, id: u64, uri: &str) -> String {
+    if !host.prefs.borrow().https_only || !uri.starts_with("http://") || uri.contains(ALLOW_HTTP) {
+        return uri.to_string();
+    }
+    let h = host_of(uri);
+    if is_local(&h) || host.http_ok.borrow().contains(&h) {
+        return uri.to_string();
+    }
+    host.upgraded.borrow_mut().insert(id, uri.to_string());
+    if std::env::var("BROWSER_DEBUG").is_ok() {
+        eprintln!("https-only: {uri} upgraded");
+    }
+    format!("https://{}", &uri["http://".len()..])
+}
+
+/// The secure address this tab was upgraded to failed: a page saying so, with the plain one on offer.
+fn no_https_page(host: &Host, id: u64, uri: &str) -> Option<String> {
+    if std::env::var("BROWSER_DEBUG").is_ok() {
+        eprintln!("https-only: {uri} failed; upgraded from {:?}", host.upgraded.borrow().get(&id));
+    }
+    let plain = host.upgraded.borrow().get(&id).cloned()?;
+    if host_of(&plain) != host_of(uri) {
+        return None;
+    }
+    host.upgraded.borrow_mut().remove(&id);
+    let (ground, ink, ink3, accent) = &*host.theme.borrow();
+    let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let go = format!("{}{ALLOW_HTTP}", plain.split('#').next().unwrap_or(&plain)).replace('\'', "%27").replace('\\', "%5C");
+    Some(format!(
+        r#"<!doctype html><meta charset=utf-8><title>Not secure</title>
+<style>html,body{{height:100%;margin:0;background:{ground};color:{ink};font-family:Inter,system-ui,sans-serif}}
+body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:0 24px}}
+h1{{font-size:24px;font-weight:600;margin:0}}p{{margin:0;color:{ink3};max-width:540px;line-height:1.5}}code{{color:{ink};word-break:break-all}}
+button{{margin-top:14px;height:38px;padding:0 22px;border:0;border-radius:19px;background:{accent};color:{ground};font:inherit;font-weight:600;cursor:pointer}}</style>
+<h1>This site has no secure connection</h1><p>HTTPS-only is on, and <code>{h}</code> doesn't offer HTTPS. On the plain page, anyone on the network can see and change what you send and receive.</p>
+<button onclick="location.href='{go}'">Open the insecure page</button><p style="font-size:13px">It is let through for this site until the browser closes.</p>"#,
+        h = esc(&host_of(&plain)),
+    ))
+}

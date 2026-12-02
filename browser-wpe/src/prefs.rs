@@ -45,6 +45,14 @@ pub struct Prefs {
     pub spellcheck: bool,
     /// Spelling languages, as "en_US, de_DE"; empty: the system's.
     pub spell_langs: String,
+    /// Plain-HTTP addresses go over HTTPS (Privacy & data → Security).
+    pub https_only: bool,
+    pub webrtc: bool,
+    pub webgl: bool,
+    /// Each session starts with no cookies or site data (cleared as the browser opens).
+    pub fresh_start: bool,
+    /// The ad-block lists are fetched again by themselves every few days (off: only when asked).
+    pub lists_auto: bool,
     pub agent: u8,
     /// 0 accept all, 1 not from other sites, 2 none
     pub cookies: u8,
@@ -83,6 +91,11 @@ impl Default for Prefs {
             autoplay: false,
             spellcheck: true,
             spell_langs: String::new(),
+            https_only: false,
+            webrtc: true,
+            webgl: true,
+            fresh_start: false,
+            lists_auto: true,
             agent: 0,
             cookies: 1,
             tracking: true,
@@ -128,6 +141,11 @@ impl Prefs {
             autoplay: b("autoplay", d.autoplay),
             spellcheck: b("spellcheck", d.spellcheck),
             spell_langs: s("spellLangs", ""),
+            https_only: b("httpsOnly", d.https_only),
+            webrtc: b("webrtc", d.webrtc),
+            webgl: b("webgl", d.webgl),
+            fresh_start: b("freshStart", d.fresh_start),
+            lists_auto: b("listsAuto", d.lists_auto),
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
             tracking: b("tracking", d.tracking),
@@ -152,7 +170,7 @@ impl Prefs {
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
             "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
-            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
             "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
@@ -190,6 +208,9 @@ impl Prefs {
             autoplay: self.autoplay,
             spellcheck: self.spellcheck,
             spell_langs: spell_langs(&self.spell_langs),
+            https_only: self.https_only,
+            webrtc: self.webrtc,
+            webgl: self.webgl,
             user_agent: AGENTS[self.agent as usize].1.to_string(),
             cookies: self.cookies,
             tracking: self.tracking,

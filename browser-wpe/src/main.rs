@@ -248,6 +248,9 @@ struct Browser {
     /// Settings: what is chosen, whether the page is showing, and its text boxes.
     prefs: prefs::Prefs,
     settings_open: bool,
+    /// Settings' page: 0 General, 1 Privacy & data. What sites keep here, once asked for.
+    pub s_page: u8,
+    pub site_data: Option<Vec<(String, String, u64)>>,
     /// When a menu's backdrop last closed one: the click that follows must not open it again.
     scrim_closed: std::time::Instant,
     want_find: bool,
@@ -417,6 +420,8 @@ impl Browser {
         let me = Browser {
             prefs,
             settings_open: false,
+            s_page: 0,
+            site_data: None,
             scrim_closed: std::time::Instant::now() - Duration::from_secs(5),
             want_find: false,
             want_open_palette: false,
@@ -627,6 +632,10 @@ impl Browser {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        // Privacy & data → "Start each session signed out": before any page loads.
+        if self.prefs.fresh_start {
+            self.engine.send(Cmd::ClearData(0));
+        }
         self.send_note_sites();
         self.start_blocker(false);
         if std::env::var("BROWSER_SETTINGS").is_ok() {
@@ -1089,6 +1098,9 @@ impl Browser {
                 }
             }
             Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
+            Ev::SiteData(rows) => {
+                self.site_data = Some(rows);
+            }
             Ev::Spelling { id, misspelled, guesses } => {
                 if std::env::var("BROWSER_DEBUG").is_ok() {
                     eprintln!("spelling {id}: misspelled={misspelled} {guesses:?}");
@@ -1768,6 +1780,9 @@ impl Browser {
             return;
         }
         let engine = self.engine.clone();
+        // Refreshed by itself every five days, unless that is off (then only when asked, or when a
+        // list is missing).
+        let max_age = if force || self.prefs.lists_auto { Duration::from_secs(5 * 86400) } else { Duration::from_secs(u64::MAX / 4) };
         std::thread::spawn(move || {
             let dir = adblock::dir();
             let marker = dir.join("compiled");
@@ -1777,7 +1792,7 @@ impl Browser {
                     let _ = std::fs::remove_file(dir.join(format!("{i}.txt")));
                 }
             }
-            let (texts, changed) = adblock::fetch_lists(Duration::from_secs(5 * 86400));
+            let (texts, changed) = adblock::fetch_lists(max_age);
             if texts.is_empty() || (!changed && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
                 return;

@@ -189,14 +189,238 @@ impl Browser {
         cx.notify();
     }
 
+    /// Settings' title, Done, and the switch between its pages.
+    fn settings_header(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
+        let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
+        for (i, label) in ["General", "Privacy & data"].into_iter().enumerate() {
+            let on = self.s_page as usize == i;
+            let hid: SharedString = format!("s_page{i}").into();
+            let hid2 = hid.clone();
+            let over = self.hov(&hid);
+            tabs = tabs.child(
+                div().id(hid).h(px(28.0)).px(px(16.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                    .bg(if on { t.accent } else if over { t.sel } else { gpui::rgba(0) })
+                    .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if on { t.on_accent } else { t.ink })
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        b.s_page = i as u8;
+                        if i == 1 {
+                            b.engine.send(Cmd::ListSiteData);
+                        }
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        div().flex().flex_col().gap(px(14.0))
+            .child(div().flex().items_center().child(div().flex_1().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Settings")).child(done))
+            .child(div().flex().child(tabs))
+            .into_any_element()
+    }
+
+    /// A small label for something that stays on this computer.
+    fn s_local(&self, label: &str) -> gpui::AnyElement {
+        let t = self.theme;
+        div().h(px(24.0)).px(px(10.0)).rounded_full().flex().items_center().flex_none().bg(theme::mix(t.hover, t.accent, 0.18))
+            .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child(label.to_string()).into_any_element()
+    }
+
+    /// A pill with an id of its own (a list's rows each have one).
+    fn s_pill(&mut self, id: String, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
+        let t = self.theme;
+        let hid: SharedString = id.into();
+        let hid2 = hid.clone();
+        let over = self.hov(&hid);
+        div().id(hid).h(px(28.0)).px(px(13.0)).rounded_full().flex().items_center().flex_none().cursor(CursorStyle::PointingHand)
+            .bg(if over { t.sel } else { t.hover }).border_1().border_color(t.edge)
+            .text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink)
+            .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| act(b, cx)))
+            .child(label.to_string())
+            .into_any_element()
+    }
+
+    /// Privacy & data: where anything goes besides the sites you visit, tracking and cookies, security,
+    /// what sites keep here, and the browser's own data (filter lists, passwords).
+    pub fn privacy_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let p = self.prefs.clone();
+        let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
+        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+
+        // Where your data goes.
+        let search_host = web::split_uri(&p.search_template()).0;
+        let lists_when = std::fs::metadata(crate::adblock::dir().join("0.txt")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| crate::history::day_label(d.as_secs()));
+        let lists_note = if !p.blocker {
+            "Not fetched: ad and tracker blocking is off".to_string()
+        } else {
+            format!(
+                "From ublockorigin.github.io, {}{}",
+                if p.lists_auto { "refreshed every 5 days" } else { "only when you press Update lists now" },
+                lists_when.map(|w| format!(" · last fetched {}", w.to_lowercase())).unwrap_or_default()
+            )
+        };
+        let lists_auto = self.s_switch("lists_auto", p.lists_auto, cx, |p, on| p.lists_auto = on);
+        let rows = vec![
+            self.s_row("The websites you visit", "Pages, and what they load. Everything below is all the browser sends or keeps besides", self.s_local("Only what you open")),
+            self.s_row("Searching from the address field", &format!("What you type there that isn't an address goes to {} ({search_host}). Choose the engine under General → Search", p.search_name()), self.s_local(&p.search_name())),
+            self.s_row("Ad and tracker filter lists", &lists_note, lists_auto),
+            self.s_row("Address suggestions", "From your history and bookmarks. Nothing you type is sent anywhere while you type", self.s_local("On this computer")),
+            self.s_row("Site icons", "Taken from the pages you open, never asked of another server", self.s_local("On this computer")),
+            self.s_row("Spelling", "Checked against dictionaries on this computer", self.s_local("On this computer")),
+            self.s_row("Passwords", "In your login keyring, behind your face or password", self.s_local("On this computer")),
+            self.s_row("Media controls and notifications", "Shown by the desktop, through this computer only", self.s_local("On this computer")),
+            self.s_row("Nothing else", "No usage statistics, crash reports, update checks or sync. The browser has no account and no server of its own", self.s_local("None")),
+        ];
+        page = page.child(self.s_section("Where your data goes", rows));
+
+        // Tracking and cookies.
+        let cookies = self.s_choice("p_cookies", &pills(&["Allow all", "Not from other sites", "Block all"], p.cookies as usize), cx, |p, i| p.cookies = i as u8);
+        let track = self.s_switch("track", p.tracking, cx, |p, on| p.tracking = on);
+        let fresh = self.s_switch("fresh", p.fresh_start, cx, |p, on| p.fresh_start = on);
+        page = page.child(self.s_section("Tracking and cookies", vec![
+            self.s_row("Cookies", "Sites use them to keep you signed in. \"Not from other sites\" stops most tracking across sites", cookies),
+            self.s_row("Prevent cross-site tracking", "Limits what sites that follow you around can learn, and removes their data after a while", track),
+            self.s_row("Start each session signed out", "Cookies and site data are cleared every time the browser opens", fresh),
+        ]));
+
+        // Security.
+        let https = self.s_switch("https_only", p.https_only, cx, |p, on| p.https_only = on);
+        let rtc = self.s_switch("webrtc", p.webrtc, cx, |p, on| p.webrtc = on);
+        let gl = self.s_switch("webgl", p.webgl, cx, |p, on| p.webgl = on);
+        page = page.child(self.s_section("Security", vec![
+            self.s_row("HTTPS-only", "Plain HTTP addresses are opened over HTTPS. A site without it says so and offers the insecure page. A link to one sends its address unencrypted once before it is upgraded", https),
+            self.s_row("Video and voice calls in pages (WebRTC)", "Needed by meeting sites. Off: they can't call, and can't use it to find out about your network", rtc),
+            self.s_row("3D graphics (WebGL)", "Needed by maps and games. Off: one more way of telling browsers apart is gone", gl),
+        ]));
+
+        // What sites keep here.
+        let mut stored: Els = vec![];
+        match self.site_data.clone() {
+            None => stored.push(self.s_row("Looking…", "", div().into_any_element())),
+            Some(rows) if rows.is_empty() => stored.push(self.s_row("Nothing is stored", "No site has cookies, stored data or files kept here", div().into_any_element())),
+            Some(rows) => {
+                let total: u64 = rows.iter().map(|r| r.2).sum();
+                let all = self.s_pill("sd_all".into(), "Remove all", cx, |b, cx| {
+                    b.engine.send(Cmd::ClearData(2));
+                    b.site_data = Some(vec![]);
+                    b.say("Every site's data removed", cx);
+                });
+                stored.push(self.s_row(&format!("{} sites", rows.len()), &format!("{} in all. Removing a site's data signs you out of it", crate::downloads::size(total)), all));
+                for (i, (name, kinds, bytes)) in rows.into_iter().enumerate() {
+                    let n2 = name.clone();
+                    let rm = self.s_pill(format!("sd_rm{i}"), "Remove", cx, move |b, cx| {
+                        b.engine.send(Cmd::RemoveSiteData(n2.clone()));
+                        if let Some(list) = b.site_data.as_mut() {
+                            list.retain(|r| r.0 != n2);
+                        }
+                        cx.notify();
+                    });
+                    let note = if bytes > 0 { format!("{kinds} · {}", crate::downloads::size(bytes)) } else { kinds };
+                    stored.push(self.s_row(&name, &note, rm));
+                }
+            }
+        }
+        page = page.child(self.s_section("Stored by websites", stored));
+
+        // What sites may use.
+        let mut perms: Els = vec![];
+        let decided = self.sites.all();
+        if decided.is_empty() {
+            perms.push(self.s_row("No site has asked yet", "Location, notifications, the camera and microphone: a site asks first, and what you answer is kept here", div().into_any_element()));
+        }
+        for (i, (host, kinds)) in decided.into_iter().enumerate() {
+            let words: Vec<String> = kinds.iter().map(|(k, a)| {
+                let name = crate::sites::KINDS.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(k.as_str());
+                format!("{name}: {}", if *a { "allowed" } else { "blocked" })
+            }).collect();
+            let h2 = host.clone();
+            let ks: Vec<String> = kinds.iter().map(|(k, _)| k.clone()).collect();
+            let reset = self.s_pill(format!("perm_rm{i}"), "Ask again", cx, move |b, cx| {
+                for k in &ks {
+                    b.sites.set(&h2, k, None);
+                }
+                b.send_note_sites();
+                cx.notify();
+            });
+            perms.push(self.s_row(&host, &words.join(" · "), reset));
+        }
+        page = page.child(self.s_section("Site permissions", perms));
+
+        // Clearing what the browser keeps.
+        let c_hist = self.s_button("c_hist", "Clear history", cx, |b, cx| {
+            b.history.clear();
+            crate::save_history(&b.history);
+            b.say("History cleared", cx);
+        });
+        let c_cook = self.s_button("c_cook", "Clear cookies and site data", cx, |b, cx| {
+            b.engine.send(Cmd::ClearData(0));
+            b.site_data = None;
+            b.engine.send(Cmd::ListSiteData);
+            b.say("Cookies and site data cleared", cx);
+        });
+        let c_cache = self.s_button("c_cache", "Clear cached files", cx, |b, cx| {
+            b.engine.send(Cmd::ClearData(1));
+            b.say("Cached files cleared", cx);
+        });
+        page = page.child(self.s_section("Clear", vec![
+            self.s_row("History", "Pages you have visited, for suggestions", c_hist),
+            self.s_row("Cookies and site data", "You will be signed out of sites", c_cook),
+            self.s_row("Cached files", "Pictures and scripts kept to load pages faster", c_cache),
+        ]));
+
+        // Content blocking.
+        let blk = self.s_switch("blk", p.blocker, cx, |p, on| p.blocker = on);
+        let upd = self.s_button("blk_upd", "Update lists now", cx, |b, cx| {
+            b.start_blocker(true);
+            b.blocker_asked_reload = true;
+            b.say("Updating the filter lists…", cx);
+        });
+        let rules = std::fs::read_to_string(crate::adblock::dir().join("compiled")).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let note = match (&rules, self.blocker_note.is_empty()) {
+            (Some(n), _) => format!("{n} rules from uBlock Origin's lists, EasyList and EasyPrivacy; refreshed every 5 days"),
+            (None, _) => "Lists are downloaded the first time it is on".to_string(),
+        };
+        page = page.child(self.s_section("Content blocking", vec![
+            self.s_row("Block ads and trackers", "Stops advertising and tracking requests, and hides ad boxes. Takes effect on the next page load", blk),
+            self.s_row("Filter lists", &note, upd),
+        ]));
+
+        // Passwords.
+        let pw_save = self.s_switch("pw_save", p.pw_save, cx, |p, on| p.pw_save = on);
+        let pw_fill = self.s_switch("pw_fill", p.pw_fill, cx, |p, on| p.pw_fill = on);
+        let pw_lock = self.s_switch("pw_lock", p.pw_lock, cx, |p, on| p.pw_lock = on);
+        let pw_manage = self.s_button("pw_manage", "Passwords…", cx, |b, cx| b.pw_need(crate::passwords_ui::PwAction::Manager, cx));
+        let lock_note = if crate::passwords::face_available() { "Your face first, or your login password if it isn't recognised. Asked again after five minutes" } else { "Your login password. (Face unlock isn't set up on this computer.) Asked again after five minutes" };
+        page = page.child(self.s_section("Passwords", vec![
+            self.s_row("Offer to save passwords", "Kept in your login keyring, not in a file of the browser's", pw_save),
+            self.s_row("Fill in saved logins", "On a site you have a login for", pw_fill),
+            self.s_row("Ask before using them", lock_note, pw_lock),
+            self.s_row("Saved passwords", "See, copy, add or delete them", pw_manage),
+        ]));
+
+
+        let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
+        div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude().child(page.mx_auto().flex_none()).into_any_element()
+    }
+
     pub fn settings_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let p = self.prefs.clone();
         let pills = |labels: &[&str], at: usize| -> Vec<(String, bool)> { labels.iter().enumerate().map(|(i, l)| (l.to_string(), i == at)).collect() };
 
-        let done = self.s_button("s_done", "Done", cx, |b, cx| b.done(cx));
-        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0))
-            .child(div().flex().items_center().child(div().flex_1().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Settings")).child(done));
+        if self.s_page == 1 {
+            return self.privacy_view(cx);
+        }
+        let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
 
         // Browser style.
         let cards = self.style_cards(cx);
@@ -257,60 +481,6 @@ impl Browser {
             self.s_row("Websites look", "Sites that offer a dark and a light design follow this", theme_c),
             self.s_row("Page zoom", "For pages you open from now on; Ctrl + and − change one tab", zoom),
             self.s_row("Smallest text", "Text smaller than this is made larger", minf),
-        ]));
-
-        // Privacy.
-        let cookies = self.s_choice("p_cookies", &pills(&["Allow all", "Not from other sites", "Block all"], p.cookies as usize), cx, |p, i| p.cookies = i as u8);
-        let track = self.s_switch("track", p.tracking, cx, |p, on| p.tracking = on);
-        let c_hist = self.s_button("c_hist", "Clear history", cx, |b, cx| {
-            b.history.clear();
-            crate::save_history(&b.history);
-            b.say("History cleared", cx);
-        });
-        let c_cook = self.s_button("c_cook", "Clear cookies and site data", cx, |b, cx| {
-            b.engine.send(Cmd::ClearData(0));
-            b.say("Cookies and site data cleared", cx);
-        });
-        let c_cache = self.s_button("c_cache", "Clear cached files", cx, |b, cx| {
-            b.engine.send(Cmd::ClearData(1));
-            b.say("Cached files cleared", cx);
-        });
-        page = page.child(self.s_section("Privacy", vec![
-            self.s_row("Cookies", "Sites use them to keep you signed in", cookies),
-            self.s_row("Prevent cross-site tracking", "Limits what sites that follow you around can learn", track),
-            self.s_row("History", "Pages you have visited, for suggestions", c_hist),
-            self.s_row("Cookies and site data", "You will be signed out of sites", c_cook),
-            self.s_row("Cached files", "Pictures and scripts kept to load pages faster", c_cache),
-        ]));
-
-        // Content blocking.
-        let blk = self.s_switch("blk", p.blocker, cx, |p, on| p.blocker = on);
-        let upd = self.s_button("blk_upd", "Update lists now", cx, |b, cx| {
-            b.start_blocker(true);
-            b.blocker_asked_reload = true;
-            b.say("Updating the filter lists…", cx);
-        });
-        let rules = std::fs::read_to_string(crate::adblock::dir().join("compiled")).ok().and_then(|t| t.trim().parse::<usize>().ok());
-        let note = match (&rules, self.blocker_note.is_empty()) {
-            (Some(n), _) => format!("{n} rules from uBlock Origin's lists, EasyList and EasyPrivacy; refreshed every 5 days"),
-            (None, _) => "Lists are downloaded the first time it is on".to_string(),
-        };
-        page = page.child(self.s_section("Content blocking", vec![
-            self.s_row("Block ads and trackers", "Stops advertising and tracking requests, and hides ad boxes. Takes effect on the next page load", blk),
-            self.s_row("Filter lists", &note, upd),
-        ]));
-
-        // Passwords.
-        let pw_save = self.s_switch("pw_save", p.pw_save, cx, |p, on| p.pw_save = on);
-        let pw_fill = self.s_switch("pw_fill", p.pw_fill, cx, |p, on| p.pw_fill = on);
-        let pw_lock = self.s_switch("pw_lock", p.pw_lock, cx, |p, on| p.pw_lock = on);
-        let pw_manage = self.s_button("pw_manage", "Passwords…", cx, |b, cx| b.pw_need(crate::passwords_ui::PwAction::Manager, cx));
-        let lock_note = if crate::passwords::face_available() { "Your face first, or your login password if it isn't recognised. Asked again after five minutes" } else { "Your login password. (Face unlock isn't set up on this computer.) Asked again after five minutes" };
-        page = page.child(self.s_section("Passwords", vec![
-            self.s_row("Offer to save passwords", "Kept in your login keyring, not in a file of the browser's", pw_save),
-            self.s_row("Fill in saved logins", "On a site you have a login for", pw_fill),
-            self.s_row("Ask before using them", lock_note, pw_lock),
-            self.s_row("Saved passwords", "See, copy, add or delete them", pw_manage),
         ]));
 
         // Websites.

@@ -34,6 +34,11 @@ impl Sites {
         s
     }
 
+    /// Every site with a decision, and its decisions (kind, allowed).
+    pub fn all(&self) -> Vec<(String, Vec<(String, bool)>)> {
+        self.map.iter().map(|(h, m)| (h.clone(), m.iter().map(|(k, a)| (k.clone(), *a)).collect())).collect()
+    }
+
     /// The sites decided one way for a kind: allowed (true) or blocked (false).
     pub fn hosts(&self, kind: &str, allow: bool) -> Vec<String> {
         self.map.iter().filter(|(_, m)| m.get(kind) == Some(&allow)).map(|(h, _)| h.clone()).collect()
