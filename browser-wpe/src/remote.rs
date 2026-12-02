@@ -17,6 +17,8 @@ pub struct Ask {
     /// Addresses as given: web addresses, file:// ones, or plain paths turned into file:// ones.
     pub urls: Vec<String>,
     pub private: bool,
+    /// In a window of its own.
+    pub new_window: bool,
 }
 
 impl Ask {
@@ -26,8 +28,8 @@ impl Ask {
         for a in args {
             match a.as_str() {
                 "--private-window" | "--private" | "--incognito" => ask.private = true,
-                // There is one window: a new one is a new tab in it.
-                "--new-window" | "--new-tab" | "--" | "" => {}
+                "--new-window" => ask.new_window = true,
+                "--new-tab" | "--" | "" => {}
                 s if s.starts_with('-') => {}
                 s => ask.urls.push(to_url(s, cwd)),
             }
@@ -35,12 +37,13 @@ impl Ask {
         ask
     }
     fn to_json(&self) -> Value {
-        json!({ "urls": self.urls, "private": self.private })
+        json!({ "urls": self.urls, "private": self.private, "newWindow": self.new_window })
     }
     fn from_json(v: &Value) -> Ask {
         Ask {
             urls: v["urls"].as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             private: v["private"] == true,
+            new_window: v["newWindow"] == true,
         }
     }
 }

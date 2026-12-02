@@ -5,6 +5,7 @@ use crate::{downloads, icons, quick, with_alpha, Browser, BAR_H};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, SharedString};
 use std::time::Duration;
 
+#[derive(Clone)]
 pub struct Dl {
     pub id: u64,
     pub name: String,

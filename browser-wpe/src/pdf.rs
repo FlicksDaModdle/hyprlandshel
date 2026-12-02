@@ -170,8 +170,7 @@ impl Browser {
         let t = self.theme;
         // The origin tab shows nothing of use when it was a blank or new tab that went straight to the file.
         let replace = self.tabs.iter().find(|x| x.id == origin).is_some_and(|x| !x.internal && (x.uri.is_empty() || x.uri == "about:blank" || x.uri == uri || crate::web::is_newtab(&x.uri)));
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = crate::windows::next_tab_id();
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let name = match name.split_once('-') { Some((d, n)) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => n.to_string(), _ => name };
         let at = self.tabs.iter().position(|x| x.id == origin).map(|i| i + 1).unwrap_or(self.tabs.len());

@@ -306,6 +306,22 @@ pub enum Ev {
     Crashed(u64),
 }
 
+impl Ev {
+    /// The tab this is about, if it is about one (a popup: the tab that opened it).
+    pub fn tab(&self) -> Option<u64> {
+        use Ev::*;
+        Some(match self {
+            Frame(id) | Title(id, _) | Uri(id, _) | SelectClosed(id) | CloseRequest(id) | Fullscreen(id, _) | Crashed(id) => *id,
+            Popup { opener, .. } => *opener,
+            PdfReady { origin, .. } => *origin,
+            Loading { id, .. } | Nav { id, .. } | Hover { id, .. } | Capture { id, .. } | CaptureFailed { id } | Audio { id, .. } | PwSeen { id, .. } | PwSubmit { id, .. }
+            | Spelling { id, .. } | Media { id, .. } | Notify { id, .. } | Select { id, .. } | SiteInfo { id, .. } | SiteCookies { id, .. } | Reader { id, .. }
+            | Favicon { id, .. } | Found { id, .. } | Permission { id, .. } | Dialog { id, .. } => *id,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct Engine {
     tx: UnboundedSender<Cmd>,

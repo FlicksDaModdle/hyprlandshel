@@ -25,6 +25,7 @@ mod tabs_ui;
 mod groups;
 mod sites;
 mod web;
+mod windows;
 
 use engine::{Cmd, Engine, Ev, SelectItem};
 use futures::StreamExt;
@@ -203,7 +204,12 @@ struct Browser {
     engine: Engine,
     tabs: Vec<Tab>,
     current: u64,
-    next_id: u64,
+    /// This window's number (see windows.rs), whether it is the first one, and whether it was in front.
+    wid: u64,
+    primary: bool,
+    was_active: bool,
+    /// When this window last read what all windows share.
+    synced_at: u64,
     /// Tabs closed, newest last: address, title, when.
     closed: Vec<(String, String, u64)>,
     /// The overview of every tab, with its search.
@@ -465,7 +471,7 @@ impl Browser {
         let pw_search = mk(cx, "Search passwords");
         let dl_search = mk(cx, "Search downloads");
         let bm_new_folder = mk(cx, "Folder name");
-        let (engine, rx) = engine::start();
+        let engine = windows::engine(cx);
         let me = Browser {
             prefs,
             settings_open: false,
@@ -546,7 +552,10 @@ impl Browser {
             engine: engine.clone(),
             tabs: vec![],
             current: 0,
-            next_id: 1,
+            wid: windows::next_win_id(),
+            primary: false,
+            was_active: false,
+            synced_at: now_secs(),
             closed: vec![],
             ov_open: false,
             groups: vec![],
@@ -613,16 +622,6 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             while let Some(ask) = media_rx.next().await {
                 if this.update(cx, |b: &mut Browser, cx| b.media_ask(ask, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            let mut rx = rx;
-            while let Some(ev) = rx.next().await {
-                let alive = this.update(cx, |b: &mut Browser, cx| b.on_event(ev, cx));
-                if alive.is_err() {
                     break;
                 }
             }
@@ -720,6 +719,8 @@ impl Browser {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        let init = windows::take_pending().unwrap_or(windows::Init::First);
+        self.primary = matches!(init, windows::Init::First);
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
         // Tests: a drop, made up (HS_TEST_DROP="x,y,path|path…"; with BROWSER_DEBUG only).
         if let (Ok(spec), Ok(_)) = (std::env::var("HS_TEST_DROP"), std::env::var("BROWSER_DEBUG")) {
@@ -734,11 +735,13 @@ impl Browser {
             .detach();
         }
         // Privacy & data → "Start each session signed out": before any page loads.
-        if self.prefs.fresh_start {
+        if self.prefs.fresh_start && self.primary {
             self.engine.send(Cmd::ClearData(0));
         }
         self.send_note_sites();
-        self.start_blocker(false);
+        if self.primary {
+            self.start_blocker(false);
+        }
         if std::env::var("BROWSER_SETTINGS").is_ok() {
             self.open_settings_tab(cx);
         }
@@ -806,15 +809,36 @@ impl Browser {
             }
         })
         .detach();
+        let first = match init {
+            windows::Init::First => true,
+            windows::Init::Restore(v) => {
+                self.restore_window(&v, cx);
+                false
+            }
+            windows::Init::Fresh(urls, private) => {
+                if urls.is_empty() {
+                    self.new_tab_in(None, private, cx);
+                    self.want_open_palette = true;
+                }
+                for u in urls {
+                    self.new_tab_in(Some(u), private, cx);
+                }
+                false
+            }
+            windows::Init::Adopt(tabs) => {
+                let pick = tabs.last().map(|t| t.id).unwrap_or(0);
+                self.tabs.extend(tabs);
+                self.select(pick, cx);
+                self.save();
+                false
+            }
+        };
+        if !first {
+            return;
+        }
         // What was open (pins first), or one new tab.
         let saved: Option<serde_json::Value> = std::fs::read_to_string(session_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let entries: Vec<(String, bool, String, Option<u32>)> = saved
-            .as_ref()
-            .and_then(|v| v["tabs"].as_array())
-            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new(), None)) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string(), u["group"].as_u64().map(|g| g as u32))) }).collect())
-            .unwrap_or_default();
-        let saved_groups = saved.as_ref().map(|v| groups::groups_from(&v["groups"])).unwrap_or_default();
-        let current_url = saved.as_ref().and_then(|v| v["current"].as_str()).map(str::to_string);
+        let has_tabs = saved.as_ref().and_then(|v| v["tabs"].as_array()).is_some_and(|a| !a.is_empty());
         // Started to open something (a link from another app): that instead of the home page or an empty tab.
         let asked = START.get().is_some_and(|a| !a.urls.is_empty());
         if let Ok(u) = std::env::var("BROWSER_START") {
@@ -824,22 +848,20 @@ impl Browser {
                 let home = web::normalize(self.prefs.homepage.trim());
                 self.new_tab(Some(home), cx);
             }
-        } else if self.prefs.on_start == 2 || entries.is_empty() {
+        } else if self.prefs.on_start == 2 || !has_tabs {
             if !asked {
                 self.new_tab(None, cx);
             }
-        } else {
-            // Every tab is listed; only the one you were on starts.
-            self.groups = saved_groups;
-            for (u, pinned, title, group) in entries {
-                self.lazy_tab(u, title, pinned);
-                if let Some(t) = self.tabs.last_mut() {
-                    t.group = group.filter(|g| self.groups.iter().any(|x| x.id == *g));
-                }
+        } else if let Some(v) = saved {
+            // The first window here; the others of last time in windows of their own.
+            let wins: Vec<serde_json::Value> = v["windows"].as_array().cloned().unwrap_or_default();
+            match wins.first() {
+                Some(w0) => self.restore_window(w0, cx),
+                None => self.restore_window(&v, cx),
             }
-            self.normalize_groups();
-            let pick = self.tabs.iter().find(|t| Some(&t.uri) == current_url.as_ref()).or_else(|| self.tabs.last()).map(|t| t.id).unwrap_or(0);
-            self.select(pick, cx);
+            for w in wins.into_iter().skip(1) {
+                cx.defer(move |cx| windows::open(windows::Init::Restore(w), cx));
+            }
         }
         // What it was started to open (a link from another app): tabs of their own, after the session's.
         if let Some(ask) = START.get().cloned() {
@@ -858,6 +880,178 @@ impl Browser {
             })
             .detach();
         }
+    }
+
+    /// A window's tabs from last time: every tab listed, only the one you were on started.
+    fn restore_window(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) {
+        let entries: Vec<(String, bool, String, Option<u32>)> = v["tabs"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|u| if let Some(s) = u.as_str() { Some((s.to_string(), false, String::new(), None)) } else { Some((u["url"].as_str()?.to_string(), u["pinned"].as_bool().unwrap_or(false), u["title"].as_str().unwrap_or("").to_string(), u["group"].as_u64().map(|g| g as u32))) }).collect())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            self.new_tab(None, cx);
+            return;
+        }
+        let current_url = v["current"].as_str().map(str::to_string);
+        self.groups = groups::groups_from(&v["groups"]);
+        for (u, pinned, title, group) in entries {
+            self.lazy_tab(u, title, pinned);
+            if let Some(t) = self.tabs.last_mut() {
+                t.group = group.filter(|g| self.groups.iter().any(|x| x.id == *g));
+            }
+        }
+        self.normalize_groups();
+        let pick = self.tabs.iter().find(|t| Some(&t.uri) == current_url.as_ref()).or_else(|| self.tabs.last()).map(|t| t.id).unwrap_or(0);
+        self.select(pick, cx);
+    }
+
+    /// Whether this tab (or docked inspector) is in this window.
+    fn owns(&self, id: u64) -> bool {
+        self.tabs.iter().any(|t| t.id == id) || self.dock.as_ref().is_some_and(|d| d.id == id)
+    }
+
+    /// What to call this window, among the others: the page it shows.
+    fn window_name(&self) -> String {
+        let t = self.tabs.iter().find(|t| t.id == self.current);
+        let n = self.tabs.len();
+        let title = t.map(|t| if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() }).unwrap_or_default();
+        let title: String = if title.chars().count() > 34 { format!("{}…", title.chars().take(33).collect::<String>()) } else { title };
+        if n > 1 { format!("{title} (+{})", n - 1) } else { title }
+    }
+
+    /// This window comes to the front: the one that was there writes out what all windows share, and
+    /// this one reads it (keeping what its own pages added to the history meanwhile).
+    fn activated(&mut self, cx: &mut Context<Self>) {
+        let prev = windows::active();
+        if prev != self.wid {
+            if let Some(w) = windows::get(prev) {
+                let _ = w.update(cx, |b, _cx| b.sync_out());
+            }
+        }
+        windows::set_active(self.wid);
+        if windows::count() < 2 || prev == self.wid {
+            return;
+        }
+        let since = self.synced_at;
+        let mine: Vec<(String, String, u64)> = self.history.iter().filter(|h| h.2 > since).cloned().collect();
+        self.history = load_history();
+        for h in mine {
+            if !self.history.iter().any(|x| x.0 == h.0 && x.2 == h.2) {
+                self.history.push(h);
+            }
+        }
+        self.history.sort_by_key(|h| h.2);
+        self.bookmarks = bookmarks::Bookmarks::load();
+        self.prefs = prefs::Prefs::load();
+        self.keymap = keys::Keymap::load();
+        self.saved_groups = groups::load_saved();
+        let running: Vec<downloads::Dl> = self.downloads.iter().filter(|d| d.state == 0).cloned().collect();
+        self.downloads = downloads::load();
+        for d in running {
+            match self.downloads.iter_mut().find(|x| x.id == d.id) {
+                Some(x) => *x = d,
+                None => self.downloads.push(d),
+            }
+        }
+        self.synced_at = now_secs();
+        cx.notify();
+    }
+
+    /// What all windows share, written out (by the window that was in front).
+    fn sync_out(&mut self) {
+        save_history(&self.history);
+        downloads::save(&self.downloads);
+        self.save();
+        self.synced_at = now_secs();
+    }
+
+    /// This window closed by itself, the others staying; with the last one, the browser goes.
+    fn window_closing(&mut self, cx: &mut Context<Self>) {
+        if windows::count() > 1 {
+            self.close_window_only(cx);
+        } else {
+            self.save();
+            save_history(&self.history);
+            let _ = std::fs::remove_file(remote::socket_path());
+            exit_soon(cx.background_executor());
+        }
+    }
+
+    fn close_window_only(&mut self, _cx: &mut Context<Self>) {
+        if windows::active() == self.wid {
+            save_history(&self.history);
+            downloads::save(&self.downloads);
+        }
+        for t in &self.tabs {
+            if !t.lazy && !t.internal {
+                self.engine.send(Cmd::Close(t.id));
+            }
+        }
+        self.tabs.clear();
+        windows::unregister(self.wid);
+        windows::rewrite_session();
+    }
+
+    /// The window's own close button (or its last tab closed): this window; the last one, the browser.
+    fn close_window(&mut self, cx: &mut Context<Self>) {
+        if windows::count() < 2 {
+            return self.close_and_quit(cx);
+        }
+        self.close_window_only(cx);
+        let win = self.win;
+        cx.defer(move |cx| {
+            let _ = win.update(cx, |_, w, _| w.remove_window());
+        });
+    }
+
+    /// A new window: an empty tab in it.
+    fn new_window(&mut self, cx: &mut Context<Self>) {
+        self.sync_out();
+        cx.defer(|cx| windows::open(windows::Init::Fresh(vec![], false), cx));
+    }
+
+    /// A tab taken out of this window: into another (`to`), or into a window of its own. It keeps
+    /// running as it was.
+    fn move_tab(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if to.is_none() && self.tabs.len() == 1 {
+            return;
+        }
+        let mut tab = self.tabs.remove(ix);
+        tab.group = None;
+        tab.pinned = false;
+        if self.finding && self.find_tab == id {
+            self.finding = false;
+        }
+        self.normalize_groups();
+        if self.current == id {
+            let next = self.tabs.get(ix).or_else(|| self.tabs.get(ix.saturating_sub(1))).map(|t| t.id);
+            if let Some(n) = next {
+                self.select(n, cx);
+            }
+        }
+        self.sync_out();
+        let empty = self.tabs.is_empty();
+        match to.and_then(|w| w.upgrade()) {
+            Some(w) => {
+                w.update(cx, |b, cx| {
+                    b.tabs.push(tab);
+                    b.select(id, cx);
+                    b.save();
+                    let win = b.win;
+                    cx.defer(move |cx| {
+                        let _ = win.update(cx, |_, w, _| w.activate_window());
+                    });
+                });
+            }
+            None => {
+                cx.defer(move |cx| windows::open(windows::Init::Adopt(vec![tab]), cx));
+            }
+        }
+        if empty {
+            self.close_window(cx);
+        }
+        cx.notify();
     }
 
     /// The desktop about a page's notification: a click brings its tab forward and tells the page;
@@ -927,6 +1121,12 @@ impl Browser {
     /// Links from elsewhere, each in a tab of its own (a private one when asked); with none, a new tab.
     /// The window comes forward.
     fn open_ask(&mut self, ask: remote::Ask, cx: &mut Context<Self>) {
+        if ask.new_window && !self.tabs.is_empty() {
+            let urls: Vec<String> = ask.urls.iter().map(|u| if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") { u.clone() } else { web::normalize(u) }).collect();
+            let private = ask.private;
+            cx.defer(move |cx| windows::open(windows::Init::Fresh(urls, private), cx));
+            return;
+        }
         if ask.urls.is_empty() {
             self.new_tab_in(None, ask.private, cx);
         }
@@ -945,8 +1145,7 @@ impl Browser {
 
     /// A tab from last time: named and listed, but nothing of it runs until it is first shown.
     fn lazy_tab(&mut self, url: String, title: String, pinned: bool) {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = windows::next_tab_id();
         self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned, crashed: false, lazy: true, image_uri: None, selection: false, title, uri: url, loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
     }
 
@@ -977,8 +1176,7 @@ impl Browser {
             self.select(id, cx);
             return;
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = windows::next_tab_id();
         self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
         self.select(id, cx);
     }
@@ -993,8 +1191,7 @@ impl Browser {
             return;
         }
         let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = windows::next_tab_id();
         self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None });
         self.select(id, cx);
     }
@@ -1008,8 +1205,7 @@ impl Browser {
         if let Some(u) = url.as_ref().filter(|u| u.starts_with("javascript:")) {
             return self.run_bookmarklet(&u.clone(), cx);
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = windows::next_tab_id();
         let b = self.page_bounds.get();
         let (w, h) = if f32::from(b.size.width) > 100.0 { (f32::from(b.size.width) as i32, f32::from(b.size.height) as i32) } else { (1000, 700) };
         // A new tab with no address: the home page if that is what Settings says, else the start page or nothing.
@@ -1105,7 +1301,7 @@ impl Browser {
         }
         self.engine.send(Cmd::Close(id));
         if self.tabs.is_empty() {
-            self.close_and_quit(cx);
+            self.close_window(cx);
             return;
         }
         if self.current == id {
@@ -1143,16 +1339,18 @@ impl Browser {
     fn save(&self) {
         let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !t.internal && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title, "group": t.group })).collect();
         let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
-        if let Some(d) = session_path().parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(session_path(), serde_json::json!({ "tabs": tabs, "current": current, "groups": groups::groups_json(&self.groups) }).to_string());
+        windows::save_session(self.wid, serde_json::json!({ "tabs": tabs, "current": current, "groups": groups::groups_json(&self.groups) }));
     }
 
     /// Closing as the person sees it: what is kept is written, the window goes off the screen at once,
     /// and the process ends a moment later (the system takes a second or two to take a process with
     /// pages open apart, which the window used to wait out).
     fn close_and_quit(&mut self, cx: &mut Context<Self>) {
+        for (k, w) in windows::all() {
+            if k != self.wid {
+                let _ = w.update(cx, |b, _cx| b.save());
+            }
+        }
         self.save();
         save_history(&self.history);
         for w in cx.windows() {
@@ -2241,8 +2439,7 @@ impl Browser {
             self.say("Couldn't reach the inspector for this page", cx);
             return;
         };
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = windows::next_tab_id();
         let b = self.page_bounds.get();
         let w = if f32::from(b.size.width) > 100.0 { f32::from(b.size.width) as i32 } else { 1000 };
         self.engine.send(Cmd::New { id, url: Some(url), w, h: self.dock_h as i32, scale: 1.0, private: false });
@@ -2301,7 +2498,7 @@ impl Browser {
         div().flex().items_center().gap(px(2.0))
             .child(self.tool("t_min", "minus", true, false, false, cx, |_b, w, _c| w.minimize_window()))
             .child(self.tool("t_max", "square", true, false, false, cx, |_b, w, _c| w.zoom_window()))
-            .child(self.tool("t_close", "x", true, true, false, cx, |b, _w, c| b.close_and_quit(c)))
+            .child(self.tool("t_close", "x", true, true, false, cx, |b, _w, c| b.close_window(c)))
             .into_any_element()
     }
 
@@ -3155,6 +3352,7 @@ impl Browser {
         let items: Vec<It> = vec![
             It::Row("newTab", "New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("shield", "New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
+            It::Row("layout", "New window".into(), self.keymap.hint("new_window"), Box::new(|b, cx| b.new_window(cx))),
             It::Row("refresh", "Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| b.reopen_closed(cx))),
             It::Row("grid", "All tabs".into(), self.keymap.hint("tab_overview"), Box::new(|b, cx| b.open_overview(cx))),
             It::Row("key", "Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
@@ -3335,6 +3533,7 @@ impl Browser {
     fn run_action(&mut self, act: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.current;
         match act {
+            "new_window" => self.new_window(cx),
             "new_tab" => {
                 self.new_tab(None, cx);
                 self.open_palette("", window, cx);
@@ -3615,6 +3814,13 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let moving = self.springs.step();
         self.tab_bounds.borrow_mut().clear();
+        let in_front = window.is_window_active();
+        if in_front != self.was_active {
+            self.was_active = in_front;
+            if in_front {
+                self.activated(cx);
+            }
+        }
         let t = self.theme;
         window.set_window_title("Hyprshell Browser");
         let vp = window.viewport_size();
@@ -4050,6 +4256,14 @@ impl Render for Browser {
                 (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
                 ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
             ];
+            let mut rows = rows;
+            // Into a window of its own, or one of the others.
+            if self.tabs.len() > 1 {
+                rows.push(("Move to new window".into(), Box::new(move |b, cx| b.move_tab(id, None, cx))));
+            }
+            for (_k, w, name) in windows::others(self.wid, cx) {
+                rows.push((format!("Move to “{name}”"), Box::new(move |b, cx| b.move_tab(id, Some(w.clone()), cx))));
+            }
             // Groups: into a new one or one there is, or out of its own.
             let in_group = self.tabs.iter().find(|x| x.id == id).and_then(|x| x.group);
             let mut rows = rows;
@@ -4415,43 +4629,7 @@ fn main() {
     }
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                window_min_size: Some(size(px(300.0), px(360.0))),
-                window_decorations: Some(WindowDecorations::Client),
-                window_background: gpui::WindowBackgroundAppearance::Transparent,
-                app_id: Some("hyprshell-browser-wpe".into()),
-                ..Default::default()
-            },
-            |window, cx| {
-                let m = cx.new(|cx| {
-                    let mut m = Browser::new(window, cx);
-                    m.start(cx);
-                    m
-                });
-                let f = m.read(cx).focus.clone();
-                window.focus(&f);
-                // The compositor closing it (Super+Q, the window's menu): the same quick way out.
-                let m2 = m.clone();
-                // (The window is let close as asked, which takes it off the screen at once; taking it
-                // away from inside this question did nothing until the process had gone.)
-                window.on_window_should_close(cx, move |_w, cx| {
-                    m2.update(cx, |b, _cx| {
-                        b.save();
-                        save_history(&b.history);
-                    });
-                    let _ = std::fs::remove_file(remote::socket_path());
-                    exit_soon(cx.background_executor());
-                    true
-                });
-                m
-            },
-        )
-        .expect("a window");
-        cx.activate(true);
+        windows::open(windows::Init::First, cx);
     });
 }
 
