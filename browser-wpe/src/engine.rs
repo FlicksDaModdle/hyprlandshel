@@ -78,6 +78,11 @@ pub enum Cmd {
     Mute(u64, bool),
     /// Put a saved login into the page's form.
     PwFill { id: u64, user: String, pass: String },
+    /// A spelling suggestion picked in the window's right-click menu: the word replaces the misspelling.
+    SpellPick { id: u64, word: String },
+    /// The word the caret is in, selected (before a right-click: WebKit's suggestions are for a selected
+    /// misspelling; the caret's own word counts as being typed).
+    SelectWord(u64),
     /// The desktop's media controls, for what a page plays (media.js): play, pause, toggle, stop,
     /// next, prev, seekby (seconds), seekto (seconds).
     MediaAct { id: u64, action: String, value: f64 },
@@ -121,12 +126,14 @@ pub struct EnginePrefs {
     pub tracking: bool,
     pub inspector: bool,
     pub min_font: u32,
+    pub spellcheck: bool,
+    pub spell_langs: Vec<String>,
     pub zoom: f64,
 }
 
 impl Default for EnginePrefs {
     fn default() -> Self {
-        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0 }
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()] }
     }
 }
 
@@ -225,6 +232,8 @@ pub enum Ev {
     PwSeen { id: u64, site: String },
     /// A password was sent from a page's form.
     PwSubmit { id: u64, site: String, user: String, pass: String },
+    /// Right-clicked: whether on a misspelled word, and WebKit's suggestions for it.
+    Spelling { id: u64, misspelled: bool, guesses: Vec<String> },
     /// What a page plays now (media.js's report, as JSON).
     Media { id: u64, json: String },
     /// A page shows a notification: its tab, our key for it, what it says, its tag (one with the same
@@ -322,6 +331,8 @@ struct Host {
     /// Input within the last moment: frames come at the full rate (else half of it).
     interactive: std::cell::Cell<std::time::Instant>,
     menus: RefCell<HashMap<u64, wk::OptionMenu>>,
+    /// WebKit's right-click menu over a misspelled word, kept so a suggestion picked in ours runs its item.
+    spell_menus: RefCell<HashMap<u64, wk::ContextMenu>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
     /// Notifications pages have shown, by our own key, until they close.
@@ -384,7 +395,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ns = note_sites.clone();
                 context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
             }
-            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -730,7 +741,36 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             let _ = tx.unbounded_send(Ev::Loading { id, loading: v.is_loading(), progress: v.estimated_load_progress() });
             let _ = tx.unbounded_send(Ev::Nav { id, back: v.can_go_back(), forward: v.can_go_forward() });
         });
-        view.connect_context_menu(|_v, _menu, _hit| true);
+        // WebKit's own right-click menu is never shown (the window draws its own), but over a misspelled
+        // word it holds the suggestions: they are passed on, and the menu kept to run the one picked.
+        let h = host.clone();
+        view.connect_context_menu(move |_v, menu, _hit| {
+            use wk::ContextMenuAction as A;
+            if std::env::var("BROWSER_DEBUG").is_ok() {
+                eprintln!("context menu: {:?}", menu.items().iter().map(|it| (it.stock_action(), it.title().map(|t| t.to_string()))).collect::<Vec<_>>());
+            }
+            let mut guesses = vec![];
+            let mut misspelled = false;
+            for it in menu.items() {
+                match it.stock_action() {
+                    A::SpellingGuess => {
+                        misspelled = true;
+                        if let Some(t) = it.title() {
+                            guesses.push(t.to_string());
+                        }
+                    }
+                    A::NoGuessesFound | A::IgnoreSpelling | A::LearnSpelling => misspelled = true,
+                    _ => {}
+                }
+            }
+            if misspelled {
+                h.spell_menus.borrow_mut().insert(id, menu.clone());
+            } else {
+                h.spell_menus.borrow_mut().remove(&id);
+            }
+            let _ = h.ev.unbounded_send(Ev::Spelling { id, misspelled, guesses });
+            true
+        });
         let h = host.clone();
         view.connect_load_failed(move |v, _ev, uri, err| {
             // Stopping a load, or a page replacing it, is not a failure to show.
@@ -932,7 +972,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData",
         };
         eprintln!("cmd {name}");
     }
@@ -1198,6 +1238,38 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
         }
         Cmd::BlockerOff => host.ucm.remove_all_filters(),
+        Cmd::SelectWord(id) => {
+            if let Some((v, _, _)) = tab(id) {
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let _ = v.evaluate_javascript_future(SELECT_WORD_JS, None, None).await;
+                });
+            }
+        }
+        Cmd::SpellPick { id, word } => {
+            // The suggestion's own item, as WebKit's menu would run it: it replaces the misspelled word.
+            let menu = host.spell_menus.borrow_mut().remove(&id);
+            let item = menu.and_then(|m| m.items().into_iter().find(|it| it.stock_action() == wk::ContextMenuAction::SpellingGuess && it.title().is_some_and(|t| t == word.as_str())));
+            match item.and_then(|it| it.gaction().map(|a| (a, it.gaction_target()))) {
+                Some((a, target)) => {
+                    if std::env::var("BROWSER_DEBUG").is_ok() {
+                        eprintln!("spell: running the suggestion's action");
+                    }
+                    gio::prelude::ActionExt::activate(&a, target.as_ref());
+                }
+                None => {
+                    if std::env::var("BROWSER_DEBUG").is_ok() {
+                        eprintln!("spell: no action on the item; replacing the word from the page");
+                    }
+                    if let Some((v, _, _)) = tab(id) {
+                        let w = serde_json::Value::String(word).to_string();
+                        let script = format!("(()=>{{const s=getSelection();if(s&&s.isCollapsed)try{{s.modify('move','backward','word');s.modify('extend','forward','word')}}catch(e){{}}document.execCommand('insertText',false,{w})}})()");
+                        glib::MainContext::ref_thread_default().spawn_local(async move {
+                            let _ = v.evaluate_javascript_future(&script, None, None).await;
+                        });
+                    }
+                }
+            }
+        }
         Cmd::PwFill { id, user, pass } => {
             if let Some((v, _, _)) = tab(id) {
                 glib::MainContext::ref_thread_default().spawn_local(async move {
@@ -1345,6 +1417,13 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
             }
         }
         Cmd::Prefs(p) => {
+            // Spelling, for the whole context: enchant's dictionaries (hunspell-en_us and the like).
+            host.context.set_spell_checking_enabled(p.spellcheck);
+            let langs: Vec<&str> = p.spell_langs.iter().map(String::as_str).collect();
+            host.context.set_spell_checking_languages(&langs);
+            if std::env::var("BROWSER_DEBUG").is_ok() {
+                eprintln!("spell: enabled={} languages={:?} (asked {:?})", host.context.is_spell_checking_enabled(), host.context.spell_checking_languages(), langs);
+            }
             for t in host.tabs.borrow().values() {
                 if let Some(st) = t.view.settings() {
                     apply_settings(&st, &p);
@@ -1464,3 +1543,19 @@ fn set_note_sites(c: &wk::WebContext, sites: &(Vec<String>, Vec<String>)) {
         glib::ffi::g_list_free(lb);
     }
 }
+
+/// The word around the caret, selected: in a text field by its own selection, elsewhere by the document's.
+const SELECT_WORD_JS: &str = r#"(() => {
+  const el = document.activeElement;
+  if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|email|url|)$/.test(el.type)))) {
+    const v = el.value, w = /[\p{L}\p{M}\p{N}'’]/u;
+    if (el.selectionStart !== el.selectionEnd) return;
+    let a = el.selectionStart, b = a;
+    while (a > 0 && w.test(v[a - 1])) a--;
+    while (b < v.length && w.test(v[b])) b++;
+    if (b > a) el.setSelectionRange(a, b);
+    return;
+  }
+  const s = getSelection();
+  if (s && s.isCollapsed) { try { s.modify('move', 'backward', 'word'); s.modify('extend', 'forward', 'word'); } catch (e) {} }
+})()"#;

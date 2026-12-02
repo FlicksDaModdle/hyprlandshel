@@ -41,6 +41,10 @@ pub struct Prefs {
     pub images: bool,
     pub popups: bool,
     pub autoplay: bool,
+    /// Misspellings underlined in text boxes, with suggestions on right-click.
+    pub spellcheck: bool,
+    /// Spelling languages, as "en_US, de_DE"; empty: the system's.
+    pub spell_langs: String,
     pub agent: u8,
     /// 0 accept all, 1 not from other sites, 2 none
     pub cookies: u8,
@@ -77,6 +81,8 @@ impl Default for Prefs {
             images: true,
             popups: false,
             autoplay: false,
+            spellcheck: true,
+            spell_langs: String::new(),
             agent: 0,
             cookies: 1,
             tracking: true,
@@ -120,6 +126,8 @@ impl Prefs {
             images: b("images", d.images),
             popups: b("popups", d.popups),
             autoplay: b("autoplay", d.autoplay),
+            spellcheck: b("spellcheck", d.spellcheck),
+            spell_langs: s("spellLangs", ""),
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
             tracking: b("tracking", d.tracking),
@@ -144,7 +152,7 @@ impl Prefs {
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
             "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
-            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
             "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
@@ -180,6 +188,8 @@ impl Prefs {
             images: self.images,
             popups: self.popups,
             autoplay: self.autoplay,
+            spellcheck: self.spellcheck,
+            spell_langs: spell_langs(&self.spell_langs),
             user_agent: AGENTS[self.agent as usize].1.to_string(),
             cookies: self.cookies,
             tracking: self.tracking,
@@ -188,4 +198,23 @@ impl Prefs {
             zoom: self.zoom as f64 / 100.0,
         }
     }
+}
+
+/// The spelling languages: those given, else the system's (LANG, as "en_US").
+pub fn spell_langs(given: &str) -> Vec<String> {
+    let list: Vec<String> = given.split([',', ' ']).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    if !list.is_empty() {
+        return list;
+    }
+    let lang = std::env::var("LC_ALL").ok().filter(|v| !v.is_empty()).or_else(|| std::env::var("LANG").ok()).unwrap_or_default();
+    let code = lang.split(['.', '@']).next().unwrap_or("").to_string();
+    if code.is_empty() || code == "C" || code == "POSIX" { vec!["en_US".into()] } else { vec![code] }
+}
+
+/// The spelling languages with no dictionary for enchant to find (hunspell's, in the system's folder
+/// or the person's own).
+pub fn spell_missing(langs: &[String]) -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dirs = ["/usr/share/hunspell".to_string(), "/usr/share/myspell/dicts".to_string(), format!("{home}/.config/enchant/hunspell")];
+    langs.iter().filter(|l| !dirs.iter().any(|d| std::path::Path::new(&format!("{d}/{l}.dic")).exists())).cloned().collect()
 }

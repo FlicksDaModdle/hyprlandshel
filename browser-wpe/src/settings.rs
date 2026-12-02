@@ -318,11 +318,20 @@ impl Browser {
         let img = self.s_switch("img", p.images, cx, |p, on| p.images = on);
         let pop = self.s_switch("pop", !p.popups, cx, |p, on| p.popups = !on);
         let auto = self.s_switch("auto", p.autoplay, cx, |p, on| p.autoplay = on);
+        let spell = self.s_switch("spell", p.spellcheck, cx, |p, on| p.spellcheck = on);
+        let langs = crate::prefs::spell_langs(&p.spell_langs);
+        let missing = crate::prefs::spell_missing(&langs);
+        let spell_note = if missing.is_empty() {
+            format!("Misspellings underlined in text boxes; right-click one for suggestions. In {}", langs.join(", "))
+        } else {
+            format!("Needs a dictionary: sudo pacman -S {}", missing.iter().map(|l| format!("hunspell-{}", l.to_lowercase())).collect::<Vec<_>>().join(" "))
+        };
         page = page.child(self.s_section("Websites", vec![
             self.s_row("JavaScript", "Most sites need it to work", js),
             self.s_row("Load images", "", img),
             self.s_row("Block pop-up windows", "Pages can only open a window when you click", pop),
             self.s_row("Play videos and sound by themselves", "Off: a page has to wait for you to press play", auto),
+            self.s_row("Check spelling as you type", &spell_note, spell),
         ]));
 
         // Keyboard shortcuts: every one of them, each with as many keys as wanted.

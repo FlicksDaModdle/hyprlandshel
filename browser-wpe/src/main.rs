@@ -219,6 +219,8 @@ struct Browser {
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The sidebar's width when open: narrower in a narrow window (a small tile), so the page keeps room.
     side_full: f32,
+    /// The last right-click on a misspelled word: its tab and WebKit's suggestions.
+    spell: Option<(u64, Vec<String>)>,
     rail_small: bool,
     toast: Option<String>,
     win: gpui::AnyWindowHandle,
@@ -498,6 +500,7 @@ impl Browser {
             page_bounds: Rc::new(Cell::new(Bounds::default())),
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
+            spell: None,
             rail_small: load_settings().1,
             toast: None,
             win: window.window_handle(),
@@ -1086,6 +1089,12 @@ impl Browser {
                 }
             }
             Ev::PwSeen { id, site } => self.pw_seen(id, site, cx),
+            Ev::Spelling { id, misspelled, guesses } => {
+                if std::env::var("BROWSER_DEBUG").is_ok() {
+                    eprintln!("spelling {id}: misspelled={misspelled} {guesses:?}");
+                }
+                self.spell = misspelled.then_some((id, guesses));
+            }
             Ev::Notify { id, key, title, body, tag, uri } => {
                 let host = web::split_uri(&uri).0;
                 let (summary, text) = notify::words(&title, &body, &host);
@@ -2945,6 +2954,7 @@ impl Render for Browser {
         // The page.
         let cursor = if link.is_some() { CursorStyle::PointingHand } else if editable { CursorStyle::IBeam } else { CursorStyle::Arrow };
         let (b1, b2, b3, b4) = (bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone());
+        let (b5, b6) = (bounds_cell.clone(), bounds_cell.clone());
         let local = |b: &Bounds<Pixels>, p: gpui::Point<Pixels>| (f64::from(f32::from(p.x - b.origin.x)), f64::from(f32::from(p.y - b.origin.y)));
         let mut page = div().id("page").size_full().relative().overflow_hidden().bg(t.ground).cursor(cursor).track_focus(&self.focus)
             .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, _cx| {
@@ -2979,7 +2989,24 @@ impl Render for Browser {
                 b.menu = None;
                 b.gear = false;
                 b.page_menu = Some(e.position);
+                // The page hears the click too: a site's own right-click, and WebKit's menu, whose
+                // spelling suggestions come back (the menu itself is never shown).
+                b.spell = None;
+                let (x, y) = local(&b5.get(), e.position);
+                // In a text box with nothing selected, the caret goes where you clicked first, as a click
+                // would put it: WebKit's suggestions are for the misspelled word the caret is in.
+                let (editable, selection) = b.tabs.iter().find(|t| t.id == b.current).map(|t| (t.editable, t.selection)).unwrap_or((false, false));
+                if editable && !selection && b.prefs.spellcheck {
+                    b.engine.send(Cmd::Button { id: b.current, down: true, button: 1, x, y, mods: Modifiers::POINTER_BUTTON1.bits(), count: 1 });
+                    b.engine.send(Cmd::Button { id: b.current, down: false, button: 1, x, y, mods: 0, count: 0 });
+                    b.engine.send(Cmd::SelectWord(b.current));
+                }
+                b.engine.send(Cmd::Button { id: b.current, down: true, button: 3, x, y, mods: mods(&e.modifiers) | Modifiers::POINTER_BUTTON3.bits(), count: 1 });
                 cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Right, cx.listener(move |b, e: &MouseUpEvent, _w, _cx| {
+                let (x, y) = local(&b6.get(), e.position);
+                b.engine.send(Cmd::Button { id: b.current, down: false, button: 3, x, y, mods: mods(&e.modifiers), count: 0 });
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |b, e: &MouseDownEvent, _w, _cx| {
                 let (x, y) = local(&b4.get(), e.position);
@@ -3305,6 +3332,21 @@ impl Render for Browser {
                 sep(&mut rows);
             }
             if editable {
+                // A misspelled word: WebKit's suggestions first (they arrive a moment after the click).
+                if let Some((sid, guesses)) = self.spell.clone().filter(|s| s.0 == id) {
+                    if guesses.is_empty() {
+                        rows.push(("No spelling suggestions".into(), Box::new(|_b, _cx| {})));
+                    }
+                    for g in guesses.into_iter().take(6) {
+                        let word = g.clone();
+                        rows.push((g, Box::new(move |b, cx| {
+                            b.engine.send(Cmd::SpellPick { id: sid, word: word.clone() });
+                            b.spell = None;
+                            cx.notify();
+                        })));
+                    }
+                    sep(&mut rows);
+                }
                 rows.push(("Cut".into(), Box::new(|b, cx| b.edit("Cut", cx))));
                 rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
                 rows.push(("Paste".into(), Box::new(|b, cx| b.edit("Paste", cx))));
