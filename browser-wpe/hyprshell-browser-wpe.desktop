@@ -1,9 +1,10 @@
 [Desktop Entry]
+# Installed with @BIN@ replaced by the full path (the shell's PATH has no ~/.local/bin): sed "s|@BIN@|$HOME/.local/bin/hyprshell-browser-wpe|g"
 Type=Application
 Name=Hyprshell Browser (WebKit)
 GenericName=Web Browser
 Comment=Browse the web
-Exec=hyprshell-browser-wpe %U
+Exec=@BIN@ %U
 Icon=hyprshell-browser
 Terminal=false
 StartupNotify=true
@@ -14,8 +15,8 @@ Actions=new-tab;private-tab;
 
 [Desktop Action new-tab]
 Name=New Tab
-Exec=hyprshell-browser-wpe --new-tab
+Exec=@BIN@ --new-tab
 
 [Desktop Action private-tab]
 Name=New Private Tab
-Exec=hyprshell-browser-wpe --private-window
+Exec=@BIN@ --private-window
