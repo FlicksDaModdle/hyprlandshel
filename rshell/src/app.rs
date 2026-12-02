@@ -5199,10 +5199,30 @@ impl App {
             Action::CcPane(p) => self.set_cc_pane(&p),
             // The default moves; the equalizer and noise suppression follow it (audiofx.rs).
             Action::AudioUse(out, name) => {
-                let verb = if out { "set-default-sink" } else { "set-default-source" };
-                std::thread::spawn(move || {
-                    let _ = std::process::Command::new("pactl").args([verb, &name]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-                });
+                // With the equalizer (or noise suppression) as the default, the device chosen is where the
+                // effect sends its sound (as Settings does it): made the default instead, the effect took
+                // the default straight back and kept playing to the old device.
+                let pactl = |args: &[&str]| std::process::Command::new("pactl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                let (virt, stream, list, mv, key) = if out {
+                    (crate::audiofx::EQ_SINK, crate::audiofx::EQ_OUT, "sink-inputs", "move-sink-input", "eqTarget")
+                } else {
+                    (crate::audiofx::NS_SOURCE, crate::audiofx::NS_IN, "source-outputs", "move-source-output", "nsTarget")
+                };
+                let current = std::process::Command::new("pactl").arg(if out { "get-default-sink" } else { "get-default-source" }).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                if current == virt && name != virt {
+                    crate::theme::set(key, json!(name));
+                    let streams: serde_json::Value = std::process::Command::new("pactl").args(["-f", "json", "list", list]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+                    let idx = streams.as_array().into_iter().flatten().find(|x| x["properties"]["node.name"] == stream).and_then(|x| x["index"].as_u64());
+                    if let Some(i) = idx {
+                        let _ = pactl(&[mv, &i.to_string(), &name]);
+                    }
+                } else {
+                    let verb = if out { "set-default-sink" } else { "set-default-source" };
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new("pactl").args([verb, &name]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                    });
+                }
+                self.refresh_sound();
             }
             Action::AudioOn(card, profile) => {
                 std::thread::spawn(move || {

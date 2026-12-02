@@ -1104,17 +1104,28 @@ export component AppWindow inherits KitWindow {
             padding-bottom: 40px;
             opacity: root.page-t;
             // Back to the category's page, from one of its panes.
+            // The arrow and the name are one button (the arrow alone did nothing).
             if Prefs.crumb != "": HorizontalLayout {
                 height: 24px;
                 alignment: start;
-                spacing: 4px;
-                VerticalLayout { alignment: center; Icon { name: "chevronLeft"; size: 14px; ink: cr.has-hover ? Theme.accent : Theme.ink3; } }
-                Text {
-                    vertical-alignment: center;
-                    text: Prefs.crumb;
-                    font-size: Theme.fs(12);
-                    font-weight: 600;
-                    color: cr.has-hover ? Theme.accent : Theme.ink3;
+                Rectangle {
+                    width: crumb-row.preferred-width;
+                    border-radius: Theme.r-sm;
+                    background: cr.pressed ? Theme.sel : cr.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 120ms; easing: ease-out; }
+                    crumb-row := HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        VerticalLayout { alignment: center; Icon { name: "chevronLeft"; size: 14px; ink: cr.has-hover ? Theme.accent : Theme.ink3; } }
+                        Text {
+                            vertical-alignment: center;
+                            text: Prefs.crumb;
+                            font-size: Theme.fs(12);
+                            font-weight: 600;
+                            color: cr.has-hover ? Theme.accent : Theme.ink3;
+                        }
+                    }
                     cr := TouchArea { mouse-cursor: pointer; clicked => { Prefs.back(); } }
                 }
             }
