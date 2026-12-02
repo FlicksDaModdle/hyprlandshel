@@ -66,16 +66,26 @@ export component Snipper inherits Window {
     // The window under the pointer, cut to the screen (capture.rs): the
     // smallest one there, so a dialog over its parent wins. Empty when none.
     pure callback window-at(length, length) -> SnipBox;
+    // The edges on the screen's own pixels: the chosen part is the picture cut at whole pixels, so a
+    // box between them drew that cut slightly moved and scaled, and the picture in it shook as it was
+    // dragged (a scaled screen gives the pointer fractions of a pixel).
+    pure function snap(b: SnipBox) -> SnipBox {
+        let x0 = round(b.x / 1px * root.ratio);
+        let y0 = round(b.y / 1px * root.ratio);
+        let x1 = round((b.x + b.w) / 1px * root.ratio);
+        let y1 = round((b.y + b.h) / 1px * root.ratio);
+        return { x: x0 / root.ratio * 1px, y: y0 / root.ratio * 1px, w: (x1 - x0) / root.ratio * 1px, h: (y1 - y0) / root.ratio * 1px };
+    }
     property <SnipBox> pick: {
         if root.mode == "screen" {
             return root.px >= 0 ? { x: 0px, y: 0px, w: root.width, h: root.height } : { x: 0px, y: 0px, w: 0px, h: 0px };
         }
         if root.mode == "window" {
             if root.px < 0 { return { x: 0px, y: 0px, w: 0px, h: 0px }; }
-            return root.window-at(root.px, root.py);
+            return root.snap(root.window-at(root.px, root.py));
         }
         if !root.dragging { return { x: 0px, y: 0px, w: 0px, h: 0px }; }
-        return { x: min(root.ax, root.px), y: min(root.ay, root.py), w: abs(root.px - root.ax), h: abs(root.py - root.ay) };
+        return root.snap({ x: min(root.ax, root.px), y: min(root.ay, root.py), w: abs(root.px - root.ax), h: abs(root.py - root.ay) });
     }
     property <bool> has-pick: pick.w >= 1px && pick.h >= 1px;
     property <length> cr: min(root.mode == "region" ? 12px : root.mode == "window" ? Theme.r-cap : 0px, pick.w / 2, pick.h / 2);
