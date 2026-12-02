@@ -1025,12 +1025,7 @@ impl Browser {
             let _ = w.update(cx, |_, window, _| window.remove_window());
         }
         let _ = std::fs::remove_file(remote::socket_path());
-        // Not through the browser itself: the window going takes it with it.
-        cx.spawn(async move |_this, cx| {
-            cx.background_executor().timer(Duration::from_millis(60)).await;
-            exit_now();
-        })
-        .detach();
+        exit_soon(cx.background_executor());
     }
 
     /// Closing: what is kept is written, then the browser goes at once. Taking WebKit and its processes
@@ -3743,6 +3738,17 @@ struct Scroll {
     running: bool,
 }
 
+/// The process ends a moment from now (once the window has been taken off the screen), on a timer
+/// of its own: not the browser's, which goes with the window.
+fn exit_soon(ex: &gpui::BackgroundExecutor) {
+    let ex2 = ex.clone();
+    ex.spawn(async move {
+        ex2.timer(Duration::from_millis(80)).await;
+        exit_now();
+    })
+    .detach();
+}
+
 /// The process ends now. Everything kept is written first; the libraries' own exit handlers (which
 /// wait on WebKit's processes) are skipped.
 fn exit_now() -> ! {
@@ -3799,9 +3805,16 @@ fn main() {
                 window.focus(&f);
                 // The compositor closing it (Super+Q, the window's menu): the same quick way out.
                 let m2 = m.clone();
+                // (The window is let close as asked, which takes it off the screen at once; taking it
+                // away from inside this question did nothing until the process had gone.)
                 window.on_window_should_close(cx, move |_w, cx| {
-                    m2.update(cx, |b, cx| b.close_and_quit(cx));
-                    false
+                    m2.update(cx, |b, _cx| {
+                        b.save();
+                        save_history(&b.history);
+                    });
+                    let _ = std::fs::remove_file(remote::socket_path());
+                    exit_soon(cx.background_executor());
+                    true
                 });
                 m
             },
