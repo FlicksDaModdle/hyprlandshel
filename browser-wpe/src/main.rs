@@ -217,6 +217,8 @@ struct Browser {
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The sidebar's width when open: narrower in a narrow window (a small tile), so the page keeps room.
+    side_full: f32,
     rail_small: bool,
     toast: Option<String>,
     win: gpui::AnyWindowHandle,
@@ -495,6 +497,7 @@ impl Browser {
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
+            side_full: SIDE_W,
             rail_small: load_settings().1,
             toast: None,
             win: window.window_handle(),
@@ -2090,11 +2093,21 @@ impl Browser {
         // Typing happens in the field itself: it stays where it is, and the suggestions drop from it.
         let editing = self.editing;
         let addr_cell = self.addr_bounds.clone();
+        // What sits inside the field at each end, so the address is kept clear of it in a narrow field.
+        let shows_host = !editing && !host.is_empty();
+        let pad_l = if shows_host && !internal { 32.0 } else { 12.0 };
+        let icons_r = [shows_host && !internal && uri.starts_with("http") && style != Style::Arc, shows_host && (!internal || is_pdf), style == Style::Safari && !editing]
+            .iter()
+            .filter(|x| **x)
+            .count() as f32;
+        let zoomed = self.tabs.iter().find(|x| x.id == self.current).is_some_and(|x| (x.zoom * 100.0).round() as i32 != 100);
+        let pad_r = 8.0 + icons_r * 28.0 + if zoomed && !editing { 52.0 } else { 0.0 };
         // The page's zoom, shown while it is not 100%; a click puts it back.
         let zoom_pct = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         let zoom_over = self.hov("addr_zoom");
         let field = div().id("addr").relative().h(px(34.0)).w(px(fw)).flex_none().rounded(px(t.r_sm + 2.0)).bg(if editing { t.sheet } else { theme::mix(t.hover, t.sel, tint * 0.7) })
             .border_1().border_color(if editing { t.accent } else { gpui::rgba(0) })
+            .pl(px(pad_l)).pr(px(pad_r))
             .flex().items_center().justify_center().gap(px(7.0)).cursor(CursorStyle::IBeam)
             .child(canvas(move |b, _w, _c| addr_cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
@@ -2115,8 +2128,8 @@ impl Browser {
             } else if host.is_empty() {
                 div().text_size(px(13.5)).text_color(t.ink3).child("Search or enter website name").into_any_element()
             } else {
-                div().flex().items_center().gap(px(7.0)).overflow_hidden()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host.clone()))
+                div().min_w_0().flex().items_center().gap(px(7.0)).overflow_hidden()
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(host.clone()))
                     .into_any_element()
             })
             .children((zoom_pct != 100 && !editing).then(|| {
@@ -2206,6 +2219,18 @@ impl Browser {
             }))
         };
         match style {
+            // A narrow window (a small tile): the ends only as wide as their buttons, and the field takes
+            // the rest, instead of keeping it centred between two fixed ends that no longer fit.
+            Style::Safari if ww < 2.0 * CLUSTER + 320.0 => {
+                let tiny = ww < 520.0;
+                drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(4.0)).px(px(if tiny { 6.0 } else { 10.0 })).border_b_1().border_color(t.rule)
+                    .child(div().flex_none().flex().items_center().gap(px(2.0)).child(bead).children((!tiny).then(|| tg_side))
+                        // Very narrow: back and forward only when there is somewhere to go, so the field keeps room.
+                        .children((!tiny || can_back).then(|| back)).children((!tiny || can_fwd).then(|| fwd)))
+                    .child(div().flex_1().min_w_0().child(field.w_full()))
+                    .child(div().flex_none().flex().items_center().gap(px(2.0)).children(dl).child(gear).child(div().w(px(if tiny { 2.0 } else { 4.0 }))).child(wb))
+                    .into_any_element()
+            }
             Style::Safari => drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
                 .child(div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0)).child(bead).child(tg_side).child(div().w(px(6.0))).child(back).child(fwd))
                 .child(div().flex_1().flex().justify_center().child(field))
@@ -2371,7 +2396,8 @@ impl Browser {
     fn sidebar(&mut self, header: Option<gpui::AnyElement>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let want = self.layout == Layout::Side;
-        let w = self.springs.get("side_w", if want { SIDE_W as f64 } else { 0.0 }, 200.0, 0.55) as f32;
+        let full = self.side_full;
+        let w = self.springs.get("side_w", if want { full as f64 } else { 0.0 }, 200.0, 0.55) as f32;
         if w < 1.0 {
             return div().into_any_element();
         }
@@ -2403,7 +2429,7 @@ impl Browser {
                 .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink3).child("New tab")),
         );
         div().w(px(w)).h_full().flex_none().overflow_hidden().border_r_1().border_color(t.rule).child(
-            div().w(px(SIDE_W)).h_full().p(px(8.0)).flex().flex_col()
+            div().w(px(full)).h_full().p(px(8.0)).flex().flex_col()
                 .children(header.map(|h| div().mx(px(-8.0)).mt(px(-8.0)).child(h)))
                 .children((!pins.is_empty()).then(|| pin_row))
                 .child(div().id("tabs").flex_1().min_h_0().overflow_y_scroll().child(list)),
@@ -3194,6 +3220,7 @@ impl Render for Browser {
         let tabbar = self.tabbar(window.is_window_active(), cx);
         let bkbar = self.bookmarks_bar(cx);
         let (toolbar, header) = if arc { (div().into_any_element(), Some(bar)) } else { (bar, None) };
+        self.side_full = (ww * 0.34).clamp(170.0, SIDE_W);
         let side = self.sidebar(header, cx);
         let page_box = if arc { div().flex_1().min_w_0().h_full().flex().p(px(8.0)).pl(px(0.0)).child(page_box.rounded(px(10.0)).border_1().border_color(t.rule)).into_any_element() } else { page_box.into_any_element() };
         let body = if self.fullscreen {
