@@ -8,7 +8,7 @@ use gpui::{canvas, div, img, prelude::*, px, size, App, Bounds, ClickEvent, Cont
 use hyprshell_gpui_kit::{icons, springs::Springs, theme::Theme};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "hyprshell-browser-pip";
 
@@ -26,6 +26,29 @@ pub struct PipView {
     margin: (f32, f32),
     drag: Option<Drag>,
     aspect: f32,
+    /// The controls: when the pointer last moved (they go after a while of none, as it plays), a
+    /// seek or volume being dragged (where, 0..1), where over the seek line the pointer is.
+    moved: Instant,
+    hide_pending: bool,
+    seeking: Option<f32>,
+    seek_sent: Instant,
+    vol_drag: bool,
+    vol: Rc<Cell<Bounds<Pixels>>>,
+    bar_at: Option<f32>,
+    /// Shown until the page says otherwise (the volume as it was set, a moment ago).
+    vol_set: Option<(f64, Instant)>,
+    /// The page's subtitles are raised over the controls while they show.
+    lifted: bool,
+}
+
+/// Speeds the speed button goes through.
+const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// 83 → "1:23"; 3723 → "1:02:03".
+fn clock(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +76,8 @@ fn hypr_cursor() -> Option<(f64, f64)> {
 }
 
 const EDGE: f32 = 28.0;
+/// The controls go after this long without the pointer moving, as it plays.
+const HIDE_AFTER: Duration = Duration::from_millis(2500);
 
 /// The window, for a tab whose video is `vw`×`vh`.
 pub fn open(browser: WeakEntity<Browser>, id: u64, vw: f64, vh: f64, theme: Theme, cx: &mut App) -> Option<(gpui::AnyWindowHandle, WeakEntity<PipView>)> {
@@ -84,7 +109,7 @@ pub fn open(browser: WeakEntity<Browser>, id: u64, vw: f64, vh: f64, theme: Them
             },
             |window, cx| {
                 window.set_window_title("Picture-in-picture");
-                let v = cx.new(|cx| PipView { browser: browser.clone(), id, theme, hover: false, hovered: None, focus: cx.focus_handle(), springs: Springs::new(), bar: Rc::new(Cell::new(Bounds::default())), margin: (EDGE, EDGE), drag: None, aspect: aspect as f32 });
+                let v = cx.new(|cx| PipView { browser: browser.clone(), id, theme, hover: false, hovered: None, focus: cx.focus_handle(), springs: Springs::new(), bar: Rc::new(Cell::new(Bounds::default())), margin: (EDGE, EDGE), drag: None, aspect: aspect as f32, moved: Instant::now(), hide_pending: false, seeking: None, seek_sent: Instant::now(), vol_drag: false, vol: Rc::new(Cell::new(Bounds::default())), bar_at: None, vol_set: None, lifted: false });
                 layer = window.is_layer_shell();
                 window.focus(&v.read(cx).focus.clone());
                 let b2 = browser.clone();
@@ -181,6 +206,84 @@ impl PipView {
         let _ = self.browser.update(cx, |b, _cx| b.engine.send(Cmd::MediaAct { id, action: a, value }));
     }
 
+    /// The pointer moved: the controls show, and go again a while after it stops.
+    fn touched(&mut self, cx: &mut Context<Self>) {
+        self.moved = Instant::now();
+        if !self.hover {
+            self.hover = true;
+        }
+        cx.notify();
+        if !self.hide_pending {
+            self.hide_pending = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let done = this.update(cx, |v, cx| {
+                        if v.moved.elapsed() > HIDE_AFTER {
+                            v.hide_pending = false;
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if done.unwrap_or(true) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn frac_in(b: Bounds<Pixels>, x: Pixels) -> f32 {
+        (f32::from(x - b.origin.x) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Seeking by the line: to where the pointer is (sent now and then while dragged, and at the end).
+    fn seek_drag(&mut self, x: Pixels, end: bool, dur: f64, cx: &mut Context<Self>) {
+        let f = Self::frac_in(self.bar.get(), x);
+        self.seeking = Some(f);
+        if end || self.seek_sent.elapsed() > Duration::from_millis(150) {
+            self.seek_sent = Instant::now();
+            self.act("seekto", f as f64 * dur, cx);
+        }
+        if end {
+            self.seeking = None;
+        }
+        cx.notify();
+    }
+
+    fn set_volume(&mut self, v: f64, cx: &mut Context<Self>) {
+        let v = v.clamp(0.0, 1.0);
+        self.vol_set = Some((v, Instant::now()));
+        self.act("volume", v, cx);
+        cx.notify();
+    }
+
+    fn volume_now(&self, reported: f64) -> f64 {
+        match self.vol_set {
+            Some((v, at)) if at.elapsed() < Duration::from_millis(900) => v,
+            _ => reported,
+        }
+    }
+
+    /// A small labelled button (speed, subtitles).
+    fn chip(&mut self, key: &'static str, label: &str, cx: &mut Context<Self>, run: impl Fn(&mut PipView, &mut Window, &mut Context<PipView>) + 'static) -> gpui::AnyElement {
+        let over = self.hovered == Some(key);
+        div().id(key).h(px(22.0)).min_w(px(30.0)).px(px(7.0)).rounded(px(6.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+            .bg(if over { gpui::rgba(0xffffff38) } else { gpui::rgba(0xffffff1a) })
+            .text_size(px(11.0)).font_weight(gpui::FontWeight::BOLD).text_color(gpui::rgb(0xffffff))
+            .on_mouse_down(MouseButton::Left, |_e: &MouseDownEvent, _w, cx| cx.stop_propagation())
+            .on_hover(cx.listener(move |v, h: &bool, _w, cx| {
+                if *h { v.hovered = Some(key) } else if v.hovered == Some(key) { v.hovered = None }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |v, _e: &ClickEvent, w, cx| run(v, w, cx)))
+            .child(label.to_string())
+            .into_any_element()
+    }
+
     fn button(&mut self, key: &'static str, icon: &'static str, size: f32, cx: &mut Context<Self>, run: impl Fn(&mut PipView, &mut Window, &mut Context<PipView>) + 'static) -> gpui::AnyElement {
         let over = self.hovered == Some(key);
         let d = size + 16.0;
@@ -212,14 +315,47 @@ impl Render for PipView {
         let t = self.theme;
         let playing = now.as_ref().is_some_and(|n| n.playing);
         let (pos, dur) = now.as_ref().map(|n| (n.position_now(), n.duration)).unwrap_or((0.0, 0.0));
-        let show = self.springs.get("show", if self.hover || !playing { 1.0 } else { 0.0 }, 160.0, 0.0) as f32;
+        let (volume, muted, rate, buffered, subs, prev, next, title) = now.as_ref().map(|n| (n.volume, n.muted, n.rate, n.buffered, n.subs, n.prev, n.next, n.title.clone())).unwrap_or((1.0, false, 1.0, 0.0, false, false, false, String::new()));
+        let volume = self.volume_now(volume);
+        let busy = self.seeking.is_some() || self.vol_drag || self.drag.is_some();
+        // The pointer gone from the window (said by the window: the elements may not hear it leave).
+        if self.hover && !busy && !window.is_window_hovered() {
+            self.hover = false;
+            self.hovered = None;
+            self.bar_at = None;
+        }
+        let want = !playing || busy || (self.hover && (self.moved.elapsed() < HIDE_AFTER || self.hovered.is_some()));
+        let show = self.springs.get("show", if want { 1.0 } else { 0.0 }, 160.0, 0.0) as f32;
+        if want != self.lifted {
+            self.lifted = want;
+            // The controls take about 80 px of the bottom.
+            let wh = f32::from(window.viewport_size().height).max(1.0);
+            self.act("subslift", if want { (84.0 / wh).min(0.4) as f64 } else { 0.0 }, cx);
+        }
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
         let mut root = div().id("pip").size_full().relative().bg(gpui::rgb(0x000000)).overflow_hidden().rounded(px(10.0)).track_focus(&self.focus)
-            .on_hover(cx.listener(|v, h: &bool, _w, cx| { v.hover = *h; cx.notify(); }))
-            .on_mouse_move(cx.listener(|v, _e: &gpui::MouseMoveEvent, _w, cx| { if !v.hover { v.hover = true; cx.notify(); } }))
+            .when(!want && playing, |e| e.cursor(CursorStyle::None))
+            .on_hover(cx.listener(|v, h: &bool, _w, cx| { v.hover = *h; if *h { v.touched(cx) } else { cx.notify() } }))
+            .on_mouse_move(cx.listener(|v, _e: &gpui::MouseMoveEvent, _w, cx| v.touched(cx)))
+            // The wheel: louder, quieter.
+            .on_scroll_wheel(cx.listener(move |v, e: &gpui::ScrollWheelEvent, _w, cx| {
+                let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
+                if dy.abs() < 0.5 {
+                    return;
+                }
+                let now = v.browser.upgrade().and_then(|b| b.read(cx).media.get(&v.id).map(|n| n.volume)).unwrap_or(1.0);
+                let cur = v.volume_now(now);
+                v.set_volume(cur + if dy > 0.0 { 0.05 } else { -0.05 }, cx);
+                v.touched(cx);
+            }))
             // Dragged anywhere: the window moves.
             .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                if e.click_count == 2 {
+                    let _ = v.browser.update(cx, |b, cx| b.stop_pip(true, true, cx));
+                    w.remove_window();
+                    return;
+                }
                 if e.click_count != 1 {
                     return;
                 }
@@ -230,10 +366,18 @@ impl Render for PipView {
                     w.start_window_move()
                 }
             }))
-            .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+            .on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                 "space" | "k" => v.act("toggle", 0.0, cx),
-                "left" | "j" => v.act("seekby", -10.0, cx),
-                "right" | "l" => v.act("seekby", 10.0, cx),
+                "left" => v.act("seekby", -5.0, cx),
+                "right" => v.act("seekby", 5.0, cx),
+                "j" => v.act("seekby", -10.0, cx),
+                "l" => v.act("seekby", 10.0, cx),
+                "up" => v.set_volume(volume + 0.05, cx),
+                "down" => v.set_volume(volume - 0.05, cx),
+                "m" => v.act("mute", 0.0, cx),
+                "c" => v.act("subs", 0.0, cx),
+                "<" | "," => v.act("rate", SPEEDS.iter().rev().find(|s| **s < rate - 0.01).copied().unwrap_or(SPEEDS[0]), cx),
+                ">" | "." => v.act("rate", SPEEDS.iter().find(|s| **s > rate + 0.01).copied().unwrap_or(SPEEDS[SPEEDS.len() - 1]), cx),
                 "escape" => {
                     let _ = v.browser.update(cx, |b, cx| b.stop_pip(false, true, cx));
                     w.remove_window();
@@ -254,48 +398,113 @@ impl Render for PipView {
             }
         }
         if show > 0.01 {
-            let back = self.button("pip_back", "cornerDownLeft", 15.0, cx, |v, w, cx| {
+            let white: gpui::Rgba = gpui::rgb(0xffffff).into();
+            let small = ww < 300.0 || wh < 170.0;
+            let tiny = ww < 230.0 || wh < 130.0;
+            let back = self.button("pip_back", "cornerDownLeft", 13.0, cx, |v, w, cx| {
                 let _ = v.browser.update(cx, |b, cx| b.stop_pip(true, true, cx));
                 w.remove_window();
             });
-            let close = self.button("pip_close", "x", 15.0, cx, |v, w, cx| {
+            let close = self.button("pip_close", "x", 13.0, cx, |v, w, cx| {
                 let _ = v.browser.update(cx, |b, cx| b.stop_pip(false, true, cx));
                 w.remove_window();
             });
-            let small = ww < 260.0 || wh < 150.0;
-            let rew = self.button("pip_rew", "skipBack", 16.0, cx, |v, _w, cx| v.act("seekby", -10.0, cx));
-            let play = self.button("pip_play", if playing { "pause" } else { "play" }, if small { 18.0 } else { 24.0 }, cx, |v, _w, cx| v.act("toggle", 0.0, cx));
-            let fwd = self.button("pip_fwd", "skipForward", 16.0, cx, |v, _w, cx| v.act("seekby", 10.0, cx));
-            let frac = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let bar_cell = self.bar.clone();
-            let over_bar = self.hovered == Some("pip_bar");
+            let big = if small { 20.0 } else { 26.0 };
+            let play = self.button("pip_play", if playing { "pause" } else { "play" }, big, cx, |v, _w, cx| v.act("toggle", 0.0, cx));
+            let mut middle = div().absolute().size_full().flex().items_center().justify_center().gap(px(if small { 10.0 } else { 20.0 }));
+            if !tiny {
+                if prev && !small {
+                    middle = middle.child(self.button("pip_prev", "prev", 14.0, cx, |v, _w, cx| v.act("prev", 0.0, cx)));
+                }
+                middle = middle.child(self.button("pip_rew", "skipBack", 15.0, cx, |v, _w, cx| v.act("seekby", -10.0, cx)));
+            }
+            middle = middle.child(play);
+            if !tiny {
+                middle = middle.child(self.button("pip_fwd", "skipForward", 15.0, cx, |v, _w, cx| v.act("seekby", 10.0, cx)));
+                if next && !small {
+                    middle = middle.child(self.button("pip_next", "next", 14.0, cx, |v, _w, cx| v.act("next", 0.0, cx)));
+                }
+            }
             let mut overlay = div().absolute().size_full().opacity(quick(show))
-                // A shade at the top and bottom, so the buttons read over any picture.
-                .child(div().absolute().top_0().left_0().right_0().h(px(56.0)).bg(gpui::linear_gradient(180.0, gpui::linear_color_stop(gpui::rgba(0x0000_0099), 0.0), gpui::linear_color_stop(gpui::rgba(0x0000_0000), 1.0))))
-                .child(div().absolute().bottom_0().left_0().right_0().h(px(64.0)).bg(gpui::linear_gradient(0.0, gpui::linear_color_stop(gpui::rgba(0x0000_0099), 0.0), gpui::linear_color_stop(gpui::rgba(0x0000_0000), 1.0))))
-                .child(div().absolute().top(px(8.0)).left(px(8.0)).child(back))
-                .child(div().absolute().top(px(8.0)).right(px(8.0)).child(close))
-                .child(div().absolute().size_full().flex().items_center().justify_center().gap(px(if small { 8.0 } else { 18.0 })).children((!small).then_some(rew)).child(play).children((!small).then_some(fwd)));
-            // Where it is: a line along the bottom, a click there to go.
+                // Shades at the top and bottom, so the controls read over any picture.
+                .child(div().absolute().top_0().left_0().right_0().h(px(64.0)).bg(gpui::linear_gradient(180.0, gpui::linear_color_stop(gpui::rgba(0x0000_00a0), 0.0), gpui::linear_color_stop(gpui::rgba(0x0000_0000), 1.0))))
+                .child(div().absolute().bottom_0().left_0().right_0().h(px(if tiny { 56.0 } else { 96.0 })).bg(gpui::linear_gradient(0.0, gpui::linear_color_stop(gpui::rgba(0x0000_00b0), 0.0), gpui::linear_color_stop(gpui::rgba(0x0000_0000), 1.0))))
+                .child(div().absolute().top(px(8.0)).left(px(8.0)).right(px(8.0)).flex().items_center().gap(px(8.0))
+                    .child(back)
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(white).child(if small { String::new() } else { title }))
+                    .child(close))
+                .child(middle);
+            // Where it is: the line (what is loaded, what has played, a knob), the time under the
+            // pointer over it; pressed and dragged, it seeks.
             if dur > 0.0 {
-                overlay = overlay.child(
-                    div().id("pip_bar").absolute().left(px(14.0)).right(px(14.0)).bottom(px(10.0)).h(px(14.0)).flex().items_center().cursor(CursorStyle::PointingHand)
-                        .on_hover(cx.listener(|v, h: &bool, _w, cx| { if *h { v.hovered = Some("pip_bar") } else if v.hovered == Some("pip_bar") { v.hovered = None } cx.notify(); }))
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _w, cx| {
-                            cx.stop_propagation();
-                            let b = v.bar.get();
-                            let w = f32::from(b.size.width).max(1.0);
-                            let f = (f32::from(e.position.x - b.origin.x) / w).clamp(0.0, 1.0) as f64;
-                            v.act("seekto", f * dur, cx);
-                        }))
-                        .child(canvas(move |bd, _w, _c| bar_cell.set(bd), |_, _, _, _| {}).absolute().size_full())
-                        .child(div().w_full().h(px(if over_bar { 5.0 } else { 3.0 })).rounded(px(3.0)).bg(gpui::rgba(0xffffff40))
-                            .child(div().h_full().w(gpui::relative(frac)).rounded(px(3.0)).bg(t.accent))),
-                );
+                let played = self.seeking.unwrap_or(if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 });
+                let loaded = if dur > 0.0 { (buffered / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                let bar_cell = self.bar.clone();
+                let active = self.hovered == Some("pip_bar") || self.seeking.is_some();
+                let th = if active { 5.0 } else { 3.0 };
+                let bw = (ww - 28.0).max(1.0);
+                let mut bar = div().id("pip_bar").absolute().left(px(14.0)).right(px(14.0)).bottom(px(if tiny { 8.0 } else { 38.0 })).h(px(16.0)).flex().items_center().cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(|v, h: &bool, _w, cx| { if *h { v.hovered = Some("pip_bar") } else { if v.hovered == Some("pip_bar") { v.hovered = None } v.bar_at = None } cx.notify(); }))
+                    .on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _w, cx| { v.bar_at = Some(Self::frac_in(v.bar.get(), e.position.x)); cx.notify(); }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        v.seek_drag(e.position.x, false, dur, cx);
+                    }))
+                    .child(canvas(move |bd, _w, _c| bar_cell.set(bd), |_, _, _, _| {}).absolute().size_full())
+                    .child(div().relative().w_full().h(px(th)).rounded(px(3.0)).bg(gpui::rgba(0xffffff33))
+                        .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(loaded)).rounded(px(3.0)).bg(gpui::rgba(0xffffff40)))
+                        .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(played)).rounded(px(3.0)).bg(t.accent)));
+                if active {
+                    bar = bar.child(div().absolute().top(px(2.0)).left(px(played * bw - 6.0)).size(px(12.0)).rounded(px(6.0)).bg(white).shadow_sm());
+                }
+                if let Some(f) = self.seeking.or(self.bar_at) {
+                    let label = clock(f as f64 * dur);
+                    let lw = 7.5 * label.len() as f32 + 14.0;
+                    bar = bar.child(div().absolute().bottom(px(18.0)).left(px((f * bw - lw / 2.0).clamp(0.0, (bw - lw).max(0.0)))).w(px(lw)).py(px(2.0)).rounded(px(5.0)).bg(gpui::rgba(0x000000c0)).flex().justify_center()
+                        .text_size(px(11.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(white).child(label));
+                }
+                overlay = overlay.child(bar);
+            }
+            // Under the line: the time, and on the right subtitles, speed and volume.
+            if !tiny {
+                let shown = self.seeking.map(|f| f as f64 * dur).unwrap_or(pos);
+                let time = if dur > 0.0 { format!("{} / {}", clock(shown), clock(dur)) } else if playing { "Live".to_string() } else { clock(pos) };
+                let mut right = div().flex().items_center().gap(px(6.0));
+                if subs && !small {
+                    right = right.child(self.chip("pip_subs", "CC", cx, |v, _w, cx| v.act("subs", 0.0, cx)));
+                }
+                let speed = if (rate - rate.round()).abs() < 0.01 { format!("{}×", rate.round() as i64) } else { format!("{rate}×") };
+                right = right.child(self.chip("pip_rate", &speed, cx, move |v, _w, cx| {
+                    let to = SPEEDS.iter().find(|s| **s > rate + 0.01).copied().unwrap_or(SPEEDS[0]);
+                    v.act("rate", to, cx);
+                }));
+                let vol_icon = if muted || volume < 0.01 { "volumeX" } else if volume < 0.5 { "volumeLow" } else { "volume" };
+                right = right.child(self.button("pip_mute", vol_icon, 13.0, cx, |v, _w, cx| v.act("mute", 0.0, cx)));
+                if !small {
+                    let vc = self.vol.clone();
+                    let level = if muted { 0.0 } else { volume as f32 };
+                    right = right.child(
+                        div().id("pip_vol").w(px(64.0)).h(px(16.0)).relative().flex().items_center().cursor(CursorStyle::PointingHand)
+                            .on_hover(cx.listener(|v, h: &bool, _w, cx| { if *h { v.hovered = Some("pip_vol") } else if v.hovered == Some("pip_vol") { v.hovered = None } cx.notify(); }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _w, cx| {
+                                cx.stop_propagation();
+                                v.vol_drag = true;
+                                let f = Self::frac_in(v.vol.get(), e.position.x);
+                                v.set_volume(f as f64, cx);
+                            }))
+                            .child(canvas(move |bd, _w, _c| vc.set(bd), |_, _, _, _| {}).absolute().size_full())
+                            .child(div().relative().w_full().h(px(3.0)).rounded(px(2.0)).bg(gpui::rgba(0xffffff40))
+                                .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(level)).rounded(px(2.0)).bg(white)))
+                            .child(div().absolute().top(px(3.0)).left(px(level * 64.0 - 5.0)).size(px(10.0)).rounded(px(5.0)).bg(white)),
+                    );
+                }
+                overlay = overlay.child(div().absolute().left(px(14.0)).right(px(10.0)).bottom(px(6.0)).h(px(28.0)).flex().items_center().justify_between()
+                    .child(div().text_size(px(11.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(white).child(time))
+                    .child(right));
             }
             // The corner to make it bigger or smaller by.
             overlay = overlay.child(
-                div().id("pip_grip").absolute().right_0().bottom_0().size(px(18.0)).cursor(CursorStyle::ResizeUpLeftDownRight)
+                div().id("pip_grip").absolute().right_0().bottom_0().size(px(14.0)).cursor(CursorStyle::ResizeUpLeftDownRight)
                     .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
                         if w.is_layer_shell() {
@@ -304,10 +513,37 @@ impl Render for PipView {
                         } else {
                             w.start_window_resize(gpui::ResizeEdge::BottomRight);
                         }
-                    }))
-                    .child(div().absolute().right(px(4.0)).bottom(px(4.0)).size(px(7.0)).border_r_2().border_b_2().border_color(with_alpha(gpui::rgb(0xffffff).into(), 0.7))),
+                    })),
             );
             root = root.child(overlay);
+        }
+        // Seeking or setting the volume by dragging: followed outside the line too, until let go.
+        if self.seeking.is_some() || self.vol_drag {
+            let me = cx.entity().downgrade();
+            root = root.child(canvas(|_, _, _| {}, move |_, _, window, _cx| {
+                let m = me.clone();
+                window.on_mouse_event(move |e: &gpui::MouseMoveEvent, _phase, _window, cx| {
+                    let _ = m.update(cx, |v, cx| {
+                        if v.vol_drag {
+                            let f = Self::frac_in(v.vol.get(), e.position.x);
+                            v.set_volume(f as f64, cx);
+                        } else {
+                            v.seek_drag(e.position.x, false, dur, cx);
+                        }
+                    });
+                });
+                let m = me.clone();
+                window.on_mouse_event(move |e: &gpui::MouseUpEvent, _phase, _window, cx| {
+                    let _ = m.update(cx, |v, cx| {
+                        if v.vol_drag {
+                            v.vol_drag = false;
+                            cx.notify();
+                        } else if v.seeking.is_some() {
+                            v.seek_drag(e.position.x, true, dur, cx);
+                        }
+                    });
+                });
+            }).absolute().size_full());
         }
         if self.springs.any_moving() {
             window.request_animation_frame();

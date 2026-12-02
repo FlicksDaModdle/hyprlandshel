@@ -33,6 +33,12 @@ pub struct Now {
     pub prev: bool,
     /// What plays is a video (it can go into picture-in-picture).
     pub video: bool,
+    pub volume: f64,
+    pub muted: bool,
+    /// Seconds loaded ahead, from where it is.
+    pub buffered: f64,
+    /// It has subtitles of some kind (picture-in-picture can hide them).
+    pub subs: bool,
 }
 
 impl Now {
@@ -54,6 +60,10 @@ impl Now {
             next: v["next"] == true,
             prev: v["prev"] == true,
             video: v["video"] == true,
+            volume: v["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0),
+            muted: v["muted"] == true,
+            buffered: v["buffered"].as_f64().unwrap_or(0.0).max(0.0),
+            subs: v["subs"] == true,
         })
     }
     /// Where it is now: moved on since the report while it plays.
