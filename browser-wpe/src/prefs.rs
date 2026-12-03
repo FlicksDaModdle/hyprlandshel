@@ -85,6 +85,12 @@ pub struct Prefs {
     pub quick_on: bool,
     /// The shell-neutral look: no accent colour (greys only) and no bead, at home under any desktop.
     pub neutral: bool,
+    /// The address field shows the whole address, not only the site's name.
+    pub full_address: bool,
+    /// The toolbar's items in order, for the Safari and the Firefox and Chrome styles (empty: the
+    /// style's own).
+    pub toolbar_safari: Vec<String>,
+    pub toolbar_classic: Vec<String>,
     /// The start page: its background (0 plain, 1 a glow of the accent, 2 a picture), the picture
     /// (empty: the shell's wallpaper), and what is on it.
     pub nt_bg: u8,
@@ -161,6 +167,9 @@ impl Default for Prefs {
             accent_own: false,
             quick_on: false,
             neutral: false,
+            full_address: false,
+            toolbar_safari: vec![],
+            toolbar_classic: vec![],
             nt_bg: 1,
             nt_image: String::new(),
             nt_clock: true,
@@ -238,6 +247,9 @@ impl Prefs {
             accent_own: b("accentOwn", d.accent_own),
             quick_on: b("quickOn", d.quick_on),
             neutral: b("neutral", d.neutral),
+            full_address: b("fullAddress", d.full_address),
+            toolbar_safari: v["toolbarSafari"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            toolbar_classic: v["toolbarClassic"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             nt_bg: n("ntBg", d.nt_bg as u64).min(2) as u8,
             nt_image: s("ntImage", ""),
             nt_clock: b("ntClock", d.nt_clock),
@@ -281,6 +293,9 @@ impl Prefs {
         v["accentOwn"] = json!(self.accent_own);
         v["quickOn"] = json!(self.quick_on);
         v["neutral"] = json!(self.neutral);
+        v["fullAddress"] = json!(self.full_address);
+        v["toolbarSafari"] = json!(self.toolbar_safari);
+        v["toolbarClassic"] = json!(self.toolbar_classic);
         v["ntBg"] = json!(self.nt_bg);
         v["ntImage"] = json!(self.nt_image);
         v["ntClock"] = json!(self.nt_clock);

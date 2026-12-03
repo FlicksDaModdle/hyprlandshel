@@ -1,6 +1,6 @@
 //! The history page: what was visited, searchable, by day, with clearing by how far back.
 
-use crate::engine::Cmd;
+
 use crate::{now_secs, quick, save_history, web, Browser};
 use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, SharedString, Window};
 

@@ -33,6 +33,7 @@ mod web;
 mod hyprbind;
 mod spotlight;
 mod menuhost;
+mod toolbar_ui;
 mod windows;
 mod pip;
 mod dragcard;
@@ -465,6 +466,9 @@ struct Browser {
     menu_origin_for: MenuState,
     pub(crate) win_w: f32,
     menu_was_active: bool,
+    /// The toolbar's right-click menu (Customize toolbar…), and customizing it.
+    tb_menu: Option<gpui::Point<Pixels>>,
+    pub(crate) customizing: bool,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
     pw_pop: Option<passwords_ui::PwPop>,
@@ -811,6 +815,8 @@ impl Browser {
             menu_origin_for: MenuState::default(),
             win_w: 0.0,
             menu_was_active: false,
+            tb_menu: None,
+            customizing: false,
             bar_menu: None,
             strip_menu: None,
             pdfs: HashMap::new(),
@@ -1596,6 +1602,39 @@ impl Browser {
         let id = windows::next_tab_id();
         self.tabs.push(Tab { private: false, internal: true, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: "Settings".into(), uri: "hyprshell://settings".into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
         self.select(id, cx);
+    }
+
+    /// One of the browser's own pages, asked for in the address field: in this tab, in place of what
+    /// it showed (that page can be brought back with Ctrl+Shift+T); where the page is open already in
+    /// another tab, that one (and an empty new tab it was asked from goes).
+    pub fn page_here(&mut self, kind: u8, cx: &mut Context<Self>) {
+        let cur = self.current;
+        let Some(ix) = self.tabs.iter().position(|t| t.id == cur) else { return self.open_page_tab(kind, cx) };
+        let here = &self.tabs[ix];
+        if here.internal && !here.pdf && here.page == kind {
+            return;
+        }
+        let blank = !here.internal && web::is_newtab(&here.uri);
+        let elsewhere = self.tabs.iter().any(|t| t.internal && !t.pdf && t.page == kind);
+        self.open_page_tab(kind, cx);
+        let new = self.current;
+        if elsewhere {
+            if blank {
+                self.close_tab(cur, cx);
+                self.ghosts.retain(|g| g.1 != cur);
+                self.select(new, cx);
+            }
+            return;
+        }
+        if let Some(ni) = self.tabs.iter().position(|t| t.id == new) {
+            let mut t = self.tabs.remove(ni);
+            t.group = self.tabs.get(ix).and_then(|x| x.group);
+            self.tabs.insert(ix.min(self.tabs.len()), t);
+        }
+        self.close_tab(cur, cx);
+        self.ghosts.retain(|g| g.1 != cur);
+        self.select(new, cx);
+        self.save();
     }
 
     /// One of the browser's own pages in a tab of its own (the one that is open, or a new one).
@@ -2996,7 +3035,7 @@ impl Browser {
             return self.run_bookmarklet(&u, cx);
         }
         if let Some(k) = internal_page(&u) {
-            return self.open_page_tab(k, cx);
+            return self.page_here(k, cx);
         }
         if self.tabs.iter().any(|t| t.id == self.current && t.internal) {
             self.new_tab(Some(u), cx);
@@ -3018,7 +3057,7 @@ impl Browser {
                 }
             }
             Act::Tab(id) => self.select(id, cx),
-            Act::Page(k) => self.open_page_tab(k, cx),
+            Act::Page(k) => self.page_here(k, cx),
         }
         self.close_palette(cx);
     }
@@ -3704,6 +3743,10 @@ impl Browser {
             // A file: its name.
             let name = uri.rsplit('/').next().unwrap_or("").to_string();
             (glib::uri_unescape_string(name.as_str(), None::<&str>).map(|g| g.to_string()).unwrap_or(name), String::new())
+        } else if self.prefs.full_address {
+            // The whole address (without the https:// every page has).
+            let full = uri.strip_prefix("https://").unwrap_or(&uri).to_string();
+            (glib::uri_unescape_string(full.as_str(), None::<&str>).map(|g| g.to_string()).unwrap_or(full), String::new())
         } else { web::split_uri(&uri) };
         let secure = uri.starts_with("https://");
         let over = self.hov("addr");
@@ -3906,33 +3949,89 @@ impl Browser {
             d.on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
                 if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
             }))
+            // Right-click: Customize toolbar… (as Firefox has it).
+            .on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _w, cx| {
+                if b.style != Style::Arc {
+                    b.close_menus();
+                    b.tb_menu = Some(e.position);
+                    cx.notify();
+                }
+            }))
         };
+        // The items, in the order they are set to (Settings, History and the rest as asked for).
+        let items = if style == Style::Arc { vec![] } else { self.toolbar_items() };
+        let customizing = self.customizing;
+        let mut field = Some(field);
+        let (mut back, mut fwd, mut reload, mut tg_side, mut dl) = (Some(back), Some(fwd), Some(reload), Some(tg_side), dl);
+        let mut els: Vec<(String, gpui::AnyElement)> = vec![];
+        for (i, id) in items.iter().enumerate() {
+            let el: Option<gpui::AnyElement> = if customizing {
+                Some(self.tb_slot(i, id, cx))
+            } else {
+                match id.as_str() {
+                    "side" => tg_side.take(),
+                    "back" => back.take(),
+                    "fwd" => fwd.take(),
+                    "reload" => reload.take(),
+                    "downloads" => dl.take(),
+                    "address" => field.take().map(|f| f.into_any_element()),
+                    "space" => Some(div().flex_1().min_w(px(8.0)).into_any_element()),
+                    "history" => Some(self.tool("t_hist", "timer", true, false, self.history_open, cx, |b, _w, cx| b.open_page_tab(3, cx)).into_any_element()),
+                    "bookmarks" => Some(self.tool("t_bms", "list", true, false, self.bm_open, cx, |b, _w, cx| { b.bm_open = !b.bm_open; b.want_bm_focus = b.bm_open; b.want_page = !b.bm_open; cx.notify(); }).into_any_element()),
+                    "passwords" => Some(self.tool("t_pw", "key", true, false, self.pw_open, cx, |b, _w, cx| b.pw_need(passwords_ui::PwAction::Manager, cx)).into_any_element()),
+                    "settings" => Some(self.tool("t_set", "settings", true, false, self.settings_open, cx, |b, _w, cx| b.open_settings_tab(cx)).into_any_element()),
+                    "newtab" => Some(self.tool("t_nt", "newTab", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); }).into_any_element()),
+                    "private" => Some(self.tool("t_priv", "shield", true, false, false, cx, |b, w, cx| { b.new_private_tab(None, cx); b.open_palette("", w, cx); }).into_any_element()),
+                    _ => None,
+                }
+            };
+            if let Some(el) = el {
+                els.push((id.clone(), el));
+            }
+        }
+        // Customizing: past the last item, a place to drop one at the end.
+        let end_drop = customizing.then(|| {
+            let theme = t;
+            div().id("tb_end").w(px(36.0)).h(px(32.0)).flex_none().rounded(px(t.r_sm)).border_1().border_color(with_alpha(t.ink, 0.12))
+                .drag_over::<toolbar_ui::TbDrag>(move |s, _d, _w, _cx| s.border_color(theme.accent).bg(with_alpha(theme.accent, 0.12)))
+                .on_drop(cx.listener(|b, d: &toolbar_ui::TbDrag, _w, cx| b.tb_drop(d, None, cx)))
+                .into_any_element()
+        });
         match style {
-            // A narrow window (a small tile): the ends only as wide as their buttons, and the field takes
-            // the rest, instead of keeping it centred between two fixed ends that no longer fit.
-            Style::Safari if ww < 2.0 * CLUSTER + 320.0 => {
+            // Safari: the field in the middle, what comes before it at the left, after it at the right.
+            // A narrow window (a small tile): the ends only as wide as their buttons, the field the rest.
+            Style::Safari => {
+                let narrow = ww < 2.0 * CLUSTER + 320.0;
                 let tiny = ww < 520.0;
+                let mut left = div().flex_none().flex().items_center().gap(px(2.0)).child(bead).child(div().w(px(4.0)));
+                let mut right = div().flex_none().flex().items_center().justify_end().gap(px(2.0));
+                let mut mid: Option<gpui::AnyElement> = None;
+                for (id, el) in els {
+                    if id == "address" {
+                        mid = Some(el);
+                    } else if mid.is_none() {
+                        left = left.child(el);
+                    } else {
+                        right = right.child(el);
+                    }
+                }
+                right = right.children(end_drop).child(gear).child(div().w(px(if tiny { 2.0 } else { 6.0 }))).child(wb);
+                let mid = mid.unwrap_or_else(|| div().into_any_element());
+                let (left, right) = if narrow { (left, right) } else { (left.min_w(px(CLUSTER)), right.min_w(px(CLUSTER))) };
+                let middle = if narrow || customizing { div().flex_1().min_w_0().flex().child(mid) } else { div().flex_1().flex().justify_center().child(mid) };
                 drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(4.0)).px(px(if tiny { 6.0 } else { 10.0 })).border_b_1().border_color(t.rule)
-                    .child(div().flex_none().flex().items_center().gap(px(2.0)).child(bead).children((!tiny).then(|| tg_side))
-                        // Very narrow: back and forward only when there is somewhere to go, so the field keeps room.
-                        .children((!tiny || can_back).then(|| back)).children((!tiny || can_fwd).then(|| fwd)))
-                    .child(div().flex_1().min_w_0().child(field.w_full()))
-                    .child(div().flex_none().flex().items_center().gap(px(2.0)).children(dl).child(gear).child(div().w(px(if tiny { 2.0 } else { 4.0 }))).child(wb))
+                    .child(left).child(middle).child(right)
                     .into_any_element()
             }
-            Style::Safari => drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().px(px(10.0)).border_b_1().border_color(t.rule)
-                .child(div().w(px(CLUSTER)).flex_none().flex().items_center().gap(px(2.0)).child(bead).child(tg_side).child(div().w(px(6.0))).child(back).child(fwd))
-                .child(div().flex_1().flex().justify_center().child(field))
-                .child(div().w(px(CLUSTER)).flex_none().flex().items_center().justify_end().gap(px(2.0)).children(dl).child(gear).child(div().w(px(6.0))).child(wb))
-                .into_any_element(),
             Style::Classic => {
                 // With a tab bar the window's buttons and the bead are in the strip of tabs above.
                 let strip = !side;
-                drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).border_b_1().border_color(t.rule)
-                    .children((!strip).then(|| bead))
-                    .child(tg_side).child(back).child(fwd).child(reload)
-                    .child(div().flex_1().min_w_0().px(px(8.0)).child(field))
-                    .children(dl).child(gear)
+                let mut row = drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).border_b_1().border_color(t.rule)
+                    .children((!strip).then(|| bead));
+                for (id, el) in els {
+                    row = if id == "address" && !customizing { row.child(div().flex_1().min_w_0().px(px(8.0)).child(el)) } else { row.child(el) };
+                }
+                row.children(end_drop).child(gear)
                     .children((!strip).then(|| div().flex().items_center().child(div().w(px(6.0))).child(wb)))
                     .into_any_element()
             }
@@ -3942,8 +4041,8 @@ impl Browser {
                 let _ = wb;
                 let favs = self.arc_favorites(cx);
                 div().flex().flex_col().px(px(8.0)).pb(px(8.0))
-                    .child(drag(div().id("bar").h(px(44.0)).flex().items_center().gap(px(2.0)), cx).child(bead).child(back).child(fwd).child(reload).child(div().flex_1()).children(dl).child(gear))
-                    .child(div().pt(px(2.0)).child(field))
+                    .child(drag(div().id("bar").h(px(44.0)).flex().items_center().gap(px(2.0)), cx).child(bead).children(back).children(fwd).children(reload).child(div().flex_1()).children(dl).child(gear))
+                    .children(field.map(|f| div().pt(px(2.0)).child(f)))
                     .children(favs)
                     .into_any_element()
             }
@@ -4598,6 +4697,13 @@ impl Browser {
     fn menus(&mut self, sp: Space, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let at = |p: gpui::Point<Pixels>| gpui::point(p.x + px(sp.ox), p.y + px(sp.oy));
         let mut out: Vec<gpui::AnyElement> = vec![];
+        if let Some(pos) = self.tb_menu.map(at) {
+            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
+                ("Customize toolbar…".into(), Box::new(|b, cx| b.start_customizing(cx))),
+            ];
+            let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
+            out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "tbm_", cx));
+        }
         if let Some(pos) = self.strip_menu.map(at) {
             let rows = self.strip_rows();
             let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
@@ -4820,7 +4926,7 @@ impl Browser {
     }
 
     fn menu_state(&self) -> MenuState {
-        MenuState { strip: self.strip_menu, menu: self.menu, eng: self.eng_menu, bk: self.bk_menu.clone(), bar: self.bar_menu, gear: self.gear, page: self.page_menu }
+        MenuState { strip: self.strip_menu, menu: self.menu, eng: self.eng_menu, bk: self.bk_menu.clone(), bar: self.bar_menu, gear: self.gear, page: self.page_menu, tb: self.tb_menu }
     }
 
     fn set_menu_state(&mut self, m: MenuState) {
@@ -4831,6 +4937,7 @@ impl Browser {
         self.bar_menu = m.bar;
         self.gear = m.gear;
         self.page_menu = m.page;
+        self.tb_menu = m.tb;
     }
 
     pub(crate) fn close_menus(&mut self) {
@@ -5135,6 +5242,11 @@ impl Browser {
         let id = self.current;
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
+        }
+        if key == "escape" && self.customizing {
+            self.customizing = false;
+            cx.notify();
+            return;
         }
         // Escape closes whichever menu is open (the main one, a right-click one, the engine's).
         if key == "escape" && self.menu_state().any() {
@@ -5590,6 +5702,9 @@ impl Render for Browser {
         let mut page_overlays: Vec<gpui::AnyElement> = vec![];
         if self.settings_open {
             page_overlays.push(self.settings_view(cx));
+        }
+        if self.customizing {
+            page_overlays.push(self.customize_panel(cx));
         }
         if self.pdf_current() {
             page_overlays.push(self.pdf_view(window, cx));
@@ -6219,11 +6334,12 @@ pub(crate) struct MenuState {
     bar: Option<gpui::Point<Pixels>>,
     gear: bool,
     page: Option<gpui::Point<Pixels>>,
+    tb: Option<gpui::Point<Pixels>>,
 }
 
 impl MenuState {
     fn any(&self) -> bool {
-        self.strip.is_some() || self.menu.is_some() || self.eng || self.bk.is_some() || self.bar.is_some() || self.gear || self.page.is_some()
+        self.strip.is_some() || self.menu.is_some() || self.eng || self.bk.is_some() || self.bar.is_some() || self.gear || self.page.is_some() || self.tb.is_some()
     }
 }
 

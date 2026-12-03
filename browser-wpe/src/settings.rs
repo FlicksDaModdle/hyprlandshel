@@ -1020,9 +1020,14 @@ impl Browser {
         let fonts = [0u32, 10, 12, 14, 16, 20];
         let flabels: Vec<(String, bool)> = fonts.iter().map(|f| (if *f == 0 { "Off".to_string() } else { format!("{f} px") }, *f == p.min_font)).collect();
         let minf = self.s_choice("a_font", &flabels, cx, move |p, i| p.min_font = fonts[i]);
+        let full_sw = self.s_switch("full_addr", p.full_address, cx, |p, on| p.full_address = on);
+        let full_addr = self.s_row("Show the whole address", "Off: only the site's name, as Safari has it", full_sw);
+        let cust = self.s_pill("tb_cust".into(), "Customize…", cx, |b, cx| b.start_customizing(cx));
         if self.s_show(1) { page = page.child(self.s_section("Tabs and bars", vec![
             self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
             self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
+            full_addr,
+            self.s_row("Toolbar", "Its buttons and their order; also from right-clicking the toolbar", cust),
         ])); }
         if self.s_show(1) {
             let bg = self.s_choice("nt_bg", &pills(&["Plain", "Accent glow", "Picture"], p.nt_bg as usize), cx, |p, i| p.nt_bg = i as u8);
