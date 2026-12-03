@@ -81,6 +81,9 @@ pub struct Prefs {
     pub forms: bool,
     /// An accent colour of the browser's own instead of the shell's.
     pub accent_own: bool,
+    /// Quick search from anywhere: on, and the keys for it (Hyprland's spelling, "SUPER + K").
+    pub quick_on: bool,
+    pub quick_key: String,
     /// That colour, 0xRRGGBB.
     pub accent: u32,
     pub agent: u8,
@@ -144,6 +147,8 @@ impl Default for Prefs {
             prefetch: true,
             forms: true,
             accent_own: false,
+            quick_on: false,
+            quick_key: "SUPER + K".into(),
             accent: 0x3d7eff,
             agent: 0,
             cookies: 1,
@@ -211,6 +216,8 @@ impl Prefs {
             prefetch: b("prefetch", d.prefetch),
             forms: b("forms", d.forms),
             accent_own: b("accentOwn", d.accent_own),
+            quick_on: b("quickOn", d.quick_on),
+            quick_key: s("quickKey", &d.quick_key),
             accent: n("accent", d.accent as u64).min(0xffffff) as u32,
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
@@ -244,6 +251,8 @@ impl Prefs {
         });
         let mut v = v;
         v["accentOwn"] = json!(self.accent_own);
+        v["quickOn"] = json!(self.quick_on);
+        v["quickKey"] = json!(self.quick_key);
         v["accent"] = json!(self.accent);
         for (k, list) in [("listsOff", &self.lists_off), ("listsOn", &self.lists_on), ("listsCustom", &self.lists_custom), ("cosmeticOff", &self.cosmetic_off), ("blockPopups", &self.block_popups), ("blockMedia", &self.block_media), ("blockFonts", &self.block_fonts), ("noScript", &self.no_script)] {
             v[k] = json!(list);

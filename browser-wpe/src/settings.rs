@@ -37,6 +37,17 @@ impl Browser {
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
+        if (self.prefs.quick_on, &self.prefs.quick_key) != (before.quick_on, &before.quick_key) {
+            let prev = before.quick_on.then(|| before.quick_key.clone());
+            match crate::hyprbind::apply(prev.as_deref(), self.prefs.quick_on, &self.prefs.quick_key) {
+                Ok(()) if self.prefs.quick_on && crate::hyprbind::on_hyprland() => {
+                    let k = crate::hyprbind::pretty(&self.prefs.quick_key);
+                    self.say(&format!("{k} opens quick search"), cx);
+                }
+                Ok(()) => {}
+                Err(e) => self.say(&format!("Quick search's shortcut: {e}"), cx),
+            }
+        }
         let p = &self.prefs;
         if (p.block_popups != before.block_popups || p.block_media != before.block_media || p.block_fonts != before.block_fonts) && p.blocker {
             self.send_site_rules();
@@ -934,6 +945,42 @@ impl Browser {
         }
         if self.s_show(0) {
             page = page.child(self.s_section("Search", rows));
+        }
+
+        // Quick search: its switch and its keys (bound in Hyprland, see hyprbind.rs).
+        if self.s_show(0) {
+            let qs = self.s_switch("qs_on", p.quick_on, cx, |p, on| p.quick_on = on);
+            let capturing = self.capture == Some("quick_search");
+            let label = if capturing { "Press the keys…".to_string() } else { crate::hyprbind::pretty(&p.quick_key) };
+            let over = self.hov("qs_key");
+            let keyb = div().id("qs_key").h(px(32.0)).px(px(16.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                .bg(if capturing { t.accent } else if over { t.sel } else { t.hover }).border_1().border_color(t.edge)
+                .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(if capturing { t.on_accent } else { t.ink })
+                .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some("qs_key".into()) } else if b.hov("qs_key") { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|b, _e: &ClickEvent, w, cx| {
+                    b.capture = if b.capture == Some("quick_search") { None } else { Some("quick_search") };
+                    // The keys come to the window, not to a field.
+                    b.focus.focus(w);
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element();
+            let note = if !crate::hyprbind::on_hyprland() {
+                format!("Not on Hyprland: give this command a key in your desktop's settings: {}", crate::hyprbind::command())
+            } else if !crate::hyprbind::loader_present() {
+                "Hyprland's config doesn't read browser.lua, so the keys last until it reloads".to_string()
+            } else if capturing {
+                "With Super, Ctrl or Alt. Esc cancels".to_string()
+            } else {
+                "Click, then press the keys you want".to_string()
+            };
+            page = page.child(self.s_section("Quick search", vec![
+                self.s_row("Open quick search from anywhere", "Your tabs, bookmarks and history, searched over whatever is on screen", qs),
+                self.s_row("Shortcut", &note, keyb),
+            ]));
         }
 
         // Appearance.

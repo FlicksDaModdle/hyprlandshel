@@ -1096,6 +1096,20 @@ end
 -- drift from the default it replaced — which it did once already, when the
 -- generated file shadowed working binds with a worse version of the same
 -- thing.
+-- The browser's own shortcuts (its Settings → General → Quick search) are in browser.lua, which
+-- it writes; read before binds.lua so a shortcut set in the shell's Keybinds wins over it.
+do
+    local f = (os.getenv("HOME") or "") .. "/.config/hypr/browser.lua"
+    local h = io.open(f, "r")
+    if h then
+        h:close()
+        local ok, err = pcall(dofile, f)
+        if not ok then
+            print("hyprshell: browser.lua failed to load: " .. tostring(err))
+        end
+    end
+end
+
 _G.hyprshellCall = shell
 
 do

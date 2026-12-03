@@ -30,6 +30,7 @@ mod tabs_ui;
 mod groups;
 mod sites;
 mod web;
+mod hyprbind;
 mod spotlight;
 mod windows;
 mod pip;
@@ -4478,6 +4479,26 @@ impl Browser {
             if key == "escape" {
                 self.finish_rename(true, cx);
             }
+            return;
+        }
+        // Settings asked for quick search's keys: Hyprland's, for the whole desktop.
+        if self.capture == Some("quick_search") {
+            if key == "escape" {
+                self.capture = None;
+            } else if let Some(c) = hyprbind::combo(k) {
+                self.capture = None;
+                let ours = self.prefs.quick_on.then(|| self.prefs.quick_key.clone());
+                match hyprbind::taken_by(&c, ours.as_deref()) {
+                    Some(other) => self.say(&format!("{} is taken already ({other})", hyprbind::pretty(&c)), cx),
+                    None => self.set_prefs(|p| {
+                        p.quick_key = c;
+                        p.quick_on = true;
+                    }, cx),
+                }
+            } else if !matches!(key, "shift" | "control" | "alt" | "platform" | "super" | "") {
+                self.say("Use Super, Ctrl or Alt with the key", cx);
+            }
+            cx.notify();
             return;
         }
         // Settings asked for a shortcut: this key press is it (Esc cancels).
