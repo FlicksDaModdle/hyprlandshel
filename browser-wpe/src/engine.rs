@@ -1470,9 +1470,16 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                     fresh
                 });
                 if again {
-                    // As a reload by hand does (which works), a moment later, once the worker is up.
+                    // Past the worker: from the site itself (a hard reload), a moment later.
                     let v = v.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || v.reload());
+                    // (On this thread's own loop: the engine's; a plain timeout would wait on one that never runs.)
+                    glib::MainContext::ref_thread_default().spawn_local(async move {
+                        glib::timeout_future(std::time::Duration::from_millis(300)).await;
+                        if std::env::var_os("BROWSER_DEBUG").is_some() {
+                            eprintln!("preloader retry: view at {:?}", v.uri());
+                        }
+                        v.reload_bypass_cache()
+                    });
                     return true;
                 }
             }
