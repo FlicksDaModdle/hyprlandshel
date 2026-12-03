@@ -2441,6 +2441,25 @@ impl Interactivity {
                 });
                 window.request_animation_frame();
             }
+            // Hyprshell patch: the fingers lifted mid-swipe: it carries on and slows to a stop.
+            let fling = FLING.with(|f| f.borrow().get(&key).copied()).filter(|f| f.gliding);
+            if let Some(mut f) = fling {
+                let now = std::time::Instant::now();
+                let frames = (now.duration_since(f.frame).as_secs_f32() * 1000.0 / 16.0).clamp(0.25, 4.0);
+                f.frame = now;
+                {
+                    let mut o = scroll_offset.borrow_mut();
+                    o.x += px(f.v.0 * frames);
+                    o.y += px(f.v.1 * frames);
+                }
+                let k = 0.95f32.powf(frames);
+                f.v = (f.v.0 * k, f.v.1 * k);
+                f.gliding = f.v.0.abs() > 0.2 || f.v.1.abs() > 0.2;
+                FLING.with(|g| g.borrow_mut().insert(key, f));
+                if f.gliding {
+                    window.request_animation_frame();
+                }
+            }
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
@@ -2491,6 +2510,31 @@ impl Interactivity {
                         return;
                     }
                     WHEEL_GLIDE.with(|g| g.borrow_mut().remove(&key));
+                    // The speed of the fingers, smoothed over the last few events; when they lift
+                    // while it is moving, the fling starts.
+                    let now = std::time::Instant::now();
+                    FLING.with(|g| {
+                        let mut g = g.borrow_mut();
+                        let f = g.entry(key).or_insert(Fling { v: (0.0, 0.0), last: None, frame: now, gliding: false });
+                        if matches!(event.touch_phase, crate::TouchPhase::Ended) {
+                            let fresh = f.last.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(80));
+                            f.gliding = fresh && (f.v.0.abs() > 0.8 || f.v.1.abs() > 0.8);
+                            f.frame = now;
+                            if f.gliding {
+                                cx.notify(current_view);
+                            }
+                        } else if !delta_x.is_zero() || !delta_y.is_zero() {
+                            let dt = f.last.map(|t| now.duration_since(t).as_secs_f32() * 1000.0).unwrap_or(16.0).clamp(4.0, 50.0);
+                            let inst = (delta_x.0 * 16.0 / dt, delta_y.0 * 16.0 / dt);
+                            f.v = if f.gliding || f.last.is_none_or(|t| now.duration_since(t).as_millis() > 120) {
+                                inst
+                            } else {
+                                (f.v.0 * 0.4 + inst.0 * 0.6, f.v.1 * 0.4 + inst.1 * 0.6)
+                            };
+                            f.last = Some(now);
+                            f.gliding = false;
+                        }
+                    });
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
@@ -3297,7 +3341,17 @@ impl ScrollHandle {
     }
 }
 
+/// Hyprshell patch: a touchpad swipe's speed (pixels a 16 ms frame) and whether it is gliding on.
+#[derive(Clone, Copy)]
+struct Fling {
+    v: (f32, f32),
+    last: Option<std::time::Instant>,
+    frame: std::time::Instant,
+    gliding: bool,
+}
+
 thread_local! {
+    static FLING: RefCell<collections::HashMap<usize, Fling>> = RefCell::new(Default::default());
     /// Hyprshell patch: wheel notches still to travel, by scroll offset cell.
     static WHEEL_GLIDE: RefCell<collections::HashMap<usize, Point<Pixels>>> = RefCell::new(Default::default());
 }

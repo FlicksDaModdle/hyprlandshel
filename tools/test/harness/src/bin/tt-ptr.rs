@@ -93,6 +93,21 @@ fn main() {
             ptr.axis_discrete(t, Axis::VerticalScroll, 15.0 * sign, sign as i32);
             ptr.frame();
         }
+        "swipe" => {
+            // Two fingers on a touchpad: tt-ptr X Y swipe DY — a quick stroke of DY pixels over about
+            // 100 ms, then the fingers lift (a fling, for toolkits with momentum).
+            let total: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(300.0);
+            let steps = 8;
+            for i in 0..steps {
+                ptr.axis_source(wl_pointer::AxisSource::Finger);
+                ptr.axis(t + i * 12, Axis::VerticalScroll, total / steps as f64);
+                ptr.frame();
+                sync(12);
+            }
+            ptr.axis_source(wl_pointer::AxisSource::Finger);
+            ptr.axis_stop(t + steps * 12, Axis::VerticalScroll);
+            ptr.frame();
+        }
         "move" => {}
         "hover" => {
             let secs: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
