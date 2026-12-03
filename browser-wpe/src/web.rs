@@ -81,55 +81,111 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-pub fn newtab_html(template: &str, ground: &str, ink: &str, ink3: &str, accent: &str, hover: &str, tiles: &[Tile], private: bool) -> String {
+/// How the start page looks and what is on it (Settings → Appearance → New tab page).
+pub struct NewTab<'a> {
+    pub template: &'a str,
+    pub ground: &'a str,
+    pub ink: &'a str,
+    pub ink3: &'a str,
+    pub accent: &'a str,
+    pub tiles: &'a [Tile],
+    pub private: bool,
+    /// 0 plain, 1 a glow of the accent, 2 the picture.
+    pub bg: u8,
+    /// The picture, as a data address.
+    pub image: Option<String>,
+    pub clock: bool,
+    /// "Good evening, Sam": the name, if the greeting is wanted.
+    pub greeting: Option<String>,
+    pub search: bool,
+    pub dark: bool,
+}
+
+pub fn newtab_html(n: &NewTab) -> String {
+    let (ground, ink, ink3, accent) = (n.ground, n.ink, n.ink3, n.accent);
     let mut grid = String::new();
-    for t in tiles {
+    for t in n.tiles {
         let letter = t.title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let icon = match &t.icon {
             Some(d) => format!("<img src=\"{}\" alt=\"\">", esc(d)),
             None => format!("<span>{}</span>", esc(&letter)),
         };
-        grid.push_str(&format!("<a href=\"{}\"><i>{}</i><b>{}</b></a>", esc(&t.url), icon, esc(&t.title)));
+        grid.push_str(&format!("<a href=\"{}\" title=\"{}\"><i>{}</i><b>{}</b></a>", esc(&t.url), esc(&t.url), icon, esc(&t.title)));
     }
-    let tiles_html = if private {
+    let lower = if n.private {
         "<div id=p><b>Private browsing</b><span>Pages you open in this tab are not kept: no history, no saved session, and its cookies and site data are deleted when you close the last private tab. Sites, your network and your employer or school can still see what you visit.</span></div>".to_string()
     } else if grid.is_empty() {
         String::new()
     } else {
-        format!("<div id=g>{grid}</div>")
+        format!("<nav id=g>{grid}</nav>")
     };
-    let template_json = serde_json::to_string(template).unwrap_or_default();
+    let picture = n.bg == 2 && n.image.is_some();
+    // On a picture everything is white on frosted glass; otherwise cards a step off the ground.
+    let (fg, fg3) = if picture { ("#fff", "rgba(255,255,255,.78)") } else { (ink, ink3) };
+    let card = if picture { "rgba(22,22,24,.42)".to_string() } else if n.dark { "rgba(255,255,255,.065)".to_string() } else { "rgba(0,0,0,.045)".to_string() };
+    let card_hi = if picture { "rgba(30,30,34,.58)" } else if n.dark { "rgba(255,255,255,.11)" } else { "rgba(0,0,0,.08)" };
+    let edge = if picture { "rgba(255,255,255,.14)" } else if n.dark { "rgba(255,255,255,.07)" } else { "rgba(0,0,0,.07)" };
+    let shadow = if n.dark || picture { "0 10px 34px rgba(0,0,0,.28)" } else { "0 8px 28px rgba(0,0,0,.08)" };
+    // Focused: a little lighter and lifted, no coloured ring.
+    let shadow_hi = if n.dark || picture { "0 14px 44px rgba(0,0,0,.38)" } else { "0 12px 36px rgba(0,0,0,.12)" };
+    let edge_hi = if picture { "rgba(255,255,255,.24)" } else if n.dark { "rgba(255,255,255,.13)" } else { "rgba(0,0,0,.12)" };
+    let background = match (n.bg, &n.image) {
+        (2, Some(img)) => format!("linear-gradient(180deg,rgba(0,0,0,.38),rgba(0,0,0,.18) 40%,rgba(0,0,0,.45)),url(\"{img}\") center/cover no-repeat fixed,{ground}"),
+        (1, _) | (2, None) => format!("radial-gradient(120% 70% at 50% -10%,color-mix(in srgb,{accent} 22%,transparent),transparent 62%),radial-gradient(80% 50% at 85% 110%,color-mix(in srgb,{accent} 10%,transparent),transparent 70%),{ground}"),
+        _ => ground.to_string(),
+    };
+    let clock = if n.clock { "<div id=t></div>" } else { "" };
+    let greet = match (&n.greeting, n.clock) {
+        (Some(_), _) | (None, true) => "<div id=d></div>",
+        _ => "",
+    };
+    let search = if n.search {
+        r#"<form id=f><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg><input id=q placeholder="Search or enter an address" autofocus autocomplete=off spellcheck=false><kbd>↵</kbd></form>"#
+    } else {
+        ""
+    };
+    let name_json = serde_json::to_string(&n.greeting).unwrap_or_else(|_| "null".into());
+    let template_json = serde_json::to_string(n.template).unwrap_or_default();
     let font = crate::engine::system_fonts().0.replace('\'', "");
     format!(
         r#"<!doctype html><meta charset=utf-8><title>New tab</title>
 <style>
-html,body{{height:100%;margin:0;background:{ground};color:{ink};font-family:'{font}',system-ui,sans-serif}}
-body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px}}
-#t{{font-size:72px;font-weight:600;letter-spacing:-2px}}
-#d{{color:{ink3};font-size:15px;margin-top:-18px}}
-form{{width:min(560px,86vw)}}
-input{{width:100%;box-sizing:border-box;height:52px;border-radius:26px;border:1px solid transparent;background:{hover};color:{ink};font:inherit;font-size:16px;padding:0 24px;outline:none;transition:border-color .15s}}
-input::placeholder{{color:{ink3}}}
-input:focus{{border-color:{accent}}}
-#g{{display:grid;grid-template-columns:repeat(auto-fill,108px);gap:10px 14px;justify-content:center;width:min(760px,90vw);margin-top:6px}}
-#g a{{display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 6px 10px;border-radius:18px;text-decoration:none;color:{ink};transition:background .15s,transform .15s}}
-#g a:hover{{background:{hover};transform:translateY(-2px)}}
-#g i{{width:56px;height:56px;border-radius:15px;background:{hover};display:flex;align-items:center;justify-content:center;font-style:normal;overflow:hidden}}
-#g i img{{width:32px;height:32px;object-fit:contain}}
-#g i span{{font-size:24px;font-weight:600;color:{ink3}}}
-#p{{display:flex;flex-direction:column;gap:8px;align-items:center;text-align:center;max-width:520px;margin-top:6px;color:{ink3};font-size:13.5px;line-height:1.55}}
+html,body{{min-height:100%;margin:0}}
+body{{background:{background};color:{fg};font-family:'{font}',system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:17vh 0 8vh;box-sizing:border-box;-webkit-font-smoothing:antialiased}}
+main{{display:flex;flex-direction:column;align-items:center;width:min(680px,88vw);animation:in .38s cubic-bezier(.2,.8,.2,1) both}}
+@keyframes in{{from{{opacity:0;transform:translateY(10px)}}}}
+#t{{font-size:88px;font-weight:300;letter-spacing:-3px;line-height:1;font-variant-numeric:tabular-nums}}
+#d{{color:{fg3};font-size:16px;margin-top:12px;font-weight:450}}
+form{{position:relative;width:100%;margin-top:34px}}
+form svg{{position:absolute;z-index:1;left:20px;top:50%;width:20px;height:20px;transform:translateY(-50%);fill:none;stroke:{fg3};stroke-width:2;stroke-linecap:round;pointer-events:none}}
+form kbd{{position:absolute;z-index:1;right:16px;top:50%;transform:translateY(-50%);font:inherit;font-size:12px;color:{fg3};border:1px solid {edge};border-radius:7px;padding:2px 7px;opacity:0;transition:opacity .15s}}
+form:focus-within kbd{{opacity:1}}
+input{{width:100%;box-sizing:border-box;height:58px;border-radius:20px;border:1px solid {edge};background:{card};color:{fg};font:inherit;font-size:16.5px;padding:0 54px;outline:none;box-shadow:{shadow};-webkit-backdrop-filter:blur(22px) saturate(1.5);backdrop-filter:blur(22px) saturate(1.5);transition:box-shadow .18s,border-color .18s,background .18s}}
+input::placeholder{{color:{fg3}}}
+input:hover{{background:{card_hi}}}
+input:focus{{background:{card_hi};border-color:{edge_hi};box-shadow:{shadow_hi}}}
+#g{{display:grid;grid-template-columns:repeat(auto-fit,104px);justify-content:center;gap:8px;width:100%;margin-top:30px}}
+#g a{{display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 4px 11px;border-radius:18px;text-decoration:none;color:{fg};transition:background .16s,transform .16s}}
+#g a:hover{{background:{card};transform:translateY(-2px)}}
+#g a:active{{transform:translateY(0) scale(.97)}}
+#g i{{width:54px;height:54px;border-radius:17px;background:{card};border:1px solid {edge};display:flex;align-items:center;justify-content:center;font-style:normal;overflow:hidden;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}}
+#g i img{{width:30px;height:30px;object-fit:contain}}
+#g i span{{font-size:22px;font-weight:600;color:{accent}}}
+#g b{{font-weight:500;font-size:12.5px;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:{fg3}}}
+#p{{display:flex;flex-direction:column;gap:8px;align-items:center;text-align:center;max-width:520px;margin-top:30px;color:{fg3};font-size:13.5px;line-height:1.55}}
 #p b{{color:{accent};font-size:15px;font-weight:600}}
-#g b{{font-weight:500;font-size:12.5px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:{ink3}}}
 </style>
-<div id=t></div><div id=d></div>
-<form id=f><input id=q placeholder="Search or enter an address" autofocus autocomplete=off></form>
-{tiles_html}
+<main>{clock}{greet}{search}{lower}</main>
 <script>
-function tick(){{var n=new Date();document.getElementById('t').textContent=n.toLocaleTimeString([],{{hour:'2-digit',minute:'2-digit'}});
-document.getElementById('d').textContent=n.toLocaleDateString([],{{weekday:'long',month:'long',day:'numeric'}});}}
+var NAME={name_json};
+function tick(){{var n=new Date(),t=document.getElementById('t'),d=document.getElementById('d');
+if(t)t.textContent=n.toLocaleTimeString([],{{hour:'numeric',minute:'2-digit'}});
+if(d){{var h=n.getHours(),g=h<5?'Good night':h<12?'Good morning':h<18?'Good afternoon':'Good evening';
+var day=n.toLocaleDateString([],{{weekday:'long',month:'long',day:'numeric'}});
+d.textContent=NAME!==null?(g+(NAME?', '+NAME:'')+(t?'  ·  '+day:'')):day;}}}}
 tick();setInterval(tick,10000);
-var T={{template:{template_json}}};
-document.getElementById('f').onsubmit=function(e){{e.preventDefault();var v=document.getElementById('q').value.trim();if(!v)return;
+var T={{template:{template_json}}},F=document.getElementById('f');
+if(F)F.onsubmit=function(e){{e.preventDefault();var v=document.getElementById('q').value.trim();if(!v)return;
 if(/^[a-z]+:\/\//i.test(v)){{location.href=v;return}}
 if(!/\s/.test(v)&&/[.:]/.test(v)){{location.href=(/^(localhost|127\.|192\.168\.|10\.)/.test(v)?'http://':'https://')+v;return}}
 var w=encodeURIComponent(v);location.href=T.template.indexOf('%s')>=0?T.template.replace('%s',w):T.template+w;}};

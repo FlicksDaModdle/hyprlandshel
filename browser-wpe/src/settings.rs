@@ -37,6 +37,15 @@ impl Browser {
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
+        let nt = |p: &Prefs| (p.nt_bg, p.nt_image.clone(), p.nt_clock, p.nt_greeting, p.nt_search, p.nt_tiles, p.nt_count);
+        if nt(&self.prefs) != nt(&before) {
+            // Start pages already open show it at once.
+            let open: Vec<(u64, bool)> = self.tabs.iter().filter(|t| !t.internal && t.uri.is_empty()).map(|t| (t.id, t.private)).collect();
+            for (id, private) in open {
+                let page = self.start_page(private);
+                self.engine.send(Cmd::Html(id, page));
+            }
+        }
         if (self.prefs.quick_on, &self.prefs.quick_key) != (before.quick_on, &before.quick_key) {
             let prev = before.quick_on.then(|| before.quick_key.clone());
             match crate::hyprbind::apply(prev.as_deref(), self.prefs.quick_on, &self.prefs.quick_key) {
@@ -870,6 +879,24 @@ impl Browser {
         cx.notify();
     }
 
+    /// A picture for the start page, from the file chooser.
+    fn pick_start_picture(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("hyprshell-files").arg("--pick").output().ok().filter(|o| o.status.success());
+            let _ = tx.send(out.and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string())).filter(|p| !p.is_empty()));
+        });
+        cx.spawn(async move |this, cx| {
+            let path = rx.await.ok().flatten();
+            let _ = this.update(cx, |b, cx| match path {
+                Some(p) if image::open(&p).is_ok() => b.set_prefs(|pr| pr.nt_image = p, cx),
+                Some(_) => b.say("That isn't a picture the browser can open", cx),
+                None => {}
+            });
+        })
+        .detach();
+    }
+
     /// Whether a page's sections are drawn: the page picked, or every page while searching.
     fn s_show(&self, pg: u8) -> bool {
         !self.s_q.is_empty() || self.s_page == pg
@@ -1003,6 +1030,38 @@ impl Browser {
             self.s_row("Tabs", "A bar under the toolbar, or a sidebar", lay),
             self.s_row("Bookmarks bar", "Your bookmarks under the tabs, once you have some", bkbar),
         ])); }
+        if self.s_show(1) {
+            let bg = self.s_choice("nt_bg", &pills(&["Plain", "Accent glow", "Picture"], p.nt_bg as usize), cx, |p, i| p.nt_bg = i as u8);
+            let clock = self.s_switch("nt_clock", p.nt_clock, cx, |p, on| p.nt_clock = on);
+            let greet = self.s_switch("nt_greet", p.nt_greeting, cx, |p, on| p.nt_greeting = on);
+            let search = self.s_switch("nt_search", p.nt_search, cx, |p, on| p.nt_search = on);
+            let tiles = self.s_choice("nt_tiles", &pills(&["None", "Favourites", "Favourites and most visited"], p.nt_tiles as usize), cx, |p, i| p.nt_tiles = i as u8);
+            const COUNTS: [u8; 4] = [6, 8, 12, 18];
+            let counts: Vec<(String, bool)> = COUNTS.iter().map(|n| (n.to_string(), *n == p.nt_count)).collect();
+            let count = self.s_choice("nt_count", &counts, cx, move |p, i| p.nt_count = COUNTS[i]);
+            let mut rows = vec![self.s_row("Background", "Behind the clock and the search field", bg)];
+            if p.nt_bg == 2 {
+                let choose = self.s_pill("nt_pick".into(), "Choose…", cx, |b, cx| b.pick_start_picture(cx));
+                let mut ctl = div().flex().gap(px(6.0)).child(choose);
+                if !p.nt_image.is_empty() {
+                    ctl = ctl.child(self.s_pill("nt_wall".into(), "Use the wallpaper", cx, |b, cx| b.set_prefs(|p| p.nt_image.clear(), cx)));
+                }
+                let note = if p.nt_image.is_empty() {
+                    "Your shell's wallpaper".to_string()
+                } else {
+                    std::path::Path::new(&p.nt_image).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
+                };
+                rows.push(self.s_row("Picture", &note, ctl.into_any_element()));
+            }
+            rows.push(self.s_row("Clock", "The time, large", clock));
+            rows.push(self.s_row("Greeting", "Good morning or evening, with your name and the date", greet));
+            rows.push(self.s_row("Search field", "Search or go to an address from the page itself", search));
+            rows.push(self.s_row("Sites", "Tiles for the sites you go to", tiles));
+            if p.nt_tiles > 0 {
+                rows.push(self.s_row("How many sites", "At most", count));
+            }
+            page = page.child(self.s_section("New tab page", rows));
+        }
         if self.s_show(1) { page = page.child(self.s_section("Websites' look", vec![
             self.s_row("Websites look", "Sites that offer a dark and a light design follow this", theme_c),
             self.s_row("Page zoom", "For pages you open from now on; Ctrl + and − change one tab", zoom),

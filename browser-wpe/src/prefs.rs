@@ -85,6 +85,16 @@ pub struct Prefs {
     pub quick_on: bool,
     /// The shell-neutral look: no accent colour (greys only) and no bead, at home under any desktop.
     pub neutral: bool,
+    /// The start page: its background (0 plain, 1 a glow of the accent, 2 a picture), the picture
+    /// (empty: the shell's wallpaper), and what is on it.
+    pub nt_bg: u8,
+    pub nt_image: String,
+    pub nt_clock: bool,
+    pub nt_greeting: bool,
+    pub nt_search: bool,
+    /// Sites: 0 none, 1 favourites, 2 favourites then the most visited; at most `nt_count` of them.
+    pub nt_tiles: u8,
+    pub nt_count: u8,
     pub quick_key: String,
     /// That colour, 0xRRGGBB.
     pub accent: u32,
@@ -151,6 +161,13 @@ impl Default for Prefs {
             accent_own: false,
             quick_on: false,
             neutral: false,
+            nt_bg: 1,
+            nt_image: String::new(),
+            nt_clock: true,
+            nt_greeting: true,
+            nt_search: true,
+            nt_tiles: 2,
+            nt_count: 12,
             quick_key: "SUPER + K".into(),
             accent: 0x3d7eff,
             agent: 0,
@@ -221,6 +238,13 @@ impl Prefs {
             accent_own: b("accentOwn", d.accent_own),
             quick_on: b("quickOn", d.quick_on),
             neutral: b("neutral", d.neutral),
+            nt_bg: n("ntBg", d.nt_bg as u64).min(2) as u8,
+            nt_image: s("ntImage", ""),
+            nt_clock: b("ntClock", d.nt_clock),
+            nt_greeting: b("ntGreeting", d.nt_greeting),
+            nt_search: b("ntSearch", d.nt_search),
+            nt_tiles: n("ntTiles", d.nt_tiles as u64).min(2) as u8,
+            nt_count: n("ntCount", d.nt_count as u64).clamp(4, 24) as u8,
             quick_key: s("quickKey", &d.quick_key),
             accent: n("accent", d.accent as u64).min(0xffffff) as u32,
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
@@ -257,6 +281,13 @@ impl Prefs {
         v["accentOwn"] = json!(self.accent_own);
         v["quickOn"] = json!(self.quick_on);
         v["neutral"] = json!(self.neutral);
+        v["ntBg"] = json!(self.nt_bg);
+        v["ntImage"] = json!(self.nt_image);
+        v["ntClock"] = json!(self.nt_clock);
+        v["ntGreeting"] = json!(self.nt_greeting);
+        v["ntSearch"] = json!(self.nt_search);
+        v["ntTiles"] = json!(self.nt_tiles);
+        v["ntCount"] = json!(self.nt_count);
         v["quickKey"] = json!(self.quick_key);
         v["accent"] = json!(self.accent);
         for (k, list) in [("listsOff", &self.lists_off), ("listsOn", &self.lists_on), ("listsCustom", &self.lists_custom), ("cosmeticOff", &self.cosmetic_off), ("blockPopups", &self.block_popups), ("blockMedia", &self.block_media), ("blockFonts", &self.block_fonts), ("noScript", &self.no_script)] {

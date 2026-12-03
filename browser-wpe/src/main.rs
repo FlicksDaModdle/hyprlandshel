@@ -579,6 +579,64 @@ fn load_theme() -> Theme {
     t
 }
 
+/// The user's first name, for the start page's greeting (the passwd entry's full name; nothing if
+/// there is none).
+fn first_name() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|p| p.lines().find(|l| l.split(':').next() == Some(user.as_str())).map(|l| l.split(':').nth(4).unwrap_or("").to_string()))
+        .and_then(|g| g.split(',').next().and_then(|n| n.split_whitespace().next()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The start page's picture: the one chosen, else the shell's wallpaper (or the last photo it had),
+/// made small once (kept in the cache) and given as a data address.
+fn start_picture(chosen: &str) -> Option<String> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, std::time::SystemTime, String)>> = const { std::cell::RefCell::new(None) };
+    }
+    let path = if !chosen.trim().is_empty() {
+        chosen.trim().to_string()
+    } else {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/hyprshell/theme.json")).ok().and_then(|s| serde_json::from_str(&s).ok())?;
+        ["wallpaper", "wallpaperLast"].iter().filter_map(|k| v[*k].as_str()).find(|p| !p.is_empty() && std::path::Path::new(p).is_file())?.to_string()
+    };
+    let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    if let Some(hit) = LAST.with(|l| l.borrow().as_ref().filter(|(p, w, _)| *p == path && *w == when).map(|(_, _, d)| d.clone())) {
+        return Some(hit);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&path, when).hash(&mut h);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe");
+    let small = dir.join(format!("start-{:016x}.jpg", h.finish()));
+    if !small.is_file() {
+        let img = image::open(&path).ok()?.thumbnail(2560, 1600).to_rgb8();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&small).ok()?);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img).ok()?;
+    }
+    let data = format!("data:image/jpeg;base64,{}", base64(&std::fs::read(&small).ok()?));
+    LAST.with(|l| *l.borrow_mut() = Some((path, when, data.clone())));
+    Some(data)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(A[(n >> 18) as usize & 63] as char);
+        out.push(A[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
 fn session_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     std::path::Path::new(&home).join(".local/share/hyprshell-browser-wpe/session.json")
@@ -1495,7 +1553,7 @@ impl Browser {
             let page = if self.prefs.new_tab == 2 && !private {
                 format!("<!doctype html><title>New tab</title><body style='background:{}'></body>", c(t.ground))
             } else {
-                web::newtab_html(&self.prefs.search_template(), &c(t.ground), &c(t.ink), &c(t.ink3), &c(t.accent), &format!("rgba({},{},{},0.09)", (t.ink.r * 255.0) as u8, (t.ink.g * 255.0) as u8, (t.ink.b * 255.0) as u8), &if private { vec![] } else { self.start_tiles() }, private)
+                self.start_page(private)
             };
             self.engine.send(Cmd::Html(id, page));
         }
@@ -2996,6 +3054,31 @@ impl Browser {
     }
 
     /// The sites on the start page: bookmarks first, then the ones visited last, each once, with their icons.
+    /// The start page, as Settings → Appearance → New tab page has it.
+    fn start_page(&self, private: bool) -> String {
+        let t = &self.theme;
+        let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
+        let p = &self.prefs;
+        let tiles = if private || p.nt_tiles == 0 { vec![] } else { self.start_tiles() };
+        let image = (p.nt_bg == 2).then(|| start_picture(&p.nt_image)).flatten();
+        let (ground, ink, ink3, accent) = (c(t.ground), c(t.ink), c(t.ink3), c(t.accent));
+        web::newtab_html(&web::NewTab {
+            template: &p.search_template(),
+            ground: &ground,
+            ink: &ink,
+            ink3: &ink3,
+            accent: &accent,
+            tiles: &tiles,
+            private,
+            bg: p.nt_bg,
+            image,
+            clock: p.nt_clock,
+            greeting: p.nt_greeting.then(first_name),
+            search: p.nt_search,
+            dark: 0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b < 0.5,
+        })
+    }
+
     fn start_tiles(&self) -> Vec<web::Tile> {
         fn data_icon(host: &str) -> Option<String> {
             let bytes = std::fs::read(icon_dir().join(format!("{}.v2.png", icon_file(host)))).ok()?;
@@ -3012,9 +3095,10 @@ impl Browser {
         }
         let mut tiles: Vec<web::Tile> = vec![];
         let mut hosts: Vec<String> = vec![];
+        let max = self.prefs.nt_count as usize;
         let mut add = |title: &str, url: &str, tiles: &mut Vec<web::Tile>| {
             let host = web::split_uri(url).0;
-            if host.is_empty() || hosts.contains(&host) || tiles.len() >= 12 || !url.starts_with("http") {
+            if host.is_empty() || hosts.contains(&host) || tiles.len() >= max || !url.starts_with("http") {
                 return;
             }
             hosts.push(host.clone());
@@ -3026,8 +3110,10 @@ impl Browser {
         for i in &ordered {
             add(&i.title, &i.url, &mut tiles);
         }
-        for (u, t, _) in &self.history {
-            add(t, u, &mut tiles);
+        if self.prefs.nt_tiles == 2 {
+            for (u, t, _) in &self.history {
+                add(t, u, &mut tiles);
+            }
         }
         tiles
     }
