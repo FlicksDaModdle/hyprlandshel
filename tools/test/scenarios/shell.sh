@@ -167,7 +167,12 @@ test_screenshot_region() {
     tt-ptr 100 100 hover 0.4 >/dev/null 2>&1
     tt-ptr 300 250 hover 0.6 >/dev/null 2>&1
     shot frozen
-    drag 200 200 600 500
+    # Mid-drag the toolbar and the hint are out of the way (the shot shows only the picture).
+    tt-ptr 200 200 drag 600 500 1.6 >/dev/null 2>&1 &
+    local dp=$!
+    sleep 1.4
+    shot dragging
+    wait "$dp"
     wait_for 5 sh -c 'ls "$HOME"/Pictures/Screenshots/Screenshot_*.png' >/dev/null 2>&1 || fail "no screenshot was saved: $(tail -n 3 "$TT_LOGS/shell.log")"
     local f
     f=$(ls "$HOME"/Pictures/Screenshots/Screenshot_*.png 2>/dev/null | head -n 1)

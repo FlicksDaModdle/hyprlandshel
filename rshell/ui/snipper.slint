@@ -61,6 +61,10 @@ export component Snipper inherits Window {
     property <length> px: -1px;
     property <length> py: -1px;
     property <bool> dragging;
+    // The left button is down (any mode): the toolbar and the hint get out of the way, so all of
+    // the screen can be seen while choosing.
+    property <bool> held;
+    property <bool> busy: root.dragging || root.held;
     property <bool> taken;
 
     // The window under the pointer, cut to the screen (capture.rs): the
@@ -197,6 +201,7 @@ export component Snipper inherits Window {
             if e.kind == PointerEventKind.down {
                 if e.button == PointerEventButton.right { root.cancel(); return; }
                 if e.button != PointerEventButton.left { return; }
+                root.held = true;
                 root.px = self.mouse-x;
                 root.py = self.mouse-y;
                 if root.mode == "region" {
@@ -206,6 +211,7 @@ export component Snipper inherits Window {
                 }
             }
             if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                root.held = false;
                 root.finish();
             }
         }
@@ -228,6 +234,7 @@ export component Snipper inherits Window {
     public function reset() {
         root.taken = false;
         root.dragging = false;
+        root.held = false;
         root.px = -1px;
         root.py = -1px;
     }
@@ -235,16 +242,20 @@ export component Snipper inherits Window {
     // The toolbar: on the screen with the keyboard.
     if root.focused-here: Rectangle {
         x: (root.width - bar.width) / 2 - 2px;
-        y: 24px;
+        y: bar.y + 4px;
+        opacity: bar.opacity;
         width: bar.width + 4px;
         height: bar.height + 4px;
         border-radius: self.height / 2;
         background: #00000047;
     }
     bar := Rectangle {
-        visible: root.focused-here;
+        visible: root.focused-here && self.opacity > 0.01;
         x: (root.width - self.width) / 2;
-        y: 20px;
+        y: root.busy ? 8px : 20px;
+        opacity: root.busy ? 0 : 1;
+        animate opacity { duration: root.busy ? 110ms : 200ms; easing: ease-out; }
+        animate y { duration: root.busy ? 140ms : 240ms; easing: ease-out; }
         width: bar-row.preferred-width + 16px;
         height: 54px;
         border-radius: self.height / 2;
@@ -283,7 +294,7 @@ export component Snipper inherits Window {
             }
         }
     }
-    if root.focused-here && !root.dragging: Rectangle {
+    if root.focused-here && !root.busy: Rectangle {
         property <length> w: hint.preferred-width + 24px;
         x: (root.width - self.w) / 2;
         y: 20px + 54px + 12px;
