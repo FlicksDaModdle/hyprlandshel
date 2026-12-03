@@ -1451,6 +1451,27 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             if err.matches(wk::NetworkError::Cancelled) || err.matches(wk::PolicyError::FrameLoadInterruptedByPolicyChange) {
                 return false;
             }
+            // A site's service worker starting up as the page is asked for (YouTube's, the first visit
+            // after the browser starts): WebKit drops the request it preloaded for it. Asked again it
+            // loads, so it is asked again, once, instead of showing an error.
+            if err.message().to_ascii_lowercase().contains("preloader") {
+                thread_local! {
+                    static RETRIED: RefCell<HashMap<u64, std::time::Instant>> = RefCell::new(HashMap::new());
+                }
+                let again = RETRIED.with(|r| {
+                    let mut r = r.borrow_mut();
+                    let fresh = r.get(&id).map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(10));
+                    if fresh {
+                        r.insert(id, std::time::Instant::now());
+                    }
+                    fresh
+                });
+                if again {
+                    let (v, uri) = (v.clone(), uri.to_string());
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || v.load_uri(&uri));
+                    return true;
+                }
+            }
             if let Some(page) = no_https_page(&h, id, uri) {
                 v.load_alternate_html(&page, uri, None);
                 return true;
