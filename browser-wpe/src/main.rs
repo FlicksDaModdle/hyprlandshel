@@ -4410,7 +4410,15 @@ impl Browser {
             Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H + BAR_H - 4.0),
             _ => (ww - 288.0, BAR_H - 4.0),
         };
-        let (mx, my) = (mx + sp.ox, my + sp.oy);
+        // Its height: rows, lines, the zoom row, padding and border.
+        let tall = items.iter().map(|it| match it { It::Row(..) => 34.0, It::Sep => 11.0, It::Zoom => 40.0 }).sum::<f32>() + 14.0;
+        let (mx, mut my) = (mx + sp.ox, my + sp.oy);
+        // No room under its button before the screen's bottom (a window low on the screen): over the
+        // button, or as high as it fits.
+        if my + tall > sp.h - 8.0 {
+            let over = my - BAR_H - tall + 2.0;
+            my = if over >= 8.0 { over } else { (sp.h - tall - 8.0).max(8.0) };
+        }
         let mut m = div().absolute().left(px(mx)).top(px(my + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
             .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, it) in items.into_iter().enumerate() {
@@ -4543,7 +4551,11 @@ impl Browser {
             rows.push(("-".into(), Box::new(|_b, _cx| {})));
             rows.push(("Search settings…".into(), Box::new(|b, cx| { b.open_settings_tab(cx); b.s_page = 0; })));
             let ab = self.addr_bounds.get();
-            out.push(self.menu_rows(rows, (f32::from(ab.origin.x) + sp.ox).max(8.0), f32::from(ab.origin.y) + sp.oy + f32::from(ab.size.height) + 6.0, "em_", cx));
+            let n = menu_height(&rows);
+            out.push(self.menu_rows(rows, (f32::from(ab.origin.x) + sp.ox).max(8.0), {
+                let below = f32::from(ab.origin.y) + sp.oy + f32::from(ab.size.height) + 6.0;
+                if below + n > sp.h - 8.0 { (f32::from(ab.origin.y) + sp.oy - n - 6.0).max(8.0) } else { below }
+            }, "em_", cx));
         }
         // A bookmark's menu, and the bar's (as Firefox has them).
         if self.bk_menu.is_some() || self.bar_menu.is_some() {
