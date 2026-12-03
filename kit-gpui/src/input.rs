@@ -52,6 +52,8 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    /// Whether the last edit put something in (not a deletion): what a completion may follow.
+    inserted: bool,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -71,6 +73,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            inserted: false,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -115,6 +118,21 @@ impl TextInput {
     pub fn set_text(&mut self, t: &str, cx: &mut Context<Self>) {
         self.content = t.to_string().into();
         self.selected_range = t.len()..t.len();
+        cx.notify();
+    }
+
+    /// What is being typed at the end of the box, if the last edit put text there.
+    pub fn typed_at_end(&self) -> Option<String> {
+        (self.inserted && self.marked_range.is_none() && self.selected_range == (self.content.len()..self.content.len())).then(|| self.text())
+    }
+
+    /// Add the rest of a completion, selected: typing on replaces it, Right or End keeps it.
+    pub fn complete(&mut self, rest: &str, cx: &mut Context<Self>) {
+        let at = self.content.len();
+        self.content = format!("{}{rest}", self.content).into();
+        self.selected_range = at..self.content.len();
+        self.selection_reversed = false;
+        self.inserted = false;
         cx.notify();
     }
 
@@ -394,6 +412,7 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
+        self.inserted = !new_text.is_empty();
         cx.emit(InputEvent::Change);
         cx.notify();
     }

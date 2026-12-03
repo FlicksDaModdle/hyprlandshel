@@ -9,6 +9,7 @@ mod writer;
 mod adblock;
 mod bookmarks;
 mod bookmarks_ui;
+mod complete;
 mod devtools;
 mod downloads;
 mod downloads_page;
@@ -362,6 +363,8 @@ struct Browser {
     drop_at: Rc<Cell<Option<usize>>>,
     /// The address field's rows, kept while what they come from is the same (asked every frame).
     sugg_memo: RefCell<Option<(u64, Vec<Sugg>)>>,
+    /// The address field's text finished from a site used often.
+    completion: Option<complete::Completion>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the downloads button is, for its panel to open under it.
@@ -626,6 +629,7 @@ fn now_secs() -> u64 {
 }
 
 fn save_history(h: &[(String, String, u64)]) {
+    complete::keep_only(h);
     writer::write(config_dir().join("history.json"), serde_json::to_string(h).unwrap_or_default());
 }
 
@@ -933,6 +937,7 @@ impl Browser {
             drop_hint: None,
             drop_at: Rc::new(Cell::new(None)),
             sugg_memo: RefCell::new(None),
+            completion: None,
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
@@ -1214,6 +1219,7 @@ impl Browser {
             InputEvent::Enter => b.pick(cx),
             InputEvent::Change => {
                 b.sel = 0;
+                b.finish_address(cx);
                 // The first suggestion's site, looked up before Enter is pressed (it comes from history
                 // and bookmarks: what is typed is not sent).
                 if b.prefs.prefetch && !b.cur().is_some_and(|t| t.private) {
@@ -1975,6 +1981,8 @@ impl Browser {
         if web::is_newtab(url) {
             return;
         }
+        let now = now_secs();
+        complete::visited(url, self.history.iter().find(|h| h.0 == url).map(|h| h.2), now);
         if let Some(i) = self.history.iter().position(|(u, _, _)| u == url) {
             let (u, t, _) = self.history.remove(i);
             self.history.insert(0, (u, if title.is_empty() { t } else { title.to_string() }, now_secs()));
@@ -2415,6 +2423,7 @@ impl Browser {
             a.select_everything(cx);
         });
         self.editing = true;
+        self.completion = None;
         self.sel = 0;
         self.menu = None;
         self.gear = false;
@@ -2434,12 +2443,34 @@ impl Browser {
         self.open_palette(&text, window, cx);
     }
 
+    /// Finish what is being typed from a site used often.
+    fn finish_address(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
+        if !self.prefs.suggestions {
+            return;
+        }
+        let Some(typed) = self.address.read(cx).typed_at_end() else { return };
+        // A bookmark's keyword and the browser's own pages mean what they say.
+        if self.bookmarks.by_keyword(&typed).is_some() || internal_page(&typed).is_some() {
+            return;
+        }
+        let visits: Vec<(&str, u32, u64)> = self.history.iter().map(|(u, _, at)| (u.as_str(), complete::count_of(u), *at)).collect();
+        let marked: Vec<&str> = self.bookmarks.items.iter().map(|i| i.url.as_str()).collect();
+        let Some(c) = complete::find(&typed, &visits, &marked, now_secs()) else { return };
+        let rest = c.full[typed.len()..].to_string();
+        if !rest.is_empty() {
+            self.address.update(cx, |a, cx| a.complete(&rest, cx));
+        }
+        self.completion = Some(c);
+    }
+
     /// The rows under the field: what it would do, then tabs and pages that match.
     fn suggestions(&self, cx: &Context<Self>) -> Vec<Sugg> {
         use std::hash::{Hash, Hasher};
         let q = self.address.read(cx).text();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&q, self.current, self.prefs.suggestions, self.history.len(), self.history.last().map(|x| x.2), self.bookmarks.items.len()).hash(&mut h);
+        let done = self.completion.as_ref().filter(|c| c.full == q);
+        (&q, done.map(|c| &c.typed), self.current, self.prefs.suggestions, self.history.len(), self.history.last().map(|x| x.2), self.bookmarks.items.len()).hash(&mut h);
         for t in &self.tabs {
             (t.id, &t.title, &t.uri).hash(&mut h);
         }
@@ -2449,7 +2480,18 @@ impl Browser {
                 return rows.clone();
             }
         }
-        let rows = self.make_suggestions(q);
+        // Completed: Enter goes to the site, and the rest of the list is about what was typed.
+        let rows = match done {
+            Some(c) => {
+                let mut rows = self.make_suggestions(c.typed.clone());
+                let title = self.history.iter().find(|h| h.0 == c.url).map(|h| h.1.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| web::split_uri(&c.url).0);
+                rows.retain(|r| !matches!(&r.act, Act::Go(u) if u.trim_end_matches('/') == c.url.trim_end_matches('/')));
+                rows.insert(0, Sugg { label: title, sub: c.url.clone(), act: Act::Go(c.url.clone()) });
+                rows.truncate(9);
+                rows
+            }
+            None => self.make_suggestions(q),
+        };
         *self.sugg_memo.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -2496,10 +2538,15 @@ impl Browser {
             for (u, title) in self.bookmarks.all().iter().filter(|(u, title)| u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql)).take(3) {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
             }
-            // The latest visits first, each page once.
+            // Sites that start with it first, then the most used; each page once.
             let mut seen: HashSet<&str> = HashSet::new();
             let mut hits: Vec<&(String, String, u64)> = self.history.iter().filter(|(u, title, _)| !self.tabs.iter().any(|t| &t.uri == u) && (u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql))).collect();
-            hits.sort_by_key(|h| std::cmp::Reverse(h.2));
+            let now = now_secs();
+            let rank = |h: &(String, String, u64)| (web::split_uri(&h.0).0.to_lowercase().starts_with(&ql), complete::score(&h.0, h.2, now));
+            hits.sort_by(|a, b| {
+                let (a, b) = (rank(a), rank(b));
+                b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1))
+            });
             for (u, title, _) in hits.into_iter().filter(|h| seen.insert(h.0.as_str())).take(5) {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: u.clone(), act: Act::Go(u.clone()) });
             }
