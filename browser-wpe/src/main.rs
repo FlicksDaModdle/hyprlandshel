@@ -5035,8 +5035,10 @@ impl Browser {
         if std::env::var("BROWSER_DEBUG").is_ok() {
             eprintln!("key {:?} ctrl={ctrl} shift={shift} finding={} editing={}", k.key, self.finding, self.editing);
         }
-        if self.eng_menu && key == "escape" {
-            self.eng_menu = false;
+        // Escape closes whichever menu is open (the main one, a right-click one, the engine's).
+        if key == "escape" && self.menu_state().any() {
+            self.close_menus();
+            self.gmenu = None;
             cx.notify();
             return;
         }
@@ -6045,9 +6047,12 @@ fn css_cursor(name: &str) -> CursorStyle {
 
 pub fn accent_edge(t: &Theme, r: f32) -> gpui::Div {
     let r = r.max(3.0);
-    div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(r + 3.0))
-        .child(div().absolute().top_0().left_0().right_0().h_full().rounded_t(px(r)).border_t(px(3.0)).border_color(with_alpha(t.accent, 0.32)))
-        .child(div().absolute().top_0().left_0().w(px(r + 52.0)).h_full().rounded_tl(px(r)).border_t(px(3.0)).border_color(t.accent))
+    // Each line is the top of a whole rounded outline, cut off a little under the corners: it follows
+    // them round to the sides instead of thinning out before it gets there.
+    let ring = |c: gpui::Rgba| div().absolute().top_0().left_0().h(px(2.0 * r + 12.0)).rounded(px(r)).border_t(px(3.0)).border_l(px(1.5)).border_r(px(1.5)).border_color(c);
+    div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(r + 4.0)).overflow_hidden()
+        .child(ring(with_alpha(t.accent, 0.32)).right_0())
+        .child(div().absolute().top_0().left_0().w(px(r + 52.0)).h_full().overflow_hidden().child(ring(t.accent).w(px(2.0 * r + 400.0))))
 }
 
 /// A file's type from its name, for a page given it by a drop.
