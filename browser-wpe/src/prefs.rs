@@ -87,6 +87,12 @@ pub struct Prefs {
     pub neutral: bool,
     /// The address field shows the whole address, not only the site's name.
     pub full_address: bool,
+    /// Translating pages: the language they go into ('' the system's), whether a page in another is
+    /// offered, the languages always translated, and those never offered.
+    pub tr_to: String,
+    pub tr_offer: bool,
+    pub tr_always: Vec<String>,
+    pub tr_never: Vec<String>,
     /// The toolbar's items in order, for the Safari and the Firefox and Chrome styles (empty: the
     /// style's own).
     pub toolbar_safari: Vec<String>,
@@ -169,6 +175,10 @@ impl Default for Prefs {
             quick_on: false,
             neutral: false,
             full_address: false,
+            tr_to: String::new(),
+            tr_offer: true,
+            tr_always: vec![],
+            tr_never: vec![],
             toolbar_safari: vec![],
             toolbar_classic: vec![],
             toolbar_arc: vec![],
@@ -250,6 +260,10 @@ impl Prefs {
             quick_on: b("quickOn", d.quick_on),
             neutral: b("neutral", d.neutral),
             full_address: b("fullAddress", d.full_address),
+            tr_to: v["trTo"].as_str().unwrap_or("").to_string(),
+            tr_offer: b("trOffer", d.tr_offer),
+            tr_always: v["trAlways"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            tr_never: v["trNever"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             toolbar_safari: v["toolbarSafari"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             toolbar_arc: v["toolbarArc"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             toolbar_classic: v["toolbarClassic"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
@@ -297,6 +311,10 @@ impl Prefs {
         v["quickOn"] = json!(self.quick_on);
         v["neutral"] = json!(self.neutral);
         v["fullAddress"] = json!(self.full_address);
+        v["trTo"] = json!(self.tr_to);
+        v["trOffer"] = json!(self.tr_offer);
+        v["trAlways"] = json!(self.tr_always);
+        v["trNever"] = json!(self.tr_never);
         v["toolbarSafari"] = json!(self.toolbar_safari);
         v["toolbarClassic"] = json!(self.toolbar_classic);
         v["toolbarArc"] = json!(self.toolbar_arc);

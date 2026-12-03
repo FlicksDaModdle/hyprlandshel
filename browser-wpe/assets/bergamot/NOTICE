@@ -1,0 +1,3 @@
+Bergamot translator (https://github.com/browsermt/bergamot-translator), npm @browsermt/bergamot-translator 0.4.9, MPL-2.0.
+registry.json: https://storage.googleapis.com/bergamot-models-sandbox/0.3.3/registry.json
+One change, marked "Hyprshell" in worker/translator-worker.js.

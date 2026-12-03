@@ -1,5 +1,8 @@
 #[path = "../engine.rs"]
 mod engine;
+#[path = "../translate.rs"]
+#[allow(dead_code)]
+mod translate;
 
 /// What the browser's own crate root gives engine.rs: the home folder.
 pub fn home_var() -> Result<String, std::env::VarError> {

@@ -22,6 +22,7 @@ pub const ACTS: &[Act] = &[
     a("new_private_tab", "New private tab", "Tabs", &["ctrl+shift+n"]),
     a("new_window", "New window", "Tabs", &["ctrl+n"]),
     a("new_private_window", "New private window", "Tabs", &["ctrl+shift+p"]),
+    a("translate", "Translate page", "Page", &["ctrl+shift+l"]),
     a("reopen_tab", "Reopen closed tab", "Tabs", &["ctrl+shift+t"]),
     a("tab_overview", "All tabs (overview and search)", "Tabs", &["ctrl+shift+a"]),
     a("close_duplicates", "Close duplicate tabs", "Tabs", &[]),

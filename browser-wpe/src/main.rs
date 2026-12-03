@@ -34,6 +34,8 @@ mod hyprbind;
 mod spotlight;
 mod menuhost;
 mod multiselect;
+mod translate;
+mod translate_ui;
 mod face;
 mod toolbar_ui;
 mod windows;
@@ -474,6 +476,12 @@ struct Browser {
     pub(crate) picked: Vec<u64>,
     /// A private window: every tab in it is private, nothing of it is kept, and it looks it.
     pub(crate) private_win: bool,
+    /// Translating: each tab's languages and how far it has got; the panel; a language list open
+    /// in it (true: the one to translate into); language packs being fetched.
+    pub(crate) tr: HashMap<u64, translate_ui::TrTab>,
+    pub(crate) tr_open: bool,
+    pub(crate) tr_pick: Option<bool>,
+    pub(crate) tr_dl: Option<translate_ui::TrDl>,
     pub(crate) customizing: bool,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
@@ -824,6 +832,10 @@ impl Browser {
             tb_menu: None,
             picked: vec![],
             private_win: false,
+            tr: HashMap::new(),
+            tr_open: false,
+            tr_pick: None,
+            tr_dl: None,
             customizing: false,
             bar_menu: None,
             strip_menu: None,
@@ -2044,8 +2056,17 @@ impl Browser {
                     if loading && !tab.loading {
                         tab.blocked.clear();
                     }
+                    let finished = !loading && tab.loading;
+                    let started = loading && !tab.loading;
+                    let web = tab.uri.starts_with("http") && !tab.internal;
                     tab.loading = loading;
                     tab.progress = progress;
+                    if started {
+                        self.tr_new_load(id);
+                    }
+                    if finished && web {
+                        self.engine.send(Cmd::PageLang(id));
+                    }
                 }
                 if !loading && id == self.current && self.inspect_when_loaded && self.prefs.inspector {
                     self.inspect_when_loaded = false;
@@ -2053,6 +2074,8 @@ impl Browser {
                 }
             }
             Ev::Picked { id, selector } => self.picked(id, selector, cx),
+            Ev::PageLang { id, lang, sample } => self.tr_page_lang(id, lang, sample, cx),
+            Ev::Translated { id, done, total, error } => self.tr_progress(id, done, total, error, cx),
             Ev::Cursor { id, name } => {
                 let c = css_cursor(&name);
                 if self.page_cursor.insert(id, c) != Some(c) && id == self.current {
@@ -3840,9 +3863,11 @@ impl Browser {
         let shows_reader = shows_host && !internal && uri.starts_with("http") && style != Style::Arc;
         let star_r = if style == Style::Safari { 32.0 } else { 4.0 };
         let reader_r = star_r + 28.0;
-        let shield_r = reader_r + if shows_reader { 28.0 } else { 0.0 };
+        let shows_tr = shows_host && !internal && !editing && self.tr_offered(self.current);
+        let tr_r = reader_r + if shows_reader { 28.0 } else { 0.0 };
+        let shield_r = tr_r + if shows_tr { 28.0 } else { 0.0 };
         let zoom_r = shield_r + if shows_shield { 30.0 } else { 2.0 };
-        let icons_r = [shows_reader, shows_host && (!internal || is_pdf), style == Style::Safari && !editing, shows_shield]
+        let icons_r = [shows_tr, shows_reader, shows_host && (!internal || is_pdf), style == Style::Safari && !editing, shows_shield]
             .iter()
             .filter(|x| **x)
             .count() as f32;
@@ -3934,6 +3959,19 @@ impl Browser {
                     }))
                     .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| b.start_reader(cx)))
                     .child(icons::icon("file", 14.0, t.ink2, t.accent, false, false))
+            }))
+            .children(shows_tr.then(|| {
+                let over = self.hov("addr_tr");
+                let on = self.tr_open || self.tr.get(&self.current).is_some_and(|s| s.phase != translate_ui::Phase::Off);
+                div().id("addr_tr").absolute().right(px(tr_r)).top(px(4.0)).size(px(24.0)).rounded(px(t.r_sm - 2.0)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
+                    .bg(if self.tr_open || over { t.sel } else { gpui::rgba(0) })
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_b, _e: &MouseDownEvent, _w, cx| cx.stop_propagation()))
+                    .on_hover(cx.listener(|b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some("addr_tr".into()) } else if b.hov("addr_tr") { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { cx.stop_propagation(); b.tr_toggle_panel(cx); }))
+                    .child(icons::icon("translate", 15.0, if on { t.accent } else { t.ink2 }, t.accent, false, false))
             }))
             .children(shows_shield.then(|| {
                 let over = self.hov("addr_shield");
@@ -4698,6 +4736,7 @@ impl Browser {
             It::Row("file", "Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
             It::Row("pip", if self.pip.as_ref().is_some_and(|p| p.0 == self.current) { "Back from picture-in-picture".into() } else { "Picture-in-picture".into() }, self.keymap.hint("pip"), Box::new(|b, cx| { let id = b.current; b.toggle_pip(id, cx); })),
             It::Row("search", "Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
+            It::Row("translate", "Translate page…".into(), self.keymap.hint("translate"), Box::new(|b, cx| b.tr_toggle_panel(cx))),
             It::Sep,
             It::Row("panelsTopLeft", if side { "Show the tab bar".into() } else { "Show the tab sidebar".into() }, self.keymap.hint("sidebar"), Box::new(move |b, cx| b.set_layout(if side { Layout::Bar } else { Layout::Side }, cx))),
             It::Sep,
@@ -5236,6 +5275,7 @@ impl Browser {
         match act {
             "new_window" => self.new_window(cx),
             "new_private_window" => self.new_private_window(cx),
+            "translate" => self.tr_toggle_panel(cx),
             "new_tab" => {
                 self.new_tab(None, cx);
                 self.open_palette("", window, cx);
@@ -5827,6 +5867,9 @@ impl Render for Browser {
         }
         if self.dlp_open {
             page_overlays.push(self.downloads_page(cx));
+        }
+        if let Some(p) = self.translate_panel(cx) {
+            page_overlays.push(p);
         }
         let fv = self.springs.get("find_v", if self.find_here() { 1.0 } else { 0.0 }, 200.0, 0.0) as f32;
         if fv > 0.01 && self.find_tab == self.current {

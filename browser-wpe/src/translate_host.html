@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>translator</title>
+<script type="module">
+// The browser's translator: Bergamot (Mozilla's, as Firefox has it) in workers of this page, on
+// this computer. Its files and the language packs come from hs-tr://, which only this page can read.
+import { BatchTranslator } from './translator.js';
+const post = m => webkit.messageHandlers.hsTrHost.postMessage(JSON.stringify(m));
+const cores = navigator.hardwareConcurrency || 2;
+const tr = new BatchTranslator({
+  registryUrl: 'hs-tr://app/registry.json',
+  workers: Math.max(1, Math.min(4, cores >> 2)),
+  batchSize: 16,
+  cacheSize: 4000,
+  downloadTimeout: 0,
+  pivotLanguage: 'en',
+});
+// (Not among the options: they are copied to the workers, and a function can't be.)
+tr.onerror = e => post({ error: String(e && e.message || e) });
+window.hsT = async (seq, from, to, texts) => {
+  try {
+    const out = await Promise.all(texts.map(text => tr.translate({ from, to, text, html: true, priority: seq }).then(r => r.target.text)));
+    post({ seq, out });
+  } catch (e) {
+    if (e && e.name === 'CancelledError') return;
+    post({ seq, error: String(e && e.message || e) });
+  }
+};
+window.hsTCancel = () => { try { tr.remove(() => true); } catch (e) {} };
+post({ ready: true });
+</script>

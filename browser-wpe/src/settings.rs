@@ -150,7 +150,7 @@ impl Browser {
             .into_any_element()
     }
 
-    fn s_switch(&mut self, id: &str, on: bool, cx: &mut Context<Self>, toggle: impl Fn(&mut Prefs, bool) + 'static) -> gpui::AnyElement {
+    pub(crate) fn s_switch(&mut self, id: &str, on: bool, cx: &mut Context<Self>, toggle: impl Fn(&mut Prefs, bool) + 'static) -> gpui::AnyElement {
         let t = self.theme;
         let id: SharedString = format!("sw_{id}").into();
         let kx = self.springs.get(&id, if on { 1.0 } else { 0.0 }, 240.0, 0.6) as f32;
@@ -163,7 +163,7 @@ impl Browser {
 
     /// A choice: two as a segmented control, more as a drop-down list (pills wrapped onto a second
     /// line once there were more than fit).
-    fn s_choice(&mut self, id: &str, options: &[(String, bool)], cx: &mut Context<Self>, pick: impl Fn(&mut Prefs, usize) + Clone + 'static) -> gpui::AnyElement {
+    pub(crate) fn s_choice(&mut self, id: &str, options: &[(String, bool)], cx: &mut Context<Self>, pick: impl Fn(&mut Prefs, usize) + Clone + 'static) -> gpui::AnyElement {
         if options.len() >= 3 {
             return self.s_dropdown(id, options, cx, pick);
         }
@@ -967,6 +967,11 @@ impl Browser {
         if self.s_show(0) {
             let imp = self.import_section(cx);
             page = page.child(imp);
+        }
+
+        if self.s_show(0) {
+            let tr = self.translation_section(cx);
+            page = page.child(tr);
         }
 
         // Search.
