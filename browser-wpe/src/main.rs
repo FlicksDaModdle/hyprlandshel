@@ -37,6 +37,7 @@ mod multiselect;
 mod translate;
 mod translate_ui;
 mod sleep;
+mod shot;
 mod face;
 mod toolbar_ui;
 mod windows;
@@ -2184,6 +2185,7 @@ impl Browser {
                 }
             }
             Ev::CaptureFailed { .. } => self.say("Couldn't make a PDF of this page", cx),
+            Ev::Shot { id, picture } => self.finish_shot(id, picture, cx),
             Ev::Capture { id, w, h, stride, bgra, json } => self.finish_capture(id, w, h, stride, bgra, json, cx),
             Ev::PdfReady { origin, path, uri } => {
                 if !path.is_empty() {
@@ -4740,6 +4742,8 @@ impl Browser {
             It::Row("globe", "Open page in Firefox".into(), self.keymap.hint("open_firefox"), Box::new(|b, cx| { let u = b.tabs.iter().find(|x| x.id == b.current).map(|x| x.uri.clone()).unwrap_or_default(); b.open_in_firefox(&u, cx); })),
             It::Row("downloadTray", "Save page".into(), self.keymap.hint("save_page"), Box::new(|b, cx| b.save_page(cx))),
             It::Row("file", "Print or save as PDF…".into(), self.keymap.hint("print"), Box::new(|b, cx| b.print_page(cx))),
+            It::Row("camera", "Screenshot of the whole page".into(), self.keymap.hint("shot_page"), Box::new(|b, cx| b.screenshot(true, cx))),
+            It::Row("crop", "Screenshot of what's in view".into(), self.keymap.hint("shot_view"), Box::new(|b, cx| b.screenshot(false, cx))),
             It::Row("pip", if self.pip.as_ref().is_some_and(|p| p.0 == self.current) { "Back from picture-in-picture".into() } else { "Picture-in-picture".into() }, self.keymap.hint("pip"), Box::new(|b, cx| { let id = b.current; b.toggle_pip(id, cx); })),
             It::Row("search", "Find in page…".into(), self.keymap.hint("find"), Box::new(|b, _cx| b.want_find = true)),
             It::Row("translate", "Translate page…".into(), self.keymap.hint("translate"), Box::new(|b, cx| b.tr_toggle_panel(cx))),
@@ -5064,6 +5068,8 @@ impl Browser {
                 }
                 if !internal && (page_uri.starts_with("http") || page_uri.starts_with("file:")) {
                     rows.push(("View page source".into(), Box::new(move |b, _cx| b.engine.send(Cmd::ViewSource(id)))));
+                    rows.push(("Screenshot of the whole page".into(), Box::new(|b, cx| b.screenshot(true, cx))));
+                    rows.push(("Screenshot of what's in view".into(), Box::new(|b, cx| b.screenshot(false, cx))));
                     // As uBlock Origin has it: the picker, on what was right-clicked.
                     let o = self.page_bounds.get().origin;
                     let zoom = self.tabs.iter().find(|x| x.id == id).map(|x| x.zoom).unwrap_or(1.0).max(0.1) as f32;
@@ -5323,6 +5329,8 @@ impl Browser {
             "forward" => self.engine.send(Cmd::Forward(id)),
             "reload" => self.engine.send(Cmd::Reload(id)),
             "print" => self.print_page(cx),
+            "shot_page" => self.screenshot(true, cx),
+            "shot_view" => self.screenshot(false, cx),
             "save_page" => self.save_page(cx),
             "pip" => {
                 let id = self.current;

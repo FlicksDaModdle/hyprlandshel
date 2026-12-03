@@ -71,6 +71,8 @@ impl Drop for UlSignal {
 }
 
 pub enum Cmd {
+    /// A picture of the page: all of it, or what is in view (Ev::Shot).
+    Shot { id: u64, full: bool },
     /// Put the tab to sleep: its view is let go, its history kept (`force`: the person asked).
     Sleep { id: u64, force: bool },
     /// Translate the tab's page between these languages (the packs are here).
@@ -321,6 +323,8 @@ pub struct SelectItem {
 }
 
 pub enum Ev {
+    /// The picture asked for: width, height, stride and BGRA; None when it couldn't be taken.
+    Shot { id: u64, picture: Option<(u32, u32, usize, Vec<u8>)> },
     /// The tab sleeps now; or it stays awake, being busy.
     Slept { id: u64, title: String, uri: String },
     Stayed { id: u64, asked: bool },
@@ -1795,7 +1799,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
             Cmd::Forms(_) => "Forms", Cmd::AddCookies(_) => "AddCookies", Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Shot { .. } => "Shot", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -2268,6 +2272,19 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         Cmd::Mute(id, m) => {
             if let Some((v, _, _)) = tab(id) {
                 v.set_is_muted(m);
+            }
+        }
+        Cmd::Shot { id, full } => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let region = if full { wk::SnapshotRegion::FullDocument } else { wk::SnapshotRegion::Visible };
+                    let picture = v.snapshot_future(region, wk::SnapshotOptions::empty()).await.ok().and_then(|img| {
+                        let bytes = img.as_bytes()?.to_vec();
+                        Some((img.width() as u32, img.height() as u32, img.stride() as usize, bytes))
+                    });
+                    let _ = tx.unbounded_send(Ev::Shot { id, picture });
+                });
             }
         }
         Cmd::Capture(id) => {
