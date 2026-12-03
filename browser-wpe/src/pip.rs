@@ -8,6 +8,7 @@ use gpui::{canvas, div, img, prelude::*, px, size, App, Bounds, ClickEvent, Cont
 use hyprshell_gpui_kit::{icons, springs::Springs, theme::Theme};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "hyprshell-browser-pip";
@@ -39,6 +40,8 @@ pub struct PipView {
     vol_set: Option<(f64, Instant)>,
     /// The page's subtitles are raised over the controls while they show.
     lifted: bool,
+    /// The video cut out of the page's last picture (which picture, where).
+    cut: Option<((usize, (u32, u32, u32, u32)), Arc<gpui::RenderImage>)>,
 }
 
 /// Speeds the speed button goes through.
@@ -112,7 +115,7 @@ pub fn open(browser: WeakEntity<Browser>, id: u64, vw: f64, vh: f64, theme: Them
             },
             |window, cx| {
                 window.set_window_title("Picture-in-picture");
-                let v = cx.new(|cx| PipView { browser: browser.clone(), id, theme, hover: false, hovered: None, focus: cx.focus_handle(), springs: Springs::new(), bar: Rc::new(Cell::new(Bounds::default())), margin: (EDGE, EDGE), drag: None, aspect: aspect as f32, moved: Instant::now(), hide_pending: false, seeking: None, seek_sent: Instant::now(), vol_drag: false, vol: Rc::new(Cell::new(Bounds::default())), bar_at: None, vol_set: None, lifted: false });
+                let v = cx.new(|cx| PipView { browser: browser.clone(), id, theme, hover: false, hovered: None, focus: cx.focus_handle(), springs: Springs::new(), bar: Rc::new(Cell::new(Bounds::default())), margin: (EDGE, EDGE), drag: None, aspect: aspect as f32, moved: Instant::now(), hide_pending: false, seeking: None, seek_sent: Instant::now(), vol_drag: false, vol: Rc::new(Cell::new(Bounds::default())), bar_at: None, vol_set: None, lifted: false, cut: None });
                 layer = window.is_layer_shell();
                 window.focus(&v.read(cx).focus.clone());
                 let b2 = browser.clone();
@@ -202,6 +205,38 @@ impl PipView {
             self.margin = ((d.margin.0 - dx).clamp(0.0, (screen.0 - ww).max(0.0)), (d.margin.1 - dy).clamp(0.0, (screen.1 - wh).max(0.0)));
         }
         w.set_layer_margin((0, self.margin.0.round() as i32, self.margin.1.round() as i32, 0));
+    }
+
+    /// The part `r` (x, y, w, h in its pixels) of the page's picture, as a picture of its own; kept
+    /// while the same frame shows.
+    fn cut(&mut self, ri: &Arc<gpui::RenderImage>, iw: u32, ih: u32, r: (u32, u32, u32, u32)) -> Option<Arc<gpui::RenderImage>> {
+        let key = (Arc::as_ptr(ri) as usize, r);
+        if let Some((k, c)) = &self.cut {
+            if *k == key {
+                return Some(c.clone());
+            }
+        }
+        let sz = ri.size(0);
+        let (fw, fh) = (sz.width.0.max(0) as u32, sz.height.0.max(0) as u32);
+        let _ = (iw, ih);
+        let (x, y) = (r.0.min(fw.saturating_sub(1)), r.1.min(fh.saturating_sub(1)));
+        let (w, h) = (r.2.min(fw - x).max(1), r.3.min(fh - y).max(1));
+        // The whole picture is the video already: as it is.
+        let out = if x == 0 && y == 0 && w == fw && h == fh {
+            ri.clone()
+        } else {
+            let bytes = ri.as_bytes(0)?;
+            let stride = fw as usize * 4;
+            let mut buf = Vec::with_capacity(w as usize * h as usize * 4);
+            for row in y..y + h {
+                let start = row as usize * stride + x as usize * 4;
+                buf.extend_from_slice(bytes.get(start..start + w as usize * 4)?);
+            }
+            let frame = image::Frame::new(image::RgbaImage::from_raw(w, h, buf)?);
+            Arc::new(gpui::RenderImage::new(smallvec::smallvec![frame]))
+        };
+        self.cut = Some((key, out.clone()));
+        Some(out)
     }
 
     fn act(&self, action: &str, value: f64, cx: &mut Context<Self>) {
@@ -427,11 +462,14 @@ impl Render for PipView {
             if w > 1.0 && h > 1.0 {
                 let k = (ww / w).min(wh / h);
                 let (bw, bh) = (w * k, h * k);
-                let (pw, ph) = (iw as f32 / at.dpr as f32 * k, ih as f32 / at.dpr as f32 * k);
-                root = root.child(
-                    div().absolute().left(px((ww - bw) / 2.0)).top(px((wh - bh) / 2.0)).w(px(bw)).h(px(bh)).overflow_hidden()
-                        .child(img(ri).absolute().left(px(-x * k)).top(px(-y * k)).w(px(pw)).h(px(ph)).object_fit(ObjectFit::Fill)),
-                );
+                // Just the video, cut out of the page's picture, so it can be drawn with round corners
+                // (an element clips only to a square box): round where it meets the window's corners.
+                let d = at.dpr as f32;
+                let r = ((x * d).round().max(0.0) as u32, (y * d).round().max(0.0) as u32, (w * d).round() as u32, (h * d).round() as u32);
+                let round = if bw >= ww - 1.5 && bh >= wh - 1.5 { RADIUS } else { 0.0 };
+                if let Some(cut) = self.cut(&ri, iw, ih, r) {
+                    root = root.child(img(cut).absolute().left(px((ww - bw) / 2.0)).top(px((wh - bh) / 2.0)).w(px(bw)).h(px(bh)).rounded(px(round)).object_fit(ObjectFit::Fill));
+                }
             }
         }
         if show > 0.01 {
