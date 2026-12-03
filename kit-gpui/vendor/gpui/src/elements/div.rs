@@ -2400,6 +2400,7 @@ impl Interactivity {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn paint_scroll_listener(
         &self,
         hitbox: &Hitbox,
@@ -2414,11 +2415,40 @@ impl Interactivity {
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
+            // Hyprshell patch: a wheel notch glides over a few frames instead of jumping. What is
+            // still to travel is kept by the offset's cell, and a little of it given each frame.
+            let key = Rc::as_ptr(&scroll_offset) as usize;
+            let left = WHEEL_GLIDE.with(|g| g.borrow().get(&key).copied());
+            if let Some(left) = left {
+                let step = point(left.x * 0.3, left.y * 0.3);
+                let (step, rest) = if left.x.abs() < px(1.0) && left.y.abs() < px(1.0) {
+                    (left, None)
+                } else {
+                    (step, Some(left - step))
+                };
+                {
+                    let mut o = scroll_offset.borrow_mut();
+                    o.x += step.x;
+                    o.y += step.y;
+                }
+                WHEEL_GLIDE.with(|g| match rest {
+                    Some(r) => {
+                        g.borrow_mut().insert(key, r);
+                    }
+                    None => {
+                        g.borrow_mut().remove(&key);
+                    }
+                });
+                window.request_animation_frame();
+            }
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
+                    let notch = matches!(event.delta, crate::ScrollDelta::Lines(_));
                     let delta = event.delta.pixel_delta(line_height);
+                    // A notch: a little over two lines' worth, travelled over the next frames.
+                    let delta = if notch { point(delta.x * 1.6, delta.y * 1.6) } else { delta };
 
                     let mut delta_x = Pixels::ZERO;
                     if overflow.x == Overflow::Scroll {
@@ -2443,6 +2473,24 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
+                    if notch {
+                        WHEEL_GLIDE.with(|g| {
+                            let mut g = g.borrow_mut();
+                            let left = g.entry(key).or_insert(Point::default());
+                            // The other way: what was left of the last notch is dropped.
+                            if (left.y.0 * delta_y.0) < 0.0 {
+                                left.y = Pixels::ZERO;
+                            }
+                            if (left.x.0 * delta_x.0) < 0.0 {
+                                left.x = Pixels::ZERO;
+                            }
+                            left.x += delta_x;
+                            left.y += delta_y;
+                        });
+                        cx.notify(current_view);
+                        return;
+                    }
+                    WHEEL_GLIDE.with(|g| g.borrow_mut().remove(&key));
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
@@ -3247,4 +3295,9 @@ impl ScrollHandle {
     pub fn children_count(&self) -> usize {
         self.0.borrow().child_bounds.len()
     }
+}
+
+thread_local! {
+    /// Hyprshell patch: wheel notches still to travel, by scroll offset cell.
+    static WHEEL_GLIDE: RefCell<collections::HashMap<usize, Point<Pixels>>> = RefCell::new(Default::default());
 }
