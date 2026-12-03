@@ -128,13 +128,16 @@ pub fn count() -> usize {
 }
 
 /// The other windows, each with what to call it (the page it shows).
+/// The other windows of the same kind (a private window's tabs go only to private ones, and back).
 pub fn others(me: u64, cx: &App) -> Vec<(u64, WeakEntity<Browser>, String)> {
+    let mine = get(me).and_then(|w| w.upgrade()).is_some_and(|b| b.read(cx).private_win);
     live()
         .into_iter()
         .filter(|(k, _)| *k != me)
         .filter_map(|(k, w)| {
-            let name = w.upgrade()?.read(cx).window_name();
-            Some((k, w, name))
+            let b = w.upgrade()?;
+            let b = b.read(cx);
+            (b.private_win == mine).then(|| (k, w.clone(), b.window_name()))
         })
         .collect()
 }

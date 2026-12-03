@@ -472,6 +472,8 @@ struct Browser {
     tb_menu: Option<gpui::Point<Pixels>>,
     /// Tabs selected together (Ctrl or Shift and a click); empty, or two or more.
     pub(crate) picked: Vec<u64>,
+    /// A private window: every tab in it is private, nothing of it is kept, and it looks it.
+    pub(crate) private_win: bool,
     pub(crate) customizing: bool,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
@@ -821,6 +823,7 @@ impl Browser {
             menu_was_active: false,
             tb_menu: None,
             picked: vec![],
+            private_win: false,
             customizing: false,
             bar_menu: None,
             strip_menu: None,
@@ -1022,9 +1025,23 @@ impl Browser {
 
     /// The colours read again (the shell's changed, or the accent chosen here), given to the pages
     /// and the text boxes.
+    /// A private window's look: its chrome tinted violet (as private windows are in other browsers),
+    /// the accent kept.
+    fn private_look(&mut self) {
+        if !self.private_win {
+            return;
+        }
+        let violet = rgb(if self.theme.dark { 0x6d4bd8 } else { 0x7a5ce6 });
+        let k = if self.theme.dark { 0.20 } else { 0.12 };
+        self.theme.ground = theme::mix(self.theme.ground, violet, k);
+        self.theme.sheet = theme::mix(self.theme.sheet, violet, k);
+        self.theme.dialog = theme::mix(self.theme.dialog, violet, k * 0.6);
+    }
+
     fn reload_theme(&mut self, cx: &mut Context<Self>) {
         self.accent_seen = accent_changes();
         self.theme = load_theme();
+        self.private_look();
         let a = self.theme.accent;
         for i in [&self.address, &self.dialog_input, &self.h_search, &self.s_search, &self.g_input, &self.ov_search, &self.find_input, &self.s_home, &self.s_dir, &self.s_custom, &self.s_accent] {
             i.update(cx, |i, cx| {
@@ -1201,6 +1218,10 @@ impl Browser {
                 false
             }
             windows::Init::Fresh(urls, private) => {
+                if private {
+                    self.private_win = true;
+                    self.private_look();
+                }
                 if urls.is_empty() {
                     self.new_tab_in(None, private, cx);
                     self.want_open_palette = true;
@@ -1211,6 +1232,11 @@ impl Browser {
                 false
             }
             windows::Init::Adopt(tabs) => {
+                // Private tabs taken out on their own make a private window.
+                if !tabs.is_empty() && tabs.iter().all(|t| t.private) {
+                    self.private_win = true;
+                    self.private_look();
+                }
                 let pick = tabs.last().map(|t| t.id).unwrap_or(0);
                 self.tabs.extend(tabs);
                 self.select(pick, cx);
@@ -1419,6 +1445,12 @@ impl Browser {
         cx.defer(|cx| windows::open(windows::Init::Fresh(vec![], false), cx));
     }
 
+    /// A private window: tabs that keep nothing (no history, cookies or cache past the window).
+    fn new_private_window(&mut self, cx: &mut Context<Self>) {
+        self.sync_out();
+        cx.defer(|cx| windows::open(windows::Init::Fresh(vec![], true), cx));
+    }
+
     /// A tab taken out of this window: into another (`to`), or into a window of its own. It keeps
     /// running as it was.
     fn move_tab(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, cx: &mut Context<Self>) {
@@ -1428,6 +1460,13 @@ impl Browser {
     /// As move_tab; dropped at a point in the other window, it goes in among its tabs there.
     fn move_tab_at(&mut self, id: u64, to: Option<gpui::WeakEntity<Browser>>, at: Option<gpui::Point<Pixels>>, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+        // Private and ordinary windows keep their tabs apart.
+        if let Some(w) = to.as_ref().and_then(|w| w.upgrade()) {
+            if w.read(cx).private_win != self.private_win {
+                self.say(if self.private_win { "A private tab can't go into an ordinary window" } else { "A tab can't go into a private window" }, cx);
+                return;
+            }
+        }
         if self.pip.as_ref().is_some_and(|p| p.0 == id) {
             self.stop_pip(false, true, cx);
         }
@@ -1697,6 +1736,8 @@ impl Browser {
     }
 
     fn new_tab_in(&mut self, url: Option<String>, private: bool, cx: &mut Context<Self>) {
+        // In a private window every tab is private.
+        let private = private || self.private_win;
         // A bookmarklet has no page of its own: it runs on the one in view.
         if let Some(u) = url.as_ref().filter(|u| u.starts_with("javascript:")) {
             return self.run_bookmarklet(&u.clone(), cx);
@@ -1860,6 +1901,10 @@ impl Browser {
     }
 
     fn save(&self) {
+        // A private window is not part of the session.
+        if self.private_win {
+            return;
+        }
         let tabs: Vec<serde_json::Value> = self.tabs.iter().filter(|t| !t.private && !t.internal && !web::is_newtab(&t.uri)).map(|t| serde_json::json!({ "url": t.uri, "pinned": t.pinned, "title": t.title, "group": t.group })).collect();
         let current = self.tabs.iter().find(|t| t.id == self.current).map(|t| t.uri.clone()).unwrap_or_default();
         windows::save_session(self.wid, serde_json::json!({ "tabs": tabs, "current": current, "groups": groups::groups_json(&self.groups) }));
@@ -3560,6 +3605,14 @@ impl Browser {
     /// The window's buttons: always at the top right.
     fn window_buttons(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         div().flex().items_center().gap(px(2.0))
+            // A private window says so, beside its buttons.
+            .children(self.private_win.then(|| {
+                let t = self.theme;
+                div().h(px(24.0)).px(px(9.0)).mr(px(6.0)).rounded_full().flex().items_center().gap(px(5.0)).flex_none()
+                    .bg(with_alpha(rgb(0x7a5ce6), 0.22)).border_1().border_color(with_alpha(rgb(0x9b84f0), 0.45))
+                    .child(icons::icon("shield", 12.0, t.ink, t.accent, false, false))
+                    .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Private"))
+            }))
             .child(self.tool("t_min", "minus", true, false, false, cx, |_b, w, _c| w.minimize_window()))
             .child(self.tool("t_max", "square", true, false, false, cx, |_b, w, _c| w.zoom_window()))
             .child(self.tool("t_close", "x", true, true, false, cx, |b, _w, c| b.close_window(c)))
@@ -4628,6 +4681,7 @@ impl Browser {
             It::Row("newTab", "New tab".into(), self.keymap.hint("new_tab"), Box::new(|b, cx| { b.new_tab(None, cx); b.want_open_palette = true; })),
             It::Row("shield", "New private tab".into(), self.keymap.hint("new_private_tab"), Box::new(|b, cx| { b.new_private_tab(None, cx); b.want_open_palette = true; })),
             It::Row("layout", "New window".into(), self.keymap.hint("new_window"), Box::new(|b, cx| b.new_window(cx))),
+            It::Row("shield", "New private window".into(), self.keymap.hint("new_private_window"), Box::new(|b, cx| b.new_private_window(cx))),
             It::Row("refresh", "Reopen closed tab".into(), self.keymap.hint("reopen_tab"), Box::new(|b, cx| b.reopen_closed(cx))),
             It::Row("grid", "All tabs".into(), self.keymap.hint("tab_overview"), Box::new(|b, cx| b.open_overview(cx))),
             It::Row("key", "Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
@@ -5181,6 +5235,7 @@ impl Browser {
         let id = self.current;
         match act {
             "new_window" => self.new_window(cx),
+            "new_private_window" => self.new_private_window(cx),
             "new_tab" => {
                 self.new_tab(None, cx);
                 self.open_palette("", window, cx);
@@ -5508,7 +5563,7 @@ impl Render for Browser {
             }
         }
         let t = self.theme;
-        window.set_window_title("Hyprshell Browser");
+        window.set_window_title(if self.private_win { "Private — Hyprshell Browser" } else { "Hyprshell Browser" });
         let vp = window.viewport_size();
         let (ww, wh) = (f32::from(vp.width), f32::from(vp.height));
         self.win_h = wh;
