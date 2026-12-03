@@ -1879,11 +1879,15 @@ impl Browser {
             Ev::Source { uri, text } => {
                 // A new tab holding the text, in the browser's own colours.
                 let c = |r: gpui::Rgba| format!("#{:02x}{:02x}{:02x}", (r.r * 255.0) as u8, (r.g * 255.0) as u8, (r.b * 255.0) as u8);
-                let esc = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                 let t = &self.theme;
+                let body = web::source_html(&text);
+                let (tag, attr, val, note) = if t.dark { ("#ff8f7a", "#f0c674", "#9fd6a0", "#8a8a8a") } else { ("#b5321f", "#8a5a00", "#2a7a33", "#888888") };
                 let page = format!(
-                    "<!doctype html><meta charset=utf-8><title>Source of {h}</title><style>html{{background:{g};color:{i}}}body{{margin:0;padding:18px 22px;font:13px/1.5 'Noto Sans Mono',monospace}}pre{{margin:0;white-space:pre-wrap;word-break:break-all;tab-size:4}}</style><pre>{esc}</pre>",
-                    h = web::split_uri(&uri).0, g = c(t.ground), i = c(t.ink)
+                    "<!doctype html><meta charset=utf-8><title>Source of {h}</title><style>html{{background:{g};color:{i}}}body{{margin:0;padding:14px 0;font:13px/1.55 'Noto Sans Mono',monospace;counter-reset:l}}\
+                     .l{{display:flex;min-height:1.55em;white-space:pre-wrap;word-break:break-all;tab-size:4;padding-right:22px}}.l>span{{flex:1;min-width:0}}.l:hover{{background:{hv}}}\
+                     .l::before{{counter-increment:l;content:counter(l);flex:none;width:4.5em;padding-right:1.2em;text-align:right;color:{i3};user-select:none}}\
+                     .t{{color:{tag}}}.a{{color:{attr}}}.v{{color:{val}}}.c{{color:{note};font-style:italic}}.d{{color:{i3}}}</style>{body}",
+                    h = web::split_uri(&uri).0, g = c(t.ground), i = c(t.ink), i3 = c(t.ink3), hv = format!("{}0f", c(t.ink))
                 );
                 self.new_tab(Some("about:blank".into()), cx);
                 let id = self.current;
@@ -5197,12 +5201,20 @@ impl Render for Browser {
             }
             if !web::is_newtab(&page_uri) {
                 sep(&mut rows);
-                let (u1, u2) = (page_uri.clone(), page_uri.clone());
+                let u1 = page_uri.clone();
                 rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
+                let internal = self.tabs.iter().any(|x| x.id == id && x.internal);
                 if page_uri.starts_with("http") {
                     let u3 = page_uri.clone();
                     rows.push(("Open page in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&u3, cx))));
-                    rows.push(("View page source".into(), Box::new(move |b, _cx| { let _ = &u2; b.engine.send(Cmd::ViewSource(id)); })));
+                }
+                if !internal && (page_uri.starts_with("http") || page_uri.starts_with("file:")) {
+                    rows.push(("View page source".into(), Box::new(move |b, _cx| b.engine.send(Cmd::ViewSource(id)))));
+                    // As uBlock Origin has it: the picker, on what was right-clicked.
+                    let o = self.page_bounds.get().origin;
+                    let zoom = self.tabs.iter().find(|x| x.id == id).map(|x| x.zoom).unwrap_or(1.0).max(0.1) as f32;
+                    let at = ((f32::from(pos.x) - f32::from(o.x)) / zoom, (f32::from(pos.y) - f32::from(o.y)) / zoom);
+                    rows.push(("Block element…".into(), Box::new(move |b, cx| b.pick_element_at(Some(at), cx))));
                 }
                 rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
             }

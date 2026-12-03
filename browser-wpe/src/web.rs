@@ -267,3 +267,128 @@ document.getElementById('ff').onclick=function(){{b.classList.toggle('serif')}};
         dir = if dir == "rtl" { "rtl" } else { "ltr" },
     )
 }
+
+/// A page's source as lines for the view-source tab, HTML coloured: tags, attribute names, values,
+/// comments and the doctype each in a class of their own (t, a, v, c, d), one `div.l` a line.
+pub fn source_html(text: &str) -> String {
+    let mut lines: Vec<String> = vec![String::new()];
+    let mut put = |cls: &str, s: &str| {
+        for (k, part) in s.split('\n').enumerate() {
+            if k > 0 {
+                lines.push(String::new());
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let e = part.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let l = lines.last_mut().unwrap();
+            if cls.is_empty() {
+                l.push_str(&e);
+            } else {
+                l.push_str(&format!("<span class={cls}>{e}</span>"));
+            }
+        }
+    };
+    let b = text.as_bytes();
+    let mut i = 0;
+    // Inside <script> or <style>: plain text until its end tag.
+    let mut raw: Option<&str> = None;
+    while i < b.len() {
+        if let Some(end) = raw {
+            let rest = &text[i..];
+            let at = rest.to_ascii_lowercase().find(&format!("</{end}")).unwrap_or(rest.len());
+            put("", &rest[..at]);
+            i += at;
+            raw = None;
+            continue;
+        }
+        if b[i] != b'<' {
+            let at = text[i..].find('<').map(|x| i + x).unwrap_or(b.len());
+            put("", &text[i..at]);
+            i = at;
+            continue;
+        }
+        if text[i..].starts_with("<!--") {
+            let at = text[i + 4..].find("-->").map(|x| i + 4 + x + 3).unwrap_or(b.len());
+            put("c", &text[i..at]);
+            i = at;
+            continue;
+        }
+        if text[i..].starts_with("<!") || text[i..].starts_with("<?") {
+            let at = text[i..].find('>').map(|x| i + x + 1).unwrap_or(b.len());
+            put("d", &text[i..at]);
+            i = at;
+            continue;
+        }
+        // A tag: its name, then attributes up to the '>' (quotes respected).
+        let mut j = i + 1;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b"/-:_!".contains(&b[j])) {
+            j += 1;
+        }
+        let name = text[i + 1..j].trim_start_matches('/').to_ascii_lowercase();
+        let closing = text[i + 1..j].starts_with('/');
+        if j == i + 1 {
+            put("", "<");
+            i += 1;
+            continue;
+        }
+        put("t", &text[i..j]);
+        i = j;
+        while i < b.len() && b[i] != b'>' {
+            let c = b[i];
+            if c == b'"' || c == b'\'' {
+                let at = text[i + 1..].find(c as char).map(|x| i + 1 + x + 1).unwrap_or(b.len());
+                put("v", &text[i..at]);
+                i = at;
+            } else if c.is_ascii_whitespace() || c == b'=' || c == b'/' {
+                let mut k = i;
+                while k < b.len() && (b[k].is_ascii_whitespace() || b[k] == b'=' || b[k] == b'/') {
+                    k += 1;
+                }
+                put(if text[i..k].contains('/') { "t" } else { "" }, &text[i..k]);
+                i = k;
+            } else {
+                let mut k = i;
+                while k < b.len() && !b[k].is_ascii_whitespace() && !b"=>\"'".contains(&b[k]) && !(b[k] == b'/' && b.get(k + 1) == Some(&b'>')) {
+                    k += 1;
+                }
+                let prev_eq = text[..i].trim_end().ends_with('=');
+                put(if prev_eq { "v" } else { "a" }, &text[i..k.max(i + 1)]);
+                i = k.max(i + 1);
+            }
+        }
+        if i < b.len() {
+            put("t", ">");
+            i += 1;
+        }
+        if !closing && (name == "script" || name == "style") {
+            raw = Some(if name == "script" { "script" } else { "style" });
+        }
+    }
+    if lines.last().is_some_and(|l| l.is_empty()) && lines.len() > 1 {
+        lines.pop();
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    for l in lines {
+        // The text in an element of its own: in the flex row, bare runs of spaces would be dropped.
+        out.push_str("<div class=l><span>");
+        out.push_str(&l);
+        out.push_str("</span></div>");
+    }
+    out
+}
+
+#[cfg(test)]
+mod source_tests {
+    #[test]
+    fn colours_html() {
+        let h = super::source_html("<!doctype html>\n<a href=\"x\" id=y>t &amp;</a><!-- c --><script>if (a<b) x()</script>");
+        assert!(h.starts_with("<div class=l><span><span class=d>&lt;!doctype html&gt;</span></span></div><div class=l><span><span class=t>&lt;a</span>"));
+        assert!(h.contains("<span class=a>href</span>=<span class=v>\"x\"</span>"));
+        assert!(h.contains("<span class=v>y</span>"));
+        assert!(super::source_html("<a target=_blank>").contains("<span class=v>_blank</span>"), "{}", super::source_html("<a target=_blank>"));
+        assert!(h.contains("t &amp;amp;"));
+        assert!(h.contains("<span class=c>&lt;!-- c --&gt;</span>"));
+        assert!(h.contains("if (a&lt;b) x()"));
+    }
+}

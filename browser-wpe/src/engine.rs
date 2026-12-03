@@ -127,7 +127,8 @@ pub enum Cmd {
     /// The rules each site's switches make (pop-ups, media, fonts), as a rule list; empty: none.
     SiteRules(String),
     /// "Block an element": the picker over the page, in this colour.
-    PickElement(u64, String),
+    /// `at`: start on the element at this point of the page (CSS pixels), as a right-click does.
+    PickElement(u64, String, Option<(f32, f32)>),
     /// The lists' scriptlets: (WebKit's URL patterns, script), in order (adblock.rs). They replace the
     /// ones before.
     Scriptlets(Vec<(Vec<String>, String)>),
@@ -1943,10 +1944,11 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
         }
-        Cmd::PickElement(id, accent) => {
+        Cmd::PickElement(id, accent, at) => {
             if let Some((v, _, _)) = tab(id) {
                 let tx = host.ev.clone();
-                let body = include_str!("picker.js").replace("ACCENT", &format!("{accent:?}"));
+                let start = at.map(|(x, y)| format!("[{x}, {y}]")).unwrap_or_else(|| "null".into());
+                let body = include_str!("picker.js").replace("ACCENT", &format!("{accent:?}")).replace("START_AT", &start);
                 glib::MainContext::ref_thread_default().spawn_local(async move {
                     let r = v.call_async_javascript_function_future(&body, None, Some("hs-picker"), None).await;
                     let selector = r.ok().filter(|x| x.is_string()).map(|x| x.to_str().to_string()).filter(|s| !s.is_empty());

@@ -11,6 +11,9 @@ return new Promise((resolve) => {
     document.documentElement.append(box, tag);
     let cur = null;
     const stack = [];
+    // Started from a right-click: on what was under it, kept until the pointer clearly moves away.
+    const START = START_AT;
+    let hold = !!START, from = null;
 
     // Names that look made up by a build tool (hashes, long numbers) say nothing that lasts.
     const lasting = (n) => n && n.length < 40 && !/\d{3,}|[a-z]+-[a-zA-Z0-9]{5,}$|^[a-zA-Z0-9_-]{12,}$/.test(n) && /^[a-zA-Z_][\w-]*$/.test(n);
@@ -49,7 +52,15 @@ return new Promise((resolve) => {
     }
     // The page itself is never picked: only what is on it.
     const pickable = (el) => el && el !== document.body && el !== document.documentElement ? el : null;
-    const over = (e) => { stack.length = 0; show(pickable(document.elementFromPoint(e.clientX, e.clientY))); };
+    const over = (e) => {
+        if (hold) {
+            if (!from) { from = [e.clientX, e.clientY]; return; }
+            if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 24) return;
+            hold = false;
+        }
+        stack.length = 0;
+        show(pickable(document.elementFromPoint(e.clientX, e.clientY)));
+    };
     const stop = (e) => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
     function end(result) {
         removeEventListener("mousemove", over, true);
@@ -79,4 +90,5 @@ return new Promise((resolve) => {
     addEventListener("mousedown", stop, true);
     addEventListener("mouseup", stop, true);
     addEventListener("keydown", key, true);
+    if (START) show(pickable(document.elementFromPoint(START[0], START[1])));
 });

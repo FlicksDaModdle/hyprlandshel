@@ -58,11 +58,16 @@ impl Browser {
     }
 
     pub fn pick_element(&mut self, cx: &mut Context<Self>) {
+        self.pick_element_at(None, cx);
+    }
+
+    /// The picker, started on the element at `at` (in the page, CSS pixels) when given.
+    pub fn pick_element_at(&mut self, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
         self.shield_open = false;
         let a = self.theme.accent;
         let hex = format!("#{:02x}{:02x}{:02x}", (a.r * 255.0) as u8, (a.g * 255.0) as u8, (a.b * 255.0) as u8);
-        self.engine.send(Cmd::PickElement(self.current, hex));
-        self.say("Click what to block · Esc to stop", cx);
+        self.engine.send(Cmd::PickElement(self.current, hex, at));
+        self.say(if at.is_some() { "Enter or click to block it · ↑↓ wider/narrower · Esc to stop" } else { "Click what to block · Esc to stop" }, cx);
         cx.notify();
     }
 
