@@ -99,7 +99,7 @@ pub fn screen_of(local: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
 }
 
 /// Hyprland, asked on its socket (no program started).
-fn hypr(cmd: &str) -> Option<String> {
+pub fn hypr(cmd: &str) -> Option<String> {
     use std::io::{Read, Write};
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;

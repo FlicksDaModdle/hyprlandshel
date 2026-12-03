@@ -212,6 +212,9 @@ struct TabDrag {
     /// this window on its screen: what to add, and the screen's corner. Asked once (Some(None):
     /// asked, there is no knowing).
     card: Option<AnyWindowHandle>,
+    /// The window it would go into if let go now (shown a mark there), and when that was last asked.
+    hint_to: Option<gpui::WeakEntity<Browser>>,
+    hint_asked: std::time::Instant,
     screen: Option<Option<((f64, f64), (f64, f64))>>,
 }
 
@@ -266,6 +269,8 @@ struct Browser {
     /// and whether one is there now (the window leaves the page's place clear for it then).
     ul_tab: Option<u64>,
     ul_live: bool,
+    /// A tab from another window dragged over this one: where the pointer is (where it would go).
+    drop_hint: Option<gpui::Point<Pixels>>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the downloads button is, for its panel to open under it.
@@ -642,6 +647,7 @@ impl Browser {
             page_bounds: Rc::new(Cell::new(Bounds::default())),
             ul_tab: None,
             ul_live: false,
+            drop_hint: None,
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
@@ -2218,7 +2224,7 @@ impl Browser {
         let slot = self.tab_bounds.borrow().get(&id).copied().unwrap_or(Bounds { origin: pos, size: gpui::size(px(1.0), px(1.0)) });
         let pinned_tile = self.layout == Layout::Side && self.tabs.iter().any(|t| t.id == id && t.pinned);
         let across = self.layout == Layout::Bar || pinned_tile;
-        self.tab_drag = Some(TabDrag { id, moved: false, start: pos, cur: pos, slot, grab: pos - slot.origin, across, detached: false, card: None, screen: None });
+        self.tab_drag = Some(TabDrag { id, moved: false, start: pos, cur: pos, slot, grab: pos - slot.origin, across, detached: false, card: None, screen: None, hint_to: None, hint_asked: std::time::Instant::now() });
     }
 
     /// A press that dragged a tab and let go is not a click on it.
@@ -2261,6 +2267,7 @@ impl Browser {
     fn tab_drag_move(&mut self, pos: gpui::Point<Pixels>, pressed: Option<MouseButton>, cx: &mut Context<Self>) {
         let Some(d) = self.tab_drag.as_mut() else { return };
         if pressed != Some(MouseButton::Left) {
+            self.drag_hint(true, cx);
             if let Some(c) = self.tab_drag.take().and_then(|d| d.card) {
                 dragcard::close(c, cx);
             }
@@ -2284,14 +2291,17 @@ impl Browser {
         d.detached = can_go && off > if d.across { 58.0 } else { 50.0 };
         if d.detached {
             self.drag_card(cx);
+            self.drag_hint(false, cx);
             cx.notify();
             return;
         }
         if let Some(c) = d.card.take() {
             dragcard::close(c, cx);
         }
-        // Its middle over another tab: they change places, the other sliding over.
         let id = d.id;
+        self.drag_hint(true, cx);
+        let d = self.tab_drag.as_mut().unwrap();
+        // Its middle over another tab: they change places, the other sliding over.
         let mid = d.cur - d.grab + gpui::point(d.slot.size.width / 2.0, d.slot.size.height / 2.0);
         let target = self.tab_bounds.borrow().iter().find(|(tid, b)| **tid != id && b.contains(&mid)).map(|(t, b)| (*t, *b));
         let (Some((to_id, tb)), Some(from)) = (target, self.tabs.iter().position(|t| t.id == id)) else { cx.notify(); return };
@@ -2354,6 +2364,81 @@ impl Browser {
         }
     }
 
+    /// The window the dragged tab would go into is shown where (asked now and then as it moves); `off`:
+    /// it is over no window now (back in its row, or let go).
+    fn drag_hint(&mut self, off: bool, cx: &mut Context<Self>) {
+        let Some(d) = self.tab_drag.as_mut() else { return };
+        let target = if off {
+            None
+        } else {
+            if d.hint_asked.elapsed() < std::time::Duration::from_millis(45) {
+                return;
+            }
+            d.hint_asked = std::time::Instant::now();
+            self.window_under_pointer(cx)
+        };
+        let Some(d) = self.tab_drag.as_mut() else { return };
+        let old = d.hint_to.take();
+        if let Some((w, _)) = &target {
+            d.hint_to = Some(w.clone());
+        }
+        if let Some(o) = old {
+            if target.as_ref().is_none_or(|(w, _)| w.entity_id() != o.entity_id()) {
+                let _ = o.update(cx, |b, cx| {
+                    b.drop_hint = None;
+                    cx.notify();
+                });
+            }
+        }
+        if let Some((w, at)) = target {
+            let _ = w.update(cx, |b, cx| {
+                if b.drop_hint != Some(at) {
+                    b.drop_hint = Some(at);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// The mark of where an incoming tab goes (as move_tab_at puts it): a bar of the accent between the
+    /// tabs it comes between, with a glow. Drawn when the tabs' places are known (as it is painted).
+    fn drop_mark(&mut self, at: gpui::Point<Pixels>) -> gpui::AnyElement {
+        let t = self.theme;
+        let side = self.layout == Layout::Side;
+        let tabs: Vec<(u64, bool)> = self.tabs.iter().map(|x| (x.id, x.pinned)).collect();
+        let map = self.tab_bounds.clone();
+        let v = quick(self.springs.enter("e:drophint", 280.0, 0.6) as f32);
+        canvas(|_, _, _| {}, move |_, _, window, _| {
+            let bounds = map.borrow();
+            let place = tabs.iter().position(|(id, pinned)| !pinned && bounds.get(id).is_some_and(|r| if side { at.y < r.center().y } else { at.x < r.center().x }));
+            let r = match place {
+                Some(i) => bounds.get(&tabs[i].0).copied().map(|r| (r, false)),
+                None => tabs.iter().rev().filter(|(_, p)| !p).find_map(|(id, _)| bounds.get(id).copied()).map(|r| (r, true)),
+            };
+            let Some((r, after)) = r else { return };
+            let bar = if side {
+                let y = if after { r.origin.y + r.size.height } else { r.origin.y - px(2.5) };
+                Bounds { origin: gpui::point(r.origin.x + px(4.0), y), size: gpui::size(r.size.width - px(8.0), px(3.0)) }
+            } else {
+                let x = if after { r.origin.x + r.size.width + px(1.0) } else { r.origin.x - px(3.0) };
+                Bounds { origin: gpui::point(x, r.origin.y + px(1.0)), size: gpui::size(px(3.0), r.size.height - px(2.0)) }
+            };
+            let glow = Bounds { origin: bar.origin - gpui::point(px(4.0), px(4.0)), size: bar.size + gpui::size(px(8.0), px(8.0)) };
+            window.paint_quad(gpui::fill(glow, with_alpha(t.accent, 0.25 * v)).corner_radii(px(6.0)));
+            window.paint_quad(gpui::fill(bar, with_alpha(t.accent, v)).corner_radii(px(1.5)));
+            // A dot at each end.
+            let ends = if side { [(bar.origin.x, bar.center().y), (bar.origin.x + bar.size.width, bar.center().y)] } else { [(bar.center().x, bar.origin.y), (bar.center().x, bar.origin.y + bar.size.height)] };
+            for (x, y) in ends {
+                window.paint_quad(gpui::fill(Bounds { origin: gpui::point(x - px(3.5), y - px(3.5)), size: gpui::size(px(7.0), px(7.0)) }, with_alpha(t.accent, v)).corner_radii(px(3.5)));
+            }
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
     /// How a tab looks in its row, lifted (for the card of it dragged over the screen).
     fn card_look(&mut self, id: u64, size: (f32, f32), grab: (f32, f32)) -> Option<dragcard::Look> {
         let t = self.theme;
@@ -2386,6 +2471,7 @@ impl Browser {
     }
 
     fn tab_drag_end(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.drag_hint(true, cx);
         let Some(mut d) = self.tab_drag.take() else { return };
         if let Some(c) = d.card.take() {
             dragcard::close(c, cx);
@@ -2418,10 +2504,8 @@ impl Browser {
     /// where windows are; a window does not, on Wayland).
     fn window_under_pointer(&self, cx: &mut Context<Self>) -> Option<(gpui::WeakEntity<Browser>, gpui::Point<Pixels>)> {
         std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-        let run = |a: &[&str]| -> Option<serde_json::Value> {
-            let o = std::process::Command::new("hyprctl").args(a).output().ok()?;
-            serde_json::from_slice(&o.stdout).ok()
-        };
+        // Asked on Hyprland's socket (no programs started: this is asked as the pointer moves too).
+        let run = |a: &[&str]| -> Option<serde_json::Value> { serde_json::from_str(&dragcard::hypr(&format!("j/{}", a[1]))?).ok() };
         let cur = run(&["-j", "cursorpos"])?;
         let clients = run(&["-j", "clients"])?;
         let monitors = run(&["-j", "monitors"])?;
@@ -4803,6 +4887,10 @@ impl Render for Browser {
 
         // Menus: a tab's, the settings'.
         let mut overlays: Vec<gpui::AnyElement> = vec![];
+        // A tab dragged here from another window: where it goes.
+        if let Some(at) = self.drop_hint {
+            overlays.push(self.drop_mark(at));
+        }
         // A tab pulled out of the row: a card of it under the pointer.
         if let Some((id, cur)) = self.tab_drag.as_ref().filter(|d| d.detached && d.card.is_none()).map(|d| (d.id, d.cur)) {
             if let Some(tab) = self.tabs.iter().find(|x| x.id == id) {
