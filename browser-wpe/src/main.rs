@@ -227,6 +227,8 @@ struct TabDrag {
 struct Browser {
     theme: Theme,
     theme_stamp: Option<std::time::SystemTime>,
+    /// accent_changes() when the theme was last read.
+    accent_seen: u64,
     springs: Springs,
     hovered: Option<String>,
     engine: Engine,
@@ -412,6 +414,8 @@ struct Browser {
     site_cookies: Option<u32>,
     sites: sites::Sites,
     s_home: Entity<TextInput>,
+    /// Settings > Appearance: the accent colour as #rrggbb.
+    s_accent: Entity<TextInput>,
     s_dir: Entity<TextInput>,
     s_custom: Entity<TextInput>,
     /// Settings, Blocking: a list's address to add, and a rule of your own.
@@ -508,6 +512,38 @@ pub fn gpu_at_start() -> (bool, bool) {
     GPU_AT_START.get().copied().unwrap_or((true, true))
 }
 
+thread_local! {
+    /// The accent chosen in Settings (None: the shell's), and a count of its changes, so every
+    /// window takes it up.
+    static OWN_ACCENT: Cell<(Option<u32>, u64)> = const { Cell::new((None, 0)) };
+}
+
+fn set_own_accent(p: &prefs::Prefs) {
+    let want = p.accent_own.then_some(p.accent);
+    OWN_ACCENT.with(|a| {
+        let (cur, n) = a.get();
+        if cur != want {
+            a.set((want, n + 1));
+        }
+    });
+}
+
+fn accent_changes() -> u64 {
+    OWN_ACCENT.with(|a| a.get().1)
+}
+
+/// The shell's colours, with the accent of the browser's own when one is chosen.
+fn load_theme() -> Theme {
+    let mut t = Theme::load();
+    if let Some(c) = OWN_ACCENT.with(|a| a.get().0) {
+        t.accent = gpui::rgb(c);
+        // Writing on it: dark on a light colour, white on a deep one.
+        let l = 0.299 * t.accent.r + 0.587 * t.accent.g + 0.114 * t.accent.b;
+        t.on_accent = if l > 0.62 { gpui::rgb(0x1c1b1a) } else { gpui::rgb(0xffffff) };
+    }
+    t
+}
+
 fn session_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     std::path::Path::new(&home).join(".local/share/hyprshell-browser-wpe/session.json")
@@ -515,7 +551,8 @@ fn session_path() -> std::path::PathBuf {
 
 impl Browser {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Browser {
-        let theme = Theme::load();
+        set_own_accent(&prefs::Prefs::load());
+        let theme = load_theme();
         let address = cx.new(|cx| TextInput::new(cx, "Search or enter an address", theme.ink, theme.ink3, theme.accent, 15.0));
         let dialog_input = cx.new(|cx| TextInput::new(cx, "", theme.ink, theme.ink3, theme.accent, 14.0));
         let h_search = cx.new(|cx| TextInput::new(cx, "Search history", theme.ink, theme.ink3, theme.accent, 13.0));
@@ -611,6 +648,7 @@ impl Browser {
             site_cookies: None,
             sites: sites::Sites::load(),
             s_home,
+            s_accent: cx.new(|cx| TextInput::new(cx, "#3d7eff", theme.ink, theme.ink3, theme.accent, 13.0)),
             s_dir,
             s_custom,
             s_list,
@@ -621,6 +659,7 @@ impl Browser {
             shield_btn: Rc::new(Cell::new(Bounds::default())),
             theme,
             theme_stamp: theme::modified(),
+            accent_seen: accent_changes(),
             springs: Springs::new(),
             hovered: None,
             engine: engine.clone(),
@@ -717,11 +756,9 @@ impl Browser {
                     b.engine.send(Cmd::PipRect(id));
                 }
                 let s = theme::modified();
-                if s != b.theme_stamp {
+                if s != b.theme_stamp || accent_changes() != b.accent_seen {
                     b.theme_stamp = s;
-                    b.theme = Theme::load();
-                    b.send_theme();
-                    cx.notify();
+                    b.reload_theme(cx);
                 }
             });
             if ok.is_err() {
@@ -763,6 +800,22 @@ impl Browser {
             None => css.push_str(include_str!("inspector.css")),
         }
         css
+    }
+
+    /// The colours read again (the shell's changed, or the accent chosen here), given to the pages
+    /// and the text boxes.
+    fn reload_theme(&mut self, cx: &mut Context<Self>) {
+        self.accent_seen = accent_changes();
+        self.theme = load_theme();
+        let a = self.theme.accent;
+        for i in [&self.address, &self.dialog_input, &self.h_search, &self.s_search, &self.g_input, &self.ov_search, &self.find_input, &self.s_home, &self.s_dir, &self.s_custom, &self.s_accent] {
+            i.update(cx, |i, cx| {
+                i.accent = a;
+                cx.notify();
+            });
+        }
+        self.send_theme();
+        cx.notify();
     }
 
     fn send_theme(&self) {
@@ -835,6 +888,23 @@ impl Browser {
         self.s_home.update(cx, |i, cx| i.set_text(&h, cx));
         self.s_dir.update(cx, |i, cx| i.set_text(&d, cx));
         self.s_custom.update(cx, |i, cx| i.set_text(&c, cx));
+        let hex = format!("#{:06x}", self.prefs.accent);
+        self.s_accent.update(cx, |i, cx| i.set_text(&hex, cx));
+        cx.subscribe(&self.s_accent, |b: &mut Browser, i, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change | InputEvent::Enter) {
+                let t = i.read(cx).text();
+                let h = t.trim().trim_start_matches('#');
+                let full = match h.len() {
+                    3 => h.chars().flat_map(|c| [c, c]).collect::<String>(),
+                    6 => h.to_string(),
+                    _ => return,
+                };
+                if let Ok(c) = u32::from_str_radix(&full, 16) {
+                    b.set_prefs(|p| p.accent = c, cx);
+                }
+            }
+        })
+        .detach();
         for (which, input) in [(0, self.s_home.clone()), (1, self.s_dir.clone()), (2, self.s_custom.clone())] {
             cx.subscribe(&input, move |b: &mut Browser, i, ev: &InputEvent, cx| {
                 if let InputEvent::Change = ev {

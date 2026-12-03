@@ -23,6 +23,17 @@ impl Browser {
         if self.prefs.forms != before.forms {
             self.send_forms();
         }
+        if (self.prefs.accent_own, self.prefs.accent) != (before.accent_own, before.accent) {
+            // Every window: the others take it up from their own clocks.
+            crate::set_own_accent(&self.prefs);
+            let p = self.prefs.clone();
+            for (k, w) in crate::windows::all() {
+                if k != self.wid {
+                    let _ = w.update(cx, |b, _| b.prefs.clone_from(&p));
+                }
+            }
+            self.reload_theme(cx);
+        }
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
@@ -46,6 +57,37 @@ impl Browser {
             }
         }
         cx.notify();
+    }
+
+    /// Swatches of the accent colours offered, and the colour as text.
+    fn accent_picker(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        const SWATCHES: [u32; 10] = [0x3d7eff, 0x0a84ff, 0x30b0c7, 0x34c759, 0x8fbf3a, 0xffb020, 0xff8a1f, 0xff563c, 0xff3b6b, 0xaf52de];
+        let t = self.theme;
+        let cur = self.prefs.accent;
+        let mut row = div().flex().items_center().gap(px(7.0));
+        for c in SWATCHES {
+            let id: SharedString = format!("acc_{c:06x}").into();
+            let on = c == cur;
+            let over = self.hov(&id);
+            let id2 = id.clone();
+            row = row.child(
+                div().id(id).size(px(24.0)).rounded_full().flex_none().cursor(CursorStyle::PointingHand)
+                    .border_2().border_color(if on { t.ink } else if over { t.ink3 } else { gpui::rgba(0) })
+                    .p(px(2.0))
+                    .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                        if *h { b.hovered = Some(id2.to_string()) } else if b.hovered.as_deref() == Some(id2.as_ref()) { b.hovered = None }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        let hex = format!("#{c:06x}");
+                        b.s_accent.update(cx, |i, cx| i.set_text(&hex, cx));
+                        b.set_prefs(|p| p.accent = c, cx);
+                    }))
+                    .child(div().size_full().rounded_full().bg(gpui::rgb(c))),
+            );
+        }
+        row = row.child(div().w(px(92.0)).flex_none().child(self.s_field(&self.s_accent)));
+        row.into_any_element()
     }
 
     pub(crate) fn s_section(&self, title: &str, rows: Els) -> gpui::AnyElement {
@@ -816,6 +858,15 @@ impl Browser {
         let cards = self.style_cards(cx);
         if self.s_show(1) {
             page = page.child(self.s_section("Browser style", vec![cards]));
+        }
+        if self.s_show(1) {
+            let own = self.s_switch("accent_own", p.accent_own, cx, |p, on| p.accent_own = on);
+            let mut rows = vec![self.s_row("Use an accent colour of its own", if p.accent_own { "Instead of the one your shell or desktop gives" } else { "Off: it follows your shell or desktop, changing when it does" }, own)];
+            if p.accent_own {
+                let picker = self.accent_picker(cx);
+                rows.push(self.s_row("Colour", "Pick one, or type it as #rrggbb", picker));
+            }
+            page = page.child(self.s_section("Accent colour", rows));
         }
 
         // General.

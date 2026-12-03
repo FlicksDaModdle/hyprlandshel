@@ -79,6 +79,10 @@ pub struct Prefs {
     pub prefetch: bool,
     /// What is typed into forms is kept and suggested again.
     pub forms: bool,
+    /// An accent colour of the browser's own instead of the shell's.
+    pub accent_own: bool,
+    /// That colour, 0xRRGGBB.
+    pub accent: u32,
     pub agent: u8,
     /// 0 accept all, 1 not from other sites, 2 none
     pub cookies: u8,
@@ -139,6 +143,8 @@ impl Default for Prefs {
             strip_tracking: true,
             prefetch: true,
             forms: true,
+            accent_own: false,
+            accent: 0x3d7eff,
             agent: 0,
             cookies: 1,
             tracking: true,
@@ -204,6 +210,8 @@ impl Prefs {
             strip_tracking: b("stripTracking", d.strip_tracking),
             prefetch: b("prefetch", d.prefetch),
             forms: b("forms", d.forms),
+            accent_own: b("accentOwn", d.accent_own),
+            accent: n("accent", d.accent as u64).min(0xffffff) as u32,
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
             tracking: b("tracking", d.tracking),
@@ -235,6 +243,8 @@ impl Prefs {
             "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "gpuDraw": self.gpu_draw, "hwVideo": self.hw_video, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });
         let mut v = v;
+        v["accentOwn"] = json!(self.accent_own);
+        v["accent"] = json!(self.accent);
         for (k, list) in [("listsOff", &self.lists_off), ("listsOn", &self.lists_on), ("listsCustom", &self.lists_custom), ("cosmeticOff", &self.cosmetic_off), ("blockPopups", &self.block_popups), ("blockMedia", &self.block_media), ("blockFonts", &self.block_fonts), ("noScript", &self.no_script)] {
             v[k] = json!(list);
         }
