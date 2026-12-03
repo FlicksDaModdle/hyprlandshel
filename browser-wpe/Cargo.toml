@@ -9,6 +9,7 @@ gpui = "0.2.2"
 hyprshell-gpui-kit = { path = "../kit-gpui" }
 wpe-webkit = "2.54.3"
 wpe-platform = "2.54.3"
+wpe-java-script-core = { version = "2.54.3", package = "wpe-jsc" }
 glib = "0.22"
 gio = "0.22"
 futures = "0.3"

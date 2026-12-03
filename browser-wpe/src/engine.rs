@@ -71,6 +71,10 @@ impl Drop for UlSignal {
 }
 
 pub enum Cmd {
+    /// Generic element hiding, by the class or id each rule needs; and the sites it is off on.
+    GenericHides(HashMap<String, Vec<String>>, Vec<String>),
+    /// Look this site's address up (DNS) now: it is likely to be opened.
+    PrefetchDns(String),
     /// The tab's frames go to the window as they are (dmabufs), or (false) as pixels.
     Underlay(u64, bool),
     /// The compositor showed a frame (WebKit may make the next); is done with one.
@@ -200,6 +204,8 @@ pub struct EnginePrefs {
     pub https_only: bool,
     /// Tracking tags (utm_…, fbclid…) taken off the addresses pages open.
     pub strip_tracking: bool,
+    /// Links pointed at have their site looked up (DNS) ahead of time.
+    pub prefetch: bool,
     /// Real-time calls in pages (WebRTC), and 3D drawing (WebGL): both can be used to fingerprint.
     pub webrtc: bool,
     pub webgl: bool,
@@ -210,7 +216,7 @@ pub struct EnginePrefs {
 
 impl Default for EnginePrefs {
     fn default() -> Self {
-        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, strip_tracking: true, webrtc: true, webgl: true, no_script: vec![] }
+        EnginePrefs { javascript: true, images: true, popups: false, autoplay: false, user_agent: String::new(), cookies: 1, prefetch: true, tracking: true, inspector: false, min_font: 0, zoom: 1.0, spellcheck: true, spell_langs: vec!["en_US".into()], https_only: false, strip_tracking: true, webrtc: true, webgl: true, no_script: vec![] }
     }
 }
 
@@ -556,6 +562,22 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     }
                 });
             }
+            // Generic element hiding, asked for by the page as its classes and ids appear.
+            {
+                let ucm = host.ucm.clone();
+                ucm.add_script(&wk::UserScript::for_world(include_str!("cosmetic.js"), wk::UserContentInjectedFrames::AllFrames, wk::UserScriptInjectionTime::Start, "hs-cos", &[], &[]));
+                ucm.register_script_message_handler_with_reply("hsCos", Some("hs-cos"));
+                ucm.connect_script_message_with_reply_received(Some("hsCos"), move |_m, value, reply| {
+                    let v: serde_json::Value = serde_json::from_str(&value.to_str()).unwrap_or_default();
+                    let keys: Vec<String> = v["k"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    let css = generic_css(v["h"].as_str().unwrap_or(""), &keys);
+                    let ctx = value.context();
+                    if let Some(c) = ctx {
+                        reply.return_value(&wpe_java_script_core::Value::new_string(&c, Some(&css)));
+                    }
+                    true
+                });
+            }
             // What failed to load on a page, for the blocker's count (in a world of its own).
             {
                 let ucm = host.ucm.clone();
@@ -600,6 +622,60 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
         });
     });
     (Engine { tx, slots }, ev_rx)
+}
+
+thread_local! {
+    /// Generic hiding rules by the class or id they need, and the sites hiding is off on.
+    static GENERIC: RefCell<(HashMap<String, Vec<String>>, Vec<String>)> = RefCell::new(Default::default());
+}
+
+/// The hiding rules a page's classes and ids call for, as a style sheet (each rule on its own: one
+/// WebKit cannot read leaves the others standing).
+fn generic_css(href: &str, keys: &[String]) -> String {
+    let host = host_of(href);
+    GENERIC.with(|g| {
+        let g = g.borrow();
+        if g.1.iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
+            return String::new();
+        }
+        let mut css = String::new();
+        for k in keys {
+            if let Some(list) = g.0.get(k) {
+                for sel in list {
+                    css.push_str(sel);
+                    css.push_str("{display:none!important}\n");
+                }
+            }
+        }
+        css
+    })
+}
+
+thread_local! {
+    /// Sites looked up lately (not asked again for a while).
+    static LOOKED_UP: RefCell<std::collections::VecDeque<(String, std::time::Instant)>> = RefCell::new(Default::default());
+}
+
+/// A site's address looked up (DNS) ahead of being opened, once in a while at most.
+fn prefetch(host: &Rc<Host>, name: &str) {
+    if name.is_empty() || !name.contains('.') || name.parse::<std::net::IpAddr>().is_ok() || !host.prefs.borrow().prefetch {
+        return;
+    }
+    let fresh = LOOKED_UP.with(|l| {
+        let mut l = l.borrow_mut();
+        l.retain(|(_, t)| t.elapsed() < std::time::Duration::from_secs(60));
+        if l.iter().any(|(n, _)| n == name) {
+            return false;
+        }
+        l.push_back((name.to_string(), std::time::Instant::now()));
+        while l.len() > 128 {
+            l.pop_front();
+        }
+        true
+    });
+    if fresh {
+        host.session.prefetch_dns(name);
+    }
 }
 
 /// Run `f` once after `d`, on this thread's own main context (not GLib's default one).
@@ -1108,6 +1184,33 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         // HTTPS-only, for what the page itself goes to (a link, a redirect): this is said for the page
         // and never for its frames. The plain request has gone out by now; its page is not shown.
         let hu = host.clone();
+        let t0 = Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+        let timing = std::env::var_os("BROWSER_TIMING").is_some();
+        if timing {
+            let t1 = t0.clone();
+            view.connect_is_loading_notify(move |v| {
+                if !v.is_loading() {
+                    eprintln!("timing finished {} ms {}", t1.get().elapsed().as_millis(), v.uri().unwrap_or_default());
+                }
+            });
+            let t2 = t0.clone();
+            if let Some(w) = view.wpe_view() {
+                let painted = Rc::new(std::cell::Cell::new(false));
+                let (t3, p2) = (t2.clone(), painted.clone());
+                view.connect_load_changed(move |_v, ev| {
+                    if ev == wk::LoadEvent::Started {
+                        t3.set(std::time::Instant::now());
+                        p2.set(false);
+                    }
+                });
+                w.connect_buffer_rendered(move |_w, _b| {
+                    if !painted.get() {
+                        painted.set(true);
+                        eprintln!("timing first-frame {} ms", t2.get().elapsed().as_millis());
+                    }
+                });
+            }
+        }
         view.connect_load_changed(move |v, ev| {
             if !matches!(ev, wk::LoadEvent::Started | wk::LoadEvent::Redirected) {
                 // The secure page has started to arrive: the upgrade worked. (Not on Finished: a
@@ -1341,8 +1444,15 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             let _ = tx.unbounded_send(Ev::Crashed(id));
         });
         let tx = send(host);
+        let hp = host.clone();
         view.connect_mouse_target_changed(move |_v, hit, _mods| {
             let link = if hit.context_is_link() { hit.link_uri().map(|s| s.to_string()) } else { None };
+            // The link's site, looked up before it is clicked (not from a private tab).
+            if let Some(l) = link.as_deref().filter(|_| !private && hp.prefs.borrow().prefetch) {
+                if l.starts_with("http") {
+                    prefetch(&hp, &host_of(l));
+                }
+            }
             let image = if hit.context_is_image() { hit.image_uri().map(|s| s.to_string()) } else { None };
             let _ = tx.unbounded_send(Ev::Hover { id, link, editable: hit.context_is_editable(), image, selection: hit.context_is_selection() });
         });
@@ -1373,7 +1483,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
+            Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
             Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
@@ -1626,6 +1736,8 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
         }
+        Cmd::PrefetchDns(h) => prefetch(host, &h),
+        Cmd::GenericHides(map, off) => GENERIC.with(|g| *g.borrow_mut() = (map, off)),
         Cmd::Underlay(id, on) => {
             UL_VIEWS.with(|m| {
                 for (i, o) in m.borrow_mut().values_mut() {

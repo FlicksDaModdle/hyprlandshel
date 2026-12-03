@@ -3001,6 +3001,7 @@ dependencies = [
  "smallvec",
  "tungstenite",
  "ureq",
+ "wpe-jsc",
  "wpe-platform",
  "wpe-webkit",
  "zbus",

@@ -116,7 +116,8 @@ pub fn rules_key(off: &[String], cosmetic_off: &[String], lists: &[Chosen], mine
         }
     }
     let names: Vec<&str> = lists.iter().map(|c| c.file.as_str()).collect();
-    format!("{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
+    // ("g2": generic hiding by class and id left to the pages.)
+    format!("g2|{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
 }
 
 /// The servers the lists block outright (`||host^`, less those let through), for the shield's count.
@@ -408,6 +409,42 @@ fn plain_selector(s: &str) -> bool {
     is_ascii(s) && !s.is_empty() && !s.starts_with('^') && !NO.iter().any(|n| s.contains(n)) && !s.contains('{')
 }
 
+/// What a generic hiding selector needs on the page to match: the class or id it starts with
+/// (".ad-banner > div" needs class ad-banner), or None (it could match anything: kept in WebKit's rules).
+pub fn generic_key(sel: &str) -> Option<String> {
+    let s = sel.trim();
+    let (kind, rest) = match s.as_bytes().first()? {
+        b'.' => ('.', &s[1..]),
+        b'#' => ('#', &s[1..]),
+        _ => return None,
+    };
+    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    // A selector list (a, b) would need each part: kept whole in WebKit's rules then.
+    if name.is_empty() || s.contains(',') {
+        return None;
+    }
+    Some(format!("{kind}{name}"))
+}
+
+/// The generic hiding selectors that start with a class or id, by it ("." or "#" and the name).
+pub fn generic_keyed(texts: &[String]) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for t in texts {
+        for line in t.lines() {
+            let line = line.trim();
+            let Some(sel) = line.strip_prefix("##") else { continue };
+            if !plain_selector(sel) || !seen.insert(sel) {
+                continue;
+            }
+            if let Some(k) = generic_key(sel) {
+                map.entry(k).or_default().push(sel.to_string());
+            }
+        }
+    }
+    map
+}
+
 /// All the lists' text into one rule list (JSON) and how many rules it has.
 pub fn convert(texts: &[String]) -> (String, usize) {
     convert_with(texts, &[])
@@ -512,6 +549,9 @@ fn convert_lists(texts: &[String]) -> Parts {
     }
     // Element hiding, many selectors to a rule.
     let mut hides: Vec<Value> = vec![];
+    // Generic hiding that starts with a class or an id is not WebKit's (it would match every rule
+    // against every page): the page asks for the ones its classes and ids have (generic_keyed).
+    generic.retain(|s| generic_key(s).is_none());
     for chunk in generic.chunks(120) {
         hides.push(json!({ "trigger": { "url-filter": ".*" }, "action": { "type": "css-display-none", "selector": chunk.join(", ") } }));
     }

@@ -271,6 +271,8 @@ struct Browser {
     ul_live: bool,
     /// A tab from another window dragged over this one: where the pointer is (where it would go).
     drop_hint: Option<gpui::Point<Pixels>>,
+    /// Where it would go (found as the tabs are painted): the tabs from there on make room for it.
+    drop_at: Rc<Cell<Option<usize>>>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the downloads button is, for its panel to open under it.
@@ -648,6 +650,7 @@ impl Browser {
             ul_tab: None,
             ul_live: false,
             drop_hint: None,
+            drop_at: Rc::new(Cell::new(None)),
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
@@ -876,6 +879,16 @@ impl Browser {
             InputEvent::Enter => b.pick(cx),
             InputEvent::Change => {
                 b.sel = 0;
+                // The first suggestion's site, looked up before Enter is pressed (it comes from history
+                // and bookmarks: what is typed is not sent).
+                if b.prefs.prefetch && !b.cur().is_some_and(|t| t.private) {
+                    if let Some(Act::Go(u)) = b.suggestions(cx).into_iter().next().map(|s| s.act) {
+                        if u.starts_with("http") {
+                            let h = web::split_uri(&u).0;
+                            b.engine.send(Cmd::PrefetchDns(h));
+                        }
+                    }
+                }
                 cx.notify();
             }
         })
@@ -2259,8 +2272,13 @@ impl Browser {
             self.springs.snap(&format!("ty{id}"), y as f64);
             return ((x, y), true);
         }
-        let x = self.springs.get(&format!("tx{id}"), 0.0, 330.0, 0.82) as f32;
-        let y = self.springs.get(&format!("ty{id}"), 0.0, 330.0, 0.82) as f32;
+        // A tab coming from another window: the ones from where it would go part to make room for it.
+        let (gx, gy) = match (self.drop_hint, self.drop_at.get(), self.tabs.iter().position(|t| t.id == id)) {
+            (Some(_), Some(at), Some(i)) if i >= at && !self.tabs[i].pinned => if self.layout == Layout::Side { (0.0, DROP_GAP_SIDE) } else { (DROP_GAP, 0.0) },
+            _ => (0.0, 0.0),
+        };
+        let x = self.springs.get(&format!("tx{id}"), gx as f64, 330.0, 0.82) as f32;
+        let y = self.springs.get(&format!("ty{id}"), gy as f64, 330.0, 0.82) as f32;
         ((x, y), false)
     }
 
@@ -2386,6 +2404,7 @@ impl Browser {
             if target.as_ref().is_none_or(|(w, _)| w.entity_id() != o.entity_id()) {
                 let _ = o.update(cx, |b, cx| {
                     b.drop_hint = None;
+                    b.drop_at.set(None);
                     cx.notify();
                 });
             }
@@ -2400,37 +2419,46 @@ impl Browser {
         }
     }
 
-    /// The mark of where an incoming tab goes (as move_tab_at puts it): a bar of the accent between the
-    /// tabs it comes between, with a glow. Drawn when the tabs' places are known (as it is painted).
+    /// The mark of where an incoming tab goes (as move_tab_at puts it): the tabs part there (see
+    /// tab_offset) and a slim line of the accent stands in the gap, softly lit. Placed when the tabs'
+    /// places are known (as it is painted).
     fn drop_mark(&mut self, at: gpui::Point<Pixels>) -> gpui::AnyElement {
         let t = self.theme;
         let side = self.layout == Layout::Side;
         let tabs: Vec<(u64, bool)> = self.tabs.iter().map(|x| (x.id, x.pinned)).collect();
         let map = self.tab_bounds.clone();
-        let v = quick(self.springs.enter("e:drophint", 280.0, 0.6) as f32);
+        let cell = self.drop_at.clone();
+        let v = quick(self.springs.enter("e:drophint", 240.0, 0.0) as f32);
+        // How far the gap has opened (the tabs after it slide on springs).
+        let open = self.tabs.get(self.drop_at.get().unwrap_or(usize::MAX)).map(|x| {
+            let k = if side { format!("ty{}", x.id) } else { format!("tx{}", x.id) };
+            self.springs.value(&k) as f32
+        });
         canvas(|_, _, _| {}, move |_, _, window, _| {
             let bounds = map.borrow();
             let place = tabs.iter().position(|(id, pinned)| !pinned && bounds.get(id).is_some_and(|r| if side { at.y < r.center().y } else { at.x < r.center().x }));
+            if cell.get() != place {
+                cell.set(place);
+                window.refresh();
+            }
             let r = match place {
                 Some(i) => bounds.get(&tabs[i].0).copied().map(|r| (r, false)),
                 None => tabs.iter().rev().filter(|(_, p)| !p).find_map(|(id, _)| bounds.get(id).copied()).map(|r| (r, true)),
             };
             let Some((r, after)) = r else { return };
-            let bar = if side {
-                let y = if after { r.origin.y + r.size.height } else { r.origin.y - px(2.5) };
-                Bounds { origin: gpui::point(r.origin.x + px(4.0), y), size: gpui::size(r.size.width - px(8.0), px(3.0)) }
+            let gap = if after { 0.0 } else { open.unwrap_or(0.0).max(0.0) };
+            // The middle of the room between the tab before and the one after.
+            let line = if side {
+                let y = if after { r.origin.y + r.size.height + px(1.0) } else { r.origin.y - px(1.0) + px(gap / 2.0) };
+                Bounds { origin: gpui::point(r.origin.x + px(10.0), y - px(1.0)), size: gpui::size(r.size.width - px(20.0), px(2.0)) }
             } else {
-                let x = if after { r.origin.x + r.size.width + px(1.0) } else { r.origin.x - px(3.0) };
-                Bounds { origin: gpui::point(x, r.origin.y + px(1.0)), size: gpui::size(px(3.0), r.size.height - px(2.0)) }
+                let x = if after { r.origin.x + r.size.width + px(1.5) } else { r.origin.x - px(1.5) + px(gap / 2.0) };
+                let inset = r.size.height * 0.2;
+                Bounds { origin: gpui::point(x - px(1.0), r.origin.y + inset), size: gpui::size(px(2.0), r.size.height - inset * 2.0) }
             };
-            let glow = Bounds { origin: bar.origin - gpui::point(px(4.0), px(4.0)), size: bar.size + gpui::size(px(8.0), px(8.0)) };
-            window.paint_quad(gpui::fill(glow, with_alpha(t.accent, 0.25 * v)).corner_radii(px(6.0)));
-            window.paint_quad(gpui::fill(bar, with_alpha(t.accent, v)).corner_radii(px(1.5)));
-            // A dot at each end.
-            let ends = if side { [(bar.origin.x, bar.center().y), (bar.origin.x + bar.size.width, bar.center().y)] } else { [(bar.center().x, bar.origin.y), (bar.center().x, bar.origin.y + bar.size.height)] };
-            for (x, y) in ends {
-                window.paint_quad(gpui::fill(Bounds { origin: gpui::point(x - px(3.5), y - px(3.5)), size: gpui::size(px(7.0), px(7.0)) }, with_alpha(t.accent, v)).corner_radii(px(3.5)));
-            }
+            let halo = Bounds { origin: line.origin - gpui::point(px(3.0), px(3.0)), size: line.size + gpui::size(px(6.0), px(6.0)) };
+            window.paint_quad(gpui::fill(halo, with_alpha(t.accent, 0.16 * v)).corner_radii(px(5.0)));
+            window.paint_quad(gpui::fill(line, with_alpha(t.accent, 0.95 * v)).corner_radii(px(1.0)));
         })
         .absolute()
         .top_0()
@@ -2820,6 +2848,7 @@ impl Browser {
         self.send_site_rules();
         if !self.prefs.blocker {
             self.engine.send(Cmd::BlockerOff);
+            self.engine.send(Cmd::GenericHides(Default::default(), vec![]));
             return;
         }
         let engine = self.engine.clone();
@@ -2865,6 +2894,10 @@ impl Browser {
             };
             if !texts.is_empty() {
                 engine.send(Cmd::Scriptlets(scripts));
+                let plain: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+                let mut none: Vec<String> = off.clone();
+                none.extend(cosmetic_off.iter().cloned());
+                engine.send(Cmd::GenericHides(adblock::generic_keyed(&plain), none));
             }
             if texts.is_empty() || (!changed && same && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
@@ -3659,6 +3692,7 @@ impl Browser {
         // How wide a tab may be: the row's room shared out, so however many there are, they all fit
         // beside the new-tab button (and, in the classic style, the window's buttons and a bit of
         // strip to drag the window by). Narrow, a tab is its icon only.
+        let gap = if self.drop_hint.is_some() && self.drop_at.get().is_some() { DROP_GAP } else { 0.0 };
         let tab_w = {
             let mut shown = 0usize;
             let mut pins = 0usize;
@@ -3678,7 +3712,7 @@ impl Browser {
                 if *pinned { pins += 1 } else { shown += 1 }
             }
             let reserved = 16.0 + 36.0 + if classic { 23.0 + 110.0 + 48.0 } else { 0.0 } + pins as f32 * 43.0 + chips as f32 * 34.0;
-            let room = (win_w - reserved).max(0.0);
+            let room = (win_w - reserved - gap).max(0.0);
             if shown == 0 { 190.0 } else { (room / shown as f32 - 3.0).clamp(30.0, 190.0) }
         };
         let narrow = tab_w < 64.0;
@@ -3793,6 +3827,10 @@ impl Browser {
                     self.tabs_scroll_for = self.current;
                 }
             }
+        }
+        // Room at the end for the tabs that part for an incoming one (they would be cut off).
+        if gap > 0.0 {
+            strip = strip.child(div().flex_none().w(px(gap)).h_full());
         }
         let sh2 = sh.clone();
         row = row.child(
@@ -5288,6 +5326,10 @@ struct Scroll {
     gliding: bool,
     running: bool,
 }
+
+/// How far the tabs part for one coming from another window (the tab bar; the sidebar).
+const DROP_GAP: f32 = 22.0;
+const DROP_GAP_SIDE: f32 = 12.0;
 
 /// The process ends a moment from now (once the window has been taken off the screen), on a timer
 /// of its own: not the browser's, which goes with the window.

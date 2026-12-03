@@ -385,11 +385,13 @@ impl Browser {
             )
         };
         let lists_auto = self.s_switch("lists_auto", p.lists_auto, cx, |p, on| p.lists_auto = on);
+        let prefetch = self.s_switch("prefetch", p.prefetch, cx, |p, on| p.prefetch = on);
         let rows = vec![
             self.s_row("The websites you visit", "Pages, and what they load. Everything below is all the browser sends or keeps besides", self.s_local("Only what you open")),
             self.s_row("Searching from the address field", &format!("What you type there that isn't an address goes to {} ({search_host}). Choose the engine under General → Search", p.search_name()), self.s_local(&p.search_name())),
             self.s_row("Ad and tracker filter lists", &lists_note, lists_auto),
             self.s_row("Address suggestions", "From your history and bookmarks. Nothing you type is sent anywhere while you type", self.s_local("On this computer")),
+            self.s_row("Looking sites up ahead of time", "When you point at a link, or the first suggestion is a site, its name is looked up (DNS) so the page opens sooner. Only the site's name, to the DNS server you already use; never in a private tab", prefetch),
             self.s_row("Site icons", "Taken from the pages you open, never asked of another server", self.s_local("On this computer")),
             self.s_row("Spelling", "Checked against dictionaries on this computer", self.s_local("On this computer")),
             self.s_row("Passwords", "In your login keyring, behind your face or password", self.s_local("On this computer")),
