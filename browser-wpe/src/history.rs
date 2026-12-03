@@ -29,10 +29,35 @@ pub fn clock(secs: u64) -> String {
 }
 
 impl Browser {
+    /// History, a tab of its own: opened (or brought forward), or closed when it is the one in view.
     pub fn toggle_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.history_open = !self.history_open;
-        self.want_history_focus = self.history_open;
-        self.want_page = !self.history_open;
+        if self.history_open {
+            let id = self.current;
+            self.close_tab(id, cx);
+        } else {
+            self.open_page_tab(3, cx);
+        }
+        cx.notify();
+    }
+
+    /// A visit picked in History: it takes the History tab's place (as in other browsers).
+    fn history_go(&mut self, url: String, cx: &mut Context<Self>) {
+        let hist = self.current;
+        let at = self.tabs.iter().position(|t| t.id == hist);
+        self.new_tab(Some(url), cx);
+        let new = self.current;
+        if let (Some(at), Some(ni)) = (at, self.tabs.iter().position(|t| t.id == new)) {
+            let t = self.tabs.remove(ni);
+            self.tabs.insert(at.min(self.tabs.len()), t);
+        }
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == hist) {
+            // Gone without a trace: not a tab to bring back.
+            self.tabs.remove(ix);
+            self.tab_bounds.borrow_mut().remove(&hist);
+        }
+        self.history_open = false;
+        self.want_page = true;
+        self.save();
         cx.notify();
     }
 
@@ -81,7 +106,7 @@ impl Browser {
                 if *h { b.hovered = Some("h_done".into()) } else if b.hov("h_done") { b.hovered = None }
                 cx.notify();
             }))
-            .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { b.history_open = false; b.want_page = true; cx.notify(); }))
+            .on_click(cx.listener(|b, _e: &ClickEvent, _w, cx| { let id = b.current; b.close_tab(id, cx); }))
             .child("Done");
 
         let mut page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(14.0)).px(px(28.0)).py(px(24.0))
@@ -119,14 +144,8 @@ impl Browser {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
-                        let id = b.current;
-                        b.engine.send(Cmd::Load(id, u1.clone()));
-                        b.history_open = false;
-                        b.want_page = true;
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &gpui::MouseDownEvent, _w, cx| { b.history_open = false; b.new_tab(Some(u2.clone()), cx); }))
+                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.history_go(u1.clone(), cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &gpui::MouseDownEvent, _w, cx| { let id = b.current; b.open_behind(u2.clone(), false, id, cx); }))
                     .child(self.site_icon(&url, 18.0, 5.0, initial, 10.0, false))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col()

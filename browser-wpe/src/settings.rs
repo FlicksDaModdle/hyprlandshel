@@ -352,7 +352,7 @@ impl Browser {
     /// Close the Settings tab.
 
     pub fn done(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.iter().find(|t| t.internal && !t.pdf).map(|t| t.id) {
+        if let Some(id) = self.tabs.iter().find(|t| t.internal && !t.pdf && t.page == 0).map(|t| t.id) {
             self.close_tab(id, cx);
         }
         self.settings_open = false;
@@ -404,7 +404,7 @@ impl Browser {
             .child(div().flex().items_center().child(div().flex_1().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Settings")).child(done))
             .child(
                 div().flex().flex_wrap().items_center().gap(px(10.0))
-                    .child(div().flex().flex_none().opacity(if searching { 0.45 } else { 1.0 }).child(tabs))
+                    .child(div().flex().flex_none().child(tabs))
                     .child(
                         div().flex_1().min_w(px(160.0)).h(px(34.0)).px(px(12.0)).rounded_full().bg(t.hover).border_1().border_color(if searching { t.accent } else { t.edge }).flex().items_center().gap(px(8.0))
                             .child(icons::icon("search", 14.0, t.ink3, t.ink3, false, false))
@@ -694,21 +694,15 @@ impl Browser {
         let header = self.settings_header(cx);
         let outer = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(header);
         let page = div().w_full().flex().flex_col().gap(px(22.0));
-        let mut page = if !q.is_empty() {
-            let p = self.general_body(page, cx);
-            let p = self.privacy_body(p, cx);
-            let p = self.blocking_body(p, cx);
-            self.shortcuts_body(p, cx)
-        } else {
-            match self.s_page {
-                2 => self.privacy_body(page, cx),
-                6 => self.blocking_body(page, cx),
-                4 => self.shortcuts_body(page, cx),
-                _ => self.general_body(page, cx),
-            }
+        // A search looks in the page in view only.
+        let mut page = match self.s_page {
+            2 => self.privacy_body(page, cx),
+            6 => self.blocking_body(page, cx),
+            4 => self.shortcuts_body(page, cx),
+            _ => self.general_body(page, cx),
         };
         if !q.is_empty() && self.s_shown.get() == 0 {
-            page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child("No setting matches."));
+            page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child("Nothing on this page matches."));
         }
         // A page picked: it slides in a little from its side and fades up.
         let inn = if self.springs.value("s_pg_dir") == 0.0 { 1.0 } else { self.springs.get("s_pg_in", 1.0, 260.0, 0.85) as f32 };
@@ -897,9 +891,9 @@ impl Browser {
         .detach();
     }
 
-    /// Whether a page's sections are drawn: the page picked, or every page while searching.
+    /// Whether a page's sections are drawn: the page in view only (a search looks in it alone).
     fn s_show(&self, pg: u8) -> bool {
-        !self.s_q.is_empty() || self.s_page == pg
+        self.s_page == pg
     }
 
     fn general_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {

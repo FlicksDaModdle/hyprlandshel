@@ -148,6 +148,66 @@ pub enum Layout {
 enum Act {
     Go(String),
     Tab(u64),
+    /// One of the browser's own pages (as `page_name` numbers them).
+    Page(u8),
+}
+
+/// What Ctrl+Shift+T brings back, newest last: a tab (its address), one of the browser's own pages,
+/// or a whole window (its tabs' addresses). One list for every window.
+#[derive(Clone)]
+pub enum Closed {
+    Tab(String),
+    Page(u8),
+    Window(Vec<String>),
+}
+
+thread_local! {
+    static CLOSED: std::cell::RefCell<Vec<Closed>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn closed_push(c: Closed) {
+    CLOSED.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Closed::Tab(u) = &c {
+            l.retain(|x| !matches!(x, Closed::Tab(v) if v == u));
+        }
+        l.push(c);
+        if l.len() > 40 {
+            l.remove(0);
+        }
+    });
+}
+
+pub fn closed_pop() -> Option<Closed> {
+    CLOSED.with(|l| l.borrow_mut().pop())
+}
+
+pub fn closed_any() -> bool {
+    CLOSED.with(|l| !l.borrow().is_empty())
+}
+
+/// The browser's own pages, by number: Settings, Passwords, Downloads, History.
+pub fn page_name(kind: u8) -> (&'static str, &'static str) {
+    match kind {
+        1 => ("Passwords", "hyprshell://passwords"),
+        2 => ("Downloads", "hyprshell://downloads"),
+        3 => ("History", "hyprshell://history"),
+        _ => ("Settings", "hyprshell://settings"),
+    }
+}
+
+/// An address for one of the browser's own pages, as typed: "about:settings", "browser://history",
+/// "chrome://passwords" and the like. Also the number of the page.
+pub fn internal_page(q: &str) -> Option<u8> {
+    let q = q.trim().to_ascii_lowercase();
+    let rest = ["about:", "browser://", "hyprshell://", "chrome://", "edge://", "brave://", "vivaldi://"].iter().find_map(|p| q.strip_prefix(p))?;
+    match rest.trim_end_matches('/') {
+        "settings" | "preferences" | "prefs" => Some(0),
+        "passwords" | "password-manager" | "logins" => Some(1),
+        "downloads" => Some(2),
+        "history" => Some(3),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -1310,6 +1370,11 @@ impl Browser {
     }
 
     fn close_window_only(&mut self, cx: &mut Context<Self>) {
+        // A window closed while others stay: Ctrl+Shift+T brings it back whole.
+        let urls: Vec<String> = self.tabs.iter().filter(|t| !t.private && (!t.internal || t.pdf) && !web::is_newtab(&t.uri) && !t.uri.is_empty()).map(|t| t.uri.clone()).collect();
+        if !urls.is_empty() {
+            closed_push(Closed::Window(urls));
+        }
         self.stop_pip(false, true, cx);
         if windows::active() == self.wid {
             save_history(&self.history);
@@ -1537,12 +1602,18 @@ impl Browser {
     pub fn open_page_tab(&mut self, kind: u8, cx: &mut Context<Self>) {
         self.gear = false;
         self.dl_open = false;
-        if let Some(t) = self.tabs.iter().find(|t| t.page == kind) {
+        if kind == 0 {
+            return self.open_settings_tab(cx);
+        }
+        if kind == 3 {
+            self.want_history_focus = true;
+        }
+        if let Some(t) = self.tabs.iter().find(|t| t.internal && !t.pdf && t.page == kind) {
             let id = t.id;
             self.select(id, cx);
             return;
         }
-        let (title, uri) = if kind == 1 { ("Passwords", "hyprshell://passwords") } else { ("Downloads", "hyprshell://downloads") };
+        let (title, uri) = page_name(kind);
         let id = windows::next_tab_id();
         self.tabs.push(Tab { private: false, internal: true, pdf: false, page: kind, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: title.into(), uri: uri.into(), loading: false, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
         self.select(id, cx);
@@ -1636,6 +1707,7 @@ impl Browser {
         let page = self.tabs.iter().find(|t| t.id == id).map(|t| t.page).unwrap_or(0);
         self.pw_open = page == 1;
         self.dlp_open = page == 2;
+        self.history_open = page == 3 && self.tabs.iter().any(|t| t.id == id && t.internal);
         self.engine.send(Cmd::Visible(id, true));
         self.engine.send(Cmd::Focus(id, true));
         self.editing = false;
@@ -1659,6 +1731,7 @@ impl Browser {
         self.tab_bounds.borrow_mut().remove(&id);
         let t = self.tabs.remove(ix);
         if t.internal {
+            closed_push(if t.pdf { Closed::Tab(t.uri.clone()) } else { Closed::Page(t.page) });
             // Nothing was running for it.
             self.close_pdf(id, cx);
             if t.page == 1 {
@@ -1679,6 +1752,12 @@ impl Browser {
         }
         if !web::is_newtab(&t.uri) {
             if !t.private {
+                // (The window's last tab: the window itself is what comes back, below.)
+                if !self.tabs.is_empty() || windows::count() < 2 {
+                    closed_push(Closed::Tab(t.uri.clone()));
+                } else {
+                    closed_push(Closed::Window(vec![t.uri.clone()]));
+                }
                 self.closed.retain(|(u, _, _)| *u != t.uri);
                 self.closed.push((t.uri.clone(), t.title.clone(), now_secs()));
                 if self.closed.len() > 25 {
@@ -2267,7 +2346,21 @@ impl Browser {
                 let name = if it.title.is_empty() { web::split_uri(&it.url).0 } else { it.title.clone() };
                 out.push(Sugg { label: if rest.is_empty() { name } else { format!("{name}: {rest}") }, sub: format!("Keyword “{}”", it.keyword), act: Act::Go(to) });
             }
-            out.push(Sugg { label: if searching { format!("Search for “{}”", q.trim()) } else { format!("Go to {}", web::split_uri(&url).0) }, sub: if searching { self.prefs.search_name() } else { url.clone() }, act: Act::Go(url) });
+            // The browser's own pages: by address ("about:settings"), or by a word of their name.
+            if let Some(k) = internal_page(&q) {
+                let (name, _) = page_name(k);
+                out.push(Sugg { label: name.to_string(), sub: format!("Open the browser's {}", name.to_lowercase()), act: Act::Page(k) });
+            } else {
+                out.push(Sugg { label: if searching { format!("Search for “{}”", q.trim()) } else { format!("Go to {}", web::split_uri(&url).0) }, sub: if searching { self.prefs.search_name() } else { url.clone() }, act: Act::Go(url) });
+                if ql.len() >= 3 && !ql.contains(' ') && !ql.contains('.') {
+                    for k in [0u8, 1, 2, 3] {
+                        let (name, _) = page_name(k);
+                        if name.to_lowercase().starts_with(&ql) {
+                            out.push(Sugg { label: name.to_string(), sub: format!("about:{}", name.to_lowercase()), act: Act::Page(k) });
+                        }
+                    }
+                }
+            }
         }
         for t in &self.tabs {
             let title = if t.title.is_empty() { web::split_uri(&t.uri).0 } else { t.title.clone() };
@@ -2411,7 +2504,7 @@ impl Browser {
                 let (uri, title) = b.cur().map(|x| (x.uri.clone(), x.title.clone())).unwrap_or_default();
                 if b.bookmarks.has(&uri) { b.open_bm_form(Some(&uri), "", "", cx) } else { b.open_bm_form(None, &uri, &title, cx) }
             })),
-            (off(!self.closed.is_empty() || !self.saved_groups.is_empty(), "Reopen closed tab"), Box::new(|b, cx| b.reopen_closed(cx))),
+            (off(closed_any(), "Reopen closed tab"), Box::new(|b, cx| b.reopen_closed(cx))),
             ("All tabs…".into(), Box::new(|b, cx| b.open_overview(cx))),
             (off(!self.duplicates().is_empty(), "Close duplicate tabs"), Box::new(|b, cx| b.close_duplicates(cx))),
             ("-".into(), Box::new(|_b, _cx| {})),
@@ -2783,7 +2876,7 @@ impl Browser {
         let active = id == self.current;
         let side = self.layout == Layout::Side;
         let icon = if internal {
-            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else { "settings" };
+            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else if uri.contains("//history") { "timer" } else { "settings" };
             dragcard::Icon::Glyph(glyph, false)
         } else if private {
             dragcard::Icon::Glyph("lock", true)
@@ -2902,6 +2995,9 @@ impl Browser {
         if u.starts_with("javascript:") {
             return self.run_bookmarklet(&u, cx);
         }
+        if let Some(k) = internal_page(&u) {
+            return self.open_page_tab(k, cx);
+        }
         if self.tabs.iter().any(|t| t.id == self.current && t.internal) {
             self.new_tab(Some(u), cx);
         } else {
@@ -2922,6 +3018,7 @@ impl Browser {
                 }
             }
             Act::Tab(id) => self.select(id, cx),
+            Act::Page(k) => self.open_page_tab(k, cx),
         }
         self.close_palette(cx);
     }
@@ -3440,7 +3537,7 @@ impl Browser {
     fn tab_icon(&mut self, private: bool, internal: bool, uri: &str, size: f32, radius: f32, letter: String, text_px: f32, loading: bool) -> gpui::AnyElement {
         if internal {
             let t = self.theme;
-            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else { "settings" };
+            let glyph = if self.pdfs.values().any(|p| p.uri == uri) { "file" } else if uri.contains("//passwords") { "lock" } else if uri.contains("//downloads") { "download" } else if uri.contains("//history") { "timer" } else { "settings" };
             return div().size(px(size)).flex_none().rounded(px(radius)).bg(with_alpha(t.accent, 0.22)).flex().items_center().justify_center()
                 .child(icons::icon(glyph, size * 0.66, t.ink2, t.accent, false, false))
                 .into_any_element();
@@ -4350,7 +4447,7 @@ impl Browser {
                         b.sel = i;
                         b.pick(cx);
                     }))
-                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe" }, 15.0, if on { t.accent } else { t.ink3 }, t.accent, false, false))
+                    .child(icons::icon(match r.act { Act::Go(_) => "search", Act::Tab(_) => "globe", Act::Page(_) => "settings" }, 15.0, if on { t.accent } else { t.ink3 }, t.accent, false, false))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col().justify_center()
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(r.label.clone()))
@@ -4396,7 +4493,7 @@ impl Browser {
             It::Row("key", "Passwords".into(), self.keymap.hint("passwords"), Box::new(|b, cx| b.pw_need(passwords_ui::PwAction::Manager, cx))),
             It::Row("download", "Downloads".into(), self.keymap.hint("downloads_page"), Box::new(|b, cx| b.open_page_tab(2, cx))),
             It::Row("list", "Bookmarks".into(), self.keymap.hint("bookmarks"), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })),
-            It::Row("timer", "History".into(), self.keymap.hint("history"), Box::new(|b, cx| { b.history_open = true; b.want_history_focus = true; cx.notify(); })),
+            It::Row("timer", "History".into(), self.keymap.hint("history"), Box::new(|b, cx| b.open_page_tab(3, cx))),
             It::Row("star", "Bookmark this page".into(), self.keymap.hint("bookmark"), Box::new(|b, cx| b.toggle_bookmark(cx))),
             It::Row("panels", if self.prefs.bookmarks_bar { "Hide the bookmarks bar".into() } else { "Show the bookmarks bar".into() }, self.keymap.hint("bookmarks_bar"), Box::new(|b, cx| { let on = !b.prefs.bookmarks_bar; b.set_prefs(|p| p.bookmarks_bar = on, cx); })),
             It::Sep,
@@ -5151,9 +5248,8 @@ impl Browser {
             return;
         }
         if key == "escape" && self.history_open {
-            self.history_open = false;
-            self.want_page = true;
-            cx.notify();
+            let id = self.current;
+            self.close_tab(id, cx);
             return;
         }
         if key == "escape" && self.settings_open && !self.s_q.is_empty() {

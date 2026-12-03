@@ -24,8 +24,16 @@ impl Browser {
 
     /// The last tab closed, back where it was.
     pub fn reopen_closed(&mut self, cx: &mut Context<Self>) {
-        if let Some((u, _, _)) = self.closed.pop() {
-            self.new_tab(Some(u), cx);
+        match crate::closed_pop() {
+            Some(crate::Closed::Tab(u)) => {
+                self.closed.retain(|(x, _, _)| *x != u);
+                self.new_tab(Some(u), cx);
+            }
+            Some(crate::Closed::Page(k)) => self.open_page_tab(k, cx),
+            Some(crate::Closed::Window(urls)) => {
+                cx.defer(move |cx| crate::windows::open(crate::windows::Init::Fresh(urls, false), cx));
+            }
+            None => {}
         }
     }
 
