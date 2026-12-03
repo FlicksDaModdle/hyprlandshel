@@ -32,7 +32,30 @@ pub struct GateUi {
     /// A face is being looked for; else the password is asked.
     pub face: bool,
     pub wrong: bool,
+    /// The password is being checked.
+    pub busy: bool,
     pub input: Entity<TextInput>,
+}
+
+/// The shell's own colours for its dialogs (its polkit prompt), from the theme file it writes:
+/// the panel behind them, the accent's tint behind the lock and the card's rounding.
+fn shell_dialog_look(t: &hyprshell_gpui_kit::theme::Theme) -> (gpui::Rgba, gpui::Rgba, f32) {
+    let base = std::env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.config", crate::home_var().unwrap_or_default()));
+    let css = std::fs::read_to_string(format!("{base}/hyprshell/firefox-colors.css")).unwrap_or_default();
+    let val = |k: &str| css.lines().find_map(|l| l.trim().strip_prefix(&format!("--hs-{k}:")).map(|v| v.trim().trim_end_matches(';').trim().to_string()));
+    let colour = |v: &str| -> Option<gpui::Rgba> {
+        if let Some(h) = v.strip_prefix('#') {
+            let n = u32::from_str_radix(h, 16).ok()?;
+            return Some(if h.len() == 8 { gpui::rgba(n) } else { gpui::rgb(n) });
+        }
+        let inner = v.strip_prefix("rgba(").or_else(|| v.strip_prefix("rgb("))?.trim_end_matches(')');
+        let p: Vec<f32> = inner.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (p.len() >= 3).then(|| gpui::Rgba { r: p[0] / 255.0, g: p[1] / 255.0, b: p[2] / 255.0, a: p.get(3).copied().unwrap_or(1.0) })
+    };
+    let panel = val("chrome").and_then(|v| colour(&v)).unwrap_or(t.dialog);
+    let seam = val("seam").and_then(|v| colour(&v)).unwrap_or(crate::with_alpha(t.accent, if t.dark { 0.24 } else { 0.18 }));
+    let r = val("r").and_then(|v| v.trim_end_matches("px").trim().parse().ok()).unwrap_or(14.0);
+    (panel, seam, r)
 }
 
 /// The form on the page's right: a login being edited, or a new one.
@@ -74,7 +97,7 @@ impl Browser {
             return;
         }
         let t = self.theme;
-        let input = cx.new(|cx| TextInput::new(cx, "Password", t.ink, t.ink3, t.accent, 13.0).secret());
+        let input = cx.new(|cx| TextInput::new(cx, "", t.ink, t.ink3, t.accent, 13.0).secret());
         cx.subscribe(&input, |b: &mut Browser, i, ev: &InputEvent, cx| {
             if let InputEvent::Enter = ev {
                 let text = i.read(cx).text();
@@ -83,7 +106,7 @@ impl Browser {
         })
         .detach();
         let face = passwords::face_available();
-        self.pw_gate = Some(GateUi { pending: action, info: if face { "Looking for your face…".into() } else { "Type your password to unlock your passwords.".into() }, face, wrong: false, input });
+        self.pw_gate = Some(GateUi { pending: action, info: if face { "Looking for your face…".into() } else { "Your password is needed to unlock your saved passwords.".into() }, face, wrong: false, busy: false, input });
         if face {
             self.pw_start_face(cx);
         } else {
@@ -140,9 +163,13 @@ impl Browser {
     }
 
     fn pw_try_password(&mut self, text: String, cx: &mut Context<Self>) {
-        if text.is_empty() {
+        if text.is_empty() || self.pw_gate.as_ref().is_some_and(|g| g.busy) {
             return;
         }
+        if let Some(g) = self.pw_gate.as_mut() {
+            g.busy = true;
+        }
+        cx.notify();
         let rx = passwords::ask(Some(text));
         cx.spawn(async move |this, cx| {
             let ok = cx
@@ -166,7 +193,7 @@ impl Browser {
                     }
                 } else if let Some(g) = b.pw_gate.as_mut() {
                     g.wrong = true;
-                    g.info = "That password didn't work. Try again.".into();
+                    g.busy = false;
                     g.input.update(cx, |i, cx| i.set_text("", cx));
                     b.want_pw_focus = true;
                 }
@@ -305,32 +332,72 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The check before a saved login is used.
+    /// The check before a saved login is used: drawn as the shell's polkit prompt is (polkit.slint),
+    /// so asking for the password looks the same wherever it is asked.
     pub fn pw_gate_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let Some(g) = self.pw_gate.as_ref() else { return div().into_any_element() };
-        let (info, face, wrong, input) = (g.info.clone(), g.face, g.wrong, g.input.clone());
-        let cancel = self.pw_pill("pwg_cancel".into(), "Cancel", false, cx, |b, cx| { b.pw_gate = None; cx.notify(); });
-        let open = self.pw_pill("pwg_open".into(), "Unlock", true, cx, |b, cx| {
+        let (info, face, wrong, busy, input) = (g.info.clone(), g.face, g.wrong, g.busy, g.input.clone());
+        let (panel, seam, radius) = shell_dialog_look(&t);
+        let user = std::env::var("USER").unwrap_or_default();
+        let v = self.springs.enter("e:pwgate", 240.0, 0.8) as f32;
+        // The polkit prompt's buttons: 32 high, square-ish, semibold.
+        let button = |b: &mut Browser, id: &'static str, label: String, primary: bool, active: bool, cx: &mut Context<Browser>, act: fn(&mut Browser, &mut Context<Browser>)| {
+            let over = b.hov(id) && active;
+            div().id(id).h(px(32.0)).px(px(14.0)).flex_none().rounded(px(t.r_sm)).flex().items_center().cursor(if active { CursorStyle::PointingHand } else { CursorStyle::Arrow })
+                .opacity(if active { 1.0 } else { 0.6 })
+                .bg(if primary { if over { theme::mix(t.accent, gpui::rgb(0x000000), 0.1) } else { t.accent } } else if over { t.sel } else { t.hover })
+                .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if primary { t.on_accent } else { t.ink })
+                .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
+                    if *h { b.hovered = Some(id.into()) } else if b.hov(id) { b.hovered = None }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| if active { act(b, cx) }))
+                .child(label)
+                .into_any_element()
+        };
+        let cancel = button(self, "pwg_cancel", "Cancel".into(), false, true, cx, |b, cx| { b.pw_gate = None; cx.notify(); });
+        let open = button(self, "pwg_open", if busy { "Checking…".into() } else { "Unlock".into() }, true, !busy, cx, |b, cx| {
             let text = b.pw_gate.as_ref().map(|g| g.input.read(cx).text()).unwrap_or_default();
             b.pw_try_password(text, cx);
         });
-        let again = self.pw_pill("pwg_face".into(), "Try my face again", false, cx, |b, cx| {
+        let again = (passwords::face_available() && !face).then(|| button(self, "pwg_face", "Use my face".into(), false, !busy, cx, |b, cx| {
             if let Some(g) = b.pw_gate.as_mut() {
                 g.face = true;
+                g.wrong = false;
                 g.info = "Looking for your face…".into();
             }
             b.pw_start_face(cx);
             cx.notify();
+        }));
+        let header = div().flex().items_center().gap(px(12.0))
+            .child(div().size(px(36.0)).flex_none().rounded_full().bg(seam).flex().items_center().justify_center().child(icons::icon("lock", 20.0, t.ink, t.accent, false, false)))
+            .child(div().flex().flex_col().gap(px(2.0))
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Authentication required"))
+                .children((!user.is_empty()).then(|| div().text_size(px(12.0)).text_color(t.ink3).child(format!("As {user}")))));
+        let field = (!face).then(|| {
+            div().flex().flex_col().gap(px(6.0))
+                .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Password"))
+                .child(div().h(px(36.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.hover).border_2().border_color(t.accent).flex().items_center().child(input))
         });
-        div().id("pwg_scrim").absolute().size_full().bg(gpui::rgba(0x00000099)).flex().items_center().justify_center().occlude().child(
-            div().w(px(380.0)).p(px(20.0)).rounded(px(t.r_sm + 4.0)).bg(t.dialog).border_1().border_color(t.edge).flex().flex_col().gap(px(12.0))
-                .child(div().flex().items_center().gap(px(8.0)).child(icons::icon("lock", 18.0, t.ink2, t.accent, false, false)).child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Unlock your passwords")))
-                .child(div().text_size(px(12.5)).text_color(if wrong { t.accent } else { t.ink3 }).child(info))
-                .children((!face).then(|| div().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(input)))
-                .child(div().flex().items_center().gap(px(8.0)).children((!face && passwords::face_available()).then(|| again)).child(div().flex_1()).child(cancel).children((!face).then(|| open))),
-        )
-        .into_any_element()
+        let note = wrong.then(|| div().text_size(px(12.0)).text_color(t.accent).child("That wasn't right. Try again."));
+        let footer = div().h(px(32.0)).flex().items_center().gap(px(8.0))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).text_color(t.ink3).child("Saved passwords · login keyring"))
+            .children(again)
+            .child(cancel)
+            .children((!face).then_some(open));
+        let message = if wrong && !face { "Your password is needed to unlock your saved passwords.".to_string() } else { info };
+        div().id("pwg_scrim").absolute().size_full().bg(gpui::rgba(0x0000004d)).opacity(crate::quick(v)).flex().items_center().justify_center().occlude()
+            .child(
+                div().w(px(420.0)).pt(px(24.0)).pb(px(20.0)).px(px(22.0)).rounded(px(radius)).bg(panel).border_1().border_color(t.edge).flex().flex_col().gap(px(12.0))
+                    .relative().top(px((1.0 - v) * 8.0))
+                    .child(header)
+                    .child(div().text_size(px(13.0)).text_color(t.ink2).child(message))
+                    .children(field)
+                    .children(note)
+                    .child(footer),
+            )
+            .into_any_element()
     }
 
     // ── the page that lists them ────────────────────────────────────────
