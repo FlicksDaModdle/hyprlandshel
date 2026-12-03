@@ -31,6 +31,8 @@ pub fn item(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
 pub fn defaults(style: Style) -> Vec<String> {
     let ids: &[&str] = match style {
         Style::Classic => &["side", "back", "fwd", "reload", "address", "downloads"],
+        // Arc: the row over the address field, then the field (anything after it: a row under it).
+        Style::Arc => &["back", "fwd", "reload", "space", "downloads", "address"],
         _ => &["side", "back", "fwd", "address", "downloads"],
     };
     ids.iter().map(|s| s.to_string()).collect()
@@ -65,6 +67,7 @@ impl Browser {
     pub fn toolbar_items(&self) -> Vec<String> {
         let saved = match self.style {
             Style::Classic => &self.prefs.toolbar_classic,
+            Style::Arc => &self.prefs.toolbar_arc,
             _ => &self.prefs.toolbar_safari,
         };
         let mut v: Vec<String> = if saved.is_empty() { defaults(self.style) } else { saved.iter().filter(|i| item(i).is_some()).cloned().collect() };
@@ -79,6 +82,7 @@ impl Browser {
         let v = if v == defaults(style) { vec![] } else { v };
         self.set_prefs(move |p| match style {
             Style::Classic => p.toolbar_classic = v,
+            Style::Arc => p.toolbar_arc = v,
             _ => p.toolbar_safari = v,
         }, cx);
     }
@@ -132,11 +136,11 @@ impl Browser {
             .on_drag(TbDrag { id: id.to_string(), from: Some(i) }, move |_d, _at, _w, cx| cx.new(|_| Ghost { icon, label, theme }))
             .on_drop(cx.listener(move |b, d: &TbDrag, _w, cx| b.tb_drop(d, Some(i), cx)));
         match id {
-            "address" => base.flex_1().min_w(px(160.0)).gap(px(7.0))
+            "address" => base.flex_1().min_w(px(120.0)).gap(px(7.0))
                 .child(icons::icon("search", 14.0, t.ink3, t.accent, false, false))
                 .child(div().text_size(px(12.5)).text_color(t.ink3).child("Address field"))
                 .into_any_element(),
-            "space" => base.flex_1().min_w(px(28.0)).child(div().text_size(px(11.0)).text_color(t.ink3).child("Space")).into_any_element(),
+            "space" => base.flex_1().min_w(px(14.0)).into_any_element(),
             _ => base.w(px(32.0)).child(icons::icon(icon, 15.0, t.ink2, t.accent, false, false)).into_any_element(),
         }
     }

@@ -527,6 +527,8 @@ pub const ACTIONS: &[Action] = &[
     Action { key: "terminal", n: "Terminal", def: "SUPER + Return", ipc: "", arg: "", exec: "terminal", dsp: "", release: false },
     Action { key: "files", n: "File manager", def: "SUPER + E", ipc: "", arg: "", exec: "files", dsp: "", release: false },
     Action { key: "browser", n: "Browser", def: "SUPER + B", ipc: "", arg: "", exec: "browser", dsp: "", release: false },
+    // The browser's quick search: its tabs, bookmarks and history over whatever is on screen.
+    Action { key: "webquick", n: "Browser quick search", def: "", ipc: "", arg: "", exec: "webquick", dsp: "", release: false },
     Action { key: "close", n: "Close window", def: "SUPER + Q", ipc: "", arg: "", exec: "", dsp: "hl.dsp.window.close()", release: false },
     Action { key: "float", n: "Toggle floating", def: "SUPER + V", ipc: "", arg: "", exec: "", dsp: "hl.dsp.window.float({ action = \"toggle\" })", release: false },
     Action {
@@ -643,6 +645,7 @@ fn hypr_dir() -> std::path::PathBuf {
 
 pub const TERM: &str = "command -v hyprshell-term >/dev/null 2>&1 && exec hyprshell-term \"$@\"; for d in \"$HOME/.local/bin\" /usr/local/bin /usr/bin; do [ -x \"$d/hyprshell-term\" ] && exec \"$d/hyprshell-term\" \"$@\"; done; for t in kitty foot alacritty wezterm xterm; do command -v \"$t\" >/dev/null 2>&1 && exec \"$t\" \"$@\"; done; notify-send \"Terminal\" \"no terminal is installed\" 2>/dev/null; exit 127";
 const FILES: &str = "command -v hyprshell-files >/dev/null 2>&1 && exec hyprshell-files \"$@\"; for d in \"$HOME/.local/bin\" /usr/local/bin /usr/bin; do [ -x \"$d/hyprshell-files\" ] && exec \"$d/hyprshell-files\" \"$@\"; done; notify-send \"Files\" \"hyprshell-files is not installed\" 2>/dev/null; exit 127";
+const WEBQ: &str = "command -v hyprshell-browser-wpe >/dev/null 2>&1 && exec hyprshell-browser-wpe --quick-search; [ -x \"$HOME/.local/bin/hyprshell-browser-wpe\" ] && exec \"$HOME/.local/bin/hyprshell-browser-wpe\" --quick-search; notify-send \"Quick search\" \"the browser is not installed\" 2>/dev/null; exit 127";
 const WEB: &str = "command -v hyprshell-browser >/dev/null 2>&1 && exec hyprshell-browser \"$@\"; [ -x \"$HOME/.local/bin/hyprshell-browser\" ] && exec \"$HOME/.local/bin/hyprshell-browser\" \"$@\"; for b in firefox chromium google-chrome-stable brave; do command -v \"$b\" >/dev/null 2>&1 && exec \"$b\" \"$@\"; done; notify-send \"Web\" \"no browser is installed\" 2>/dev/null; exit 127";
 
 /// Keybinds.body: only what was changed, Alt+Tab, and the workspaces when
@@ -684,7 +687,7 @@ pub fn binds_body(p: &Prefs) -> String {
         .iter()
         .map(|s| s.to_string()),
     );
-    lines.push(format!("local apps = {{ terminal = {}, files = {}, browser = {} }}", lua_string(TERM), lua_string(FILES), lua_string(WEB)));
+    lines.push(format!("local apps = {{ terminal = {}, files = {}, browser = {}, webquick = {} }}", lua_string(TERM), lua_string(FILES), lua_string(WEB), lua_string(WEBQ)));
     lines.push(String::new());
     // A shortcut that moved lets go of the key it had: all of those first, so that one action
     // taking another's old key is not undone by the other's letting go.

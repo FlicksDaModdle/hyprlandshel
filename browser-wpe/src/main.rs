@@ -3928,7 +3928,8 @@ impl Browser {
             Style::Arc => field.w_full(),
         };
         // The bead: the shell's mark. The neutral look keeps its room and leaves it out.
-        let bead = div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if neutral() { gpui::rgba(0) } else if active { t.accent } else { t.ink3 }).into_any_element();
+        // The neutral look leaves it out, room and all.
+        let bead = (!neutral()).then(|| div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }).into_any_element());
         let tg_side = self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }).into_any_element();
         let back = self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))).into_any_element();
         let fwd = self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))).into_any_element();
@@ -3946,20 +3947,22 @@ impl Browser {
         });
         let gear = div().flex().flex_none().items_center().child(div().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(t.rule)).child(gear_btn).into_any_element();
         let drag = |d: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
-            d.on_mouse_down(MouseButton::Left, cx.listener(|_b, e: &MouseDownEvent, w, _cx| {
+            d.on_mouse_down(MouseButton::Left, cx.listener(|b, e: &MouseDownEvent, w, _cx| {
+                // Customizing: a press on the toolbar starts dragging an item, not the window.
+                if b.customizing {
+                    return;
+                }
                 if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
             }))
             // Right-click: Customize toolbar… (as Firefox has it).
             .on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _w, cx| {
-                if b.style != Style::Arc {
-                    b.close_menus();
-                    b.tb_menu = Some(e.position);
-                    cx.notify();
-                }
+                b.close_menus();
+                b.tb_menu = Some(e.position);
+                cx.notify();
             }))
         };
         // The items, in the order they are set to (Settings, History and the rest as asked for).
-        let items = if style == Style::Arc { vec![] } else { self.toolbar_items() };
+        let items = self.toolbar_items();
         let customizing = self.customizing;
         let mut field = Some(field);
         let (mut back, mut fwd, mut reload, mut tg_side, mut dl) = (Some(back), Some(fwd), Some(reload), Some(tg_side), dl);
@@ -3992,7 +3995,11 @@ impl Browser {
         // Customizing: past the last item, a place to drop one at the end.
         let end_drop = customizing.then(|| {
             let theme = t;
-            div().id("tb_end").w(px(36.0)).h(px(32.0)).flex_none().rounded(px(t.r_sm)).border_1().border_color(with_alpha(t.ink, 0.12))
+            // Arc: a line under the field (dropped there, an item goes under it).
+            let arc = style == Style::Arc;
+            div().id("tb_end").h(px(32.0)).flex_none().rounded(px(t.r_sm)).border_1().border_color(with_alpha(t.ink, 0.12))
+                .when(!arc, |d| d.w(px(36.0)))
+                .when(arc, |d| d.w_full().flex().items_center().justify_center().text_size(px(11.0)).text_color(t.ink3).child("Drop here to put it under the field"))
                 .drag_over::<toolbar_ui::TbDrag>(move |s, _d, _w, _cx| s.border_color(theme.accent).bg(with_alpha(theme.accent, 0.12)))
                 .on_drop(cx.listener(|b, d: &toolbar_ui::TbDrag, _w, cx| b.tb_drop(d, None, cx)))
                 .into_any_element()
@@ -4003,7 +4010,8 @@ impl Browser {
             Style::Safari => {
                 let narrow = ww < 2.0 * CLUSTER + 320.0;
                 let tiny = ww < 520.0;
-                let mut left = div().flex_none().flex().items_center().gap(px(2.0)).child(bead).child(div().w(px(4.0)));
+                let has_bead = bead.is_some();
+                let mut left = div().flex_none().flex().items_center().gap(px(2.0)).children(bead).children(has_bead.then(|| div().w(px(4.0))));
                 let mut right = div().flex_none().flex().items_center().justify_end().gap(px(2.0));
                 let mut mid: Option<gpui::AnyElement> = None;
                 for (id, el) in els {
@@ -4027,7 +4035,7 @@ impl Browser {
                 // With a tab bar the window's buttons and the bead are in the strip of tabs above.
                 let strip = !side;
                 let mut row = drag(div().id("bar"), cx).h(px(BAR_H)).flex_none().flex().items_center().gap(px(2.0)).px(px(10.0)).border_b_1().border_color(t.rule)
-                    .children((!strip).then(|| bead));
+                    .children(bead.filter(|_| !strip));
                 for (id, el) in els {
                     row = if id == "address" && !customizing { row.child(div().flex_1().min_w_0().px(px(8.0)).child(el)) } else { row.child(el) };
                 }
@@ -4037,12 +4045,35 @@ impl Browser {
             }
             // Arc and Zen: the sidebar holds the browser's own controls, the address and the favourite
             // sites; the window's buttons stay at the top right, over the page (render's arc_top).
+            // The items before the address field in the row over it (the menu at its end), the field on a
+            // line of its own, and any after it in a row under it.
             Style::Arc => {
                 let _ = wb;
                 let favs = self.arc_favorites(cx);
+                let mut top = drag(div().id("bar").min_h(px(44.0)).flex().flex_wrap().items_center().gap(px(2.0)), cx).children(bead);
+                let mut mid: Option<gpui::AnyElement> = None;
+                let mut below = div().flex().flex_wrap().items_center().gap(px(2.0)).pt(px(4.0));
+                let mut any_below = false;
+                for (id, el) in els {
+                    if id == "address" {
+                        mid = Some(el);
+                    } else if mid.is_none() {
+                        top = top.child(el);
+                    } else {
+                        below = below.child(el);
+                        any_below = true;
+                    }
+                }
+                let top = top.child(gear);
+                if let Some(e) = end_drop {
+                    below = below.child(e);
+                    any_below = true;
+                }
+                let mid = mid.map(|f| div().pt(px(2.0)).flex().child(f));
                 div().flex().flex_col().px(px(8.0)).pb(px(8.0))
-                    .child(drag(div().id("bar").h(px(44.0)).flex().items_center().gap(px(2.0)), cx).child(bead).children(back).children(fwd).children(reload).child(div().flex_1()).children(dl).child(gear))
-                    .children(field.map(|f| div().pt(px(2.0)).child(f)))
+                    .child(top)
+                    .children(mid)
+                    .children(any_below.then_some(below))
                     .children(favs)
                     .into_any_element()
             }
@@ -4305,7 +4336,7 @@ impl Browser {
         let narrow = tab_w < 64.0;
         let mut last_group: Option<u32> = None;
         if classic {
-            row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if neutral() { gpui::rgba(0) } else if active_win { t.accent } else { t.ink3 }));
+            row = row.pl(px(10.0)).children((!neutral()).then(|| div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active_win { t.accent } else { t.ink3 })));
         }
         let n_tabs = ids.len();
         let mut strip = div().h_full().flex().flex_none().items_center().gap(px(3.0));

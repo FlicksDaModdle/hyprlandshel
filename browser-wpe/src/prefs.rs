@@ -91,6 +91,7 @@ pub struct Prefs {
     /// style's own).
     pub toolbar_safari: Vec<String>,
     pub toolbar_classic: Vec<String>,
+    pub toolbar_arc: Vec<String>,
     /// The start page: its background (0 plain, 1 a glow of the accent, 2 a picture), the picture
     /// (empty: the shell's wallpaper), and what is on it.
     pub nt_bg: u8,
@@ -170,6 +171,7 @@ impl Default for Prefs {
             full_address: false,
             toolbar_safari: vec![],
             toolbar_classic: vec![],
+            toolbar_arc: vec![],
             nt_bg: 1,
             nt_image: String::new(),
             nt_clock: true,
@@ -249,6 +251,7 @@ impl Prefs {
             neutral: b("neutral", d.neutral),
             full_address: b("fullAddress", d.full_address),
             toolbar_safari: v["toolbarSafari"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            toolbar_arc: v["toolbarArc"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             toolbar_classic: v["toolbarClassic"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             nt_bg: n("ntBg", d.nt_bg as u64).min(2) as u8,
             nt_image: s("ntImage", ""),
@@ -296,6 +299,7 @@ impl Prefs {
         v["fullAddress"] = json!(self.full_address);
         v["toolbarSafari"] = json!(self.toolbar_safari);
         v["toolbarClassic"] = json!(self.toolbar_classic);
+        v["toolbarArc"] = json!(self.toolbar_arc);
         v["ntBg"] = json!(self.nt_bg);
         v["ntImage"] = json!(self.nt_image);
         v["ntClock"] = json!(self.nt_clock);

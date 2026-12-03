@@ -8,6 +8,9 @@ use gpui::{anchored, canvas, deferred, div, point, prelude::*, px, ClickEvent, C
 
 type Els = Vec<gpui::AnyElement>;
 
+/// The All page of Settings: every page at once.
+pub const ALL: u8 = 7;
+
 impl Browser {
     /// Change a setting, keep it, and tell what needs telling.
     pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
@@ -367,7 +370,7 @@ impl Browser {
         let searching = !self.s_q.is_empty();
         let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
         // (Blocking came later: its number is the last, its place is after Privacy.)
-        const ORDER: [(usize, &str); 7] = [(0, "General"), (1, "Appearance"), (2, "Privacy & data"), (6, "Blocking"), (3, "Websites"), (4, "Shortcuts"), (5, "Advanced")];
+        const ORDER: [(usize, &str); 8] = [(ALL as usize, "All"), (0, "General"), (1, "Appearance"), (2, "Privacy & data"), (6, "Blocking"), (3, "Websites"), (4, "Shortcuts"), (5, "Advanced")];
         let pos_of = |p: usize| ORDER.iter().position(|(i, _)| *i == p).unwrap_or(0) as f64;
         for (i, label) in ORDER {
             let on = self.s_page as usize == i;
@@ -377,7 +380,7 @@ impl Browser {
             let hid2 = hid.clone();
             let over = self.hov(&hid);
             tabs = tabs.child(
-                div().id(hid).h(px(28.0)).px(px(16.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
+                div().id(hid).h(px(28.0)).px(px(13.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
                     .bg(if lit > 0.02 { crate::with_alpha(t.accent, lit) } else if over { t.sel } else { gpui::rgba(0) })
                     .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if lit > 0.5 { t.on_accent } else { t.ink })
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
@@ -696,13 +699,20 @@ impl Browser {
         let page = div().w_full().flex().flex_col().gap(px(22.0));
         // A search looks in the page in view only.
         let mut page = match self.s_page {
+            // All: every page's settings, one after another (a search looks through them all).
+            ALL => {
+                let p = self.general_body(page, cx);
+                let p = self.privacy_body(p, cx);
+                let p = self.blocking_body(p, cx);
+                self.shortcuts_body(p, cx)
+            }
             2 => self.privacy_body(page, cx),
             6 => self.blocking_body(page, cx),
             4 => self.shortcuts_body(page, cx),
             _ => self.general_body(page, cx),
         };
         if !q.is_empty() && self.s_shown.get() == 0 {
-            page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child("Nothing on this page matches."));
+            page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child(if self.s_page == ALL { "No setting matches." } else { "Nothing on this page matches." }));
         }
         // A page picked: it slides in a little from its side and fades up.
         let inn = if self.springs.value("s_pg_dir") == 0.0 { 1.0 } else { self.springs.get("s_pg_in", 1.0, 260.0, 0.85) as f32 };
@@ -892,8 +902,9 @@ impl Browser {
     }
 
     /// Whether a page's sections are drawn: the page in view only (a search looks in it alone).
+    /// Whether page `pg`'s settings show: in view, or every page's under All.
     fn s_show(&self, pg: u8) -> bool {
-        self.s_page == pg
+        self.s_page == pg || self.s_page == ALL
     }
 
     fn general_body(&mut self, page_in: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
