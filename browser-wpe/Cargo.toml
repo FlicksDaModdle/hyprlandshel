@@ -10,6 +10,17 @@ hyprshell-gpui-kit = { path = "../kit-gpui" }
 wpe-webkit = "2.54.3"
 wpe-platform = "2.54.3"
 wpe-java-script-core = { version = "2.54.3", package = "wpe-jsc" }
+soup = { version = "0.9", package = "soup3" }
+# Importing from other browsers: their databases, and how they keep passwords.
+rusqlite = "0.37"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+des = "0.8"
+base64 = "0.22"
 glib = "0.22"
 gio = "0.22"
 futures = "0.3"

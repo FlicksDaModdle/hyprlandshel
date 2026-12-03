@@ -71,6 +71,10 @@ impl Drop for UlSignal {
 }
 
 pub enum Cmd {
+    /// What was typed into forms, to suggest from: (field, value, uses, last used).
+    Forms(Vec<(String, String, u32, u64)>),
+    /// Cookies brought in from another browser.
+    AddCookies(Vec<ImportCookie>),
     /// Generic element hiding, by the class or id each rule needs; and the sites it is off on.
     GenericHides(HashMap<String, Vec<String>>, Vec<String>),
     /// Look this site's address up (DNS) now: it is likely to be opened.
@@ -321,6 +325,10 @@ pub enum Ev {
     Popup { id: u64, opener: u64 },
     /// The pointer is over a link and/or somewhere text can be typed.
     Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
+    /// A form (not in a private tab) sent these: (field, value).
+    FormSave(Vec<(String, String)>),
+    /// Cookies brought in: how many were taken, and how many not.
+    CookiesAdded { ok: usize, failed: usize },
     /// A download: it began (name, where it is saved), how far it is, how it ended.
     DlStart { id: u64, name: String, path: String },
     /// A picture of the whole page (width, height, bytes per row, pixels blue first), and its words as JSON.
@@ -574,6 +582,41 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     }
                 });
             }
+            // Form entries: suggested under fields, and kept when a form sends them.
+            {
+                let ucm = host.ucm.clone();
+                ucm.add_script(&wk::UserScript::for_world(include_str!("forms.js"), wk::UserContentInjectedFrames::AllFrames, wk::UserScriptInjectionTime::End, "hs-forms", &[], &[]));
+                ucm.register_script_message_handler_with_reply("hsForms", Some("hs-forms"));
+                let h = host.clone();
+                ucm.connect_script_message_with_reply_received(Some("hsForms"), move |_m, value, reply| {
+                    let v: serde_json::Value = serde_json::from_str(&value.to_str()).unwrap_or_default();
+                    let mut answer = String::from("null");
+                    match v["t"].as_str() {
+                        Some("ask") => {
+                            let keys: Vec<String> = v["k"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                            let items = form_suggestions(&keys, v["p"].as_str().unwrap_or(""));
+                            let th = h.theme.borrow().clone();
+                            answer = serde_json::json!({ "items": items, "theme": [th.0, th.1, th.2, th.3] }).to_string();
+                        }
+                        Some("save") => {
+                            // Not from a private tab (the page's address tells which tab sent it).
+                            let href = v["h"].as_str().unwrap_or("");
+                            let clean = |u: &str| u.split('#').next().unwrap_or("").to_string();
+                            let tabs = h.tabs.borrow();
+                            let hits: Vec<bool> = tabs.values().filter(|t| t.view.uri().is_some_and(|u| clean(&u) == clean(href))).map(|t| t.private).collect();
+                            if !hits.is_empty() && !hits.iter().any(|p| *p) {
+                                let e: Vec<(String, String)> = v["e"].as_array().map(|a| a.iter().filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_str()?.to_string()))).collect()).unwrap_or_default();
+                                let _ = h.ev.unbounded_send(Ev::FormSave(e));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(c) = value.context() {
+                        reply.return_value(&wpe_java_script_core::Value::new_string(&c, Some(&answer)));
+                    }
+                    true
+                });
+            }
             // Generic element hiding, asked for by the page as its classes and ids appear.
             {
                 let ucm = host.ucm.clone();
@@ -644,6 +687,86 @@ pub fn tl(what: &str) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000;
         eprintln!("TL {t} {what}");
     }
+}
+
+/// A cookie from another browser. `expires`: Unix seconds, 0 for one that ends with the session;
+/// `same_site`: -1 not said, 0 none, 1 lax, 2 strict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportCookie {
+    pub domain: String,
+    pub name: String,
+    pub value: String,
+    pub path: String,
+    pub expires: i64,
+    pub secure: bool,
+    pub http_only: bool,
+    pub same_site: i8,
+}
+
+fn add_cookies(host: &Rc<Host>, list: Vec<ImportCookie>) {
+    let Some(cm) = host.session.cookie_manager() else {
+        let _ = host.ev.unbounded_send(Ev::CookiesAdded { ok: 0, failed: list.len() });
+        return;
+    };
+    let total = list.len();
+    let done = Rc::new(std::cell::Cell::new((0usize, 0usize)));
+    if total == 0 {
+        let _ = host.ev.unbounded_send(Ev::CookiesAdded { ok: 0, failed: 0 });
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    for c in list {
+        let max_age = if c.expires == 0 { -1 } else { (c.expires - now).clamp(1, i32::MAX as i64) as i32 };
+        let mut k = soup::Cookie::new(&c.name, &c.value, &c.domain, if c.path.is_empty() { "/" } else { &c.path }, max_age);
+        k.set_secure(c.secure);
+        k.set_http_only(c.http_only);
+        match c.same_site {
+            0 => k.set_same_site_policy(soup::SameSitePolicy::None),
+            1 => k.set_same_site_policy(soup::SameSitePolicy::Lax),
+            2 => k.set_same_site_policy(soup::SameSitePolicy::Strict),
+            _ => {}
+        }
+        let (d, tx) = (done.clone(), host.ev.clone());
+        cm.add_cookie(&k, gio::Cancellable::NONE, move |r| {
+            let (mut ok, mut bad) = d.get();
+            if r.is_ok() { ok += 1 } else { bad += 1 }
+            d.set((ok, bad));
+            if ok + bad == total {
+                let _ = tx.unbounded_send(Ev::CookiesAdded { ok, failed: bad });
+            }
+        });
+    }
+}
+
+thread_local! {
+    /// What was typed into forms (Cmd::Forms), to suggest from.
+    static FORMS: RefCell<Vec<(String, String, u32, u64)>> = const { RefCell::new(vec![]) };
+}
+
+/// Suggestions for a field known by `keys` (the most telling first), starting with what is in it.
+fn form_suggestions(keys: &[String], typed: &str) -> Vec<String> {
+    let t = typed.trim().to_lowercase();
+    FORMS.with(|f| {
+        let f = f.borrow();
+        let mut hits: Vec<(usize, u32, u64, &str)> = f
+            .iter()
+            .filter_map(|(field, value, uses, last)| {
+                let rank = keys.iter().position(|k| k.eq_ignore_ascii_case(field))?;
+                (value.to_lowercase().starts_with(&t)).then_some((rank, *uses, *last, value.as_str()))
+            })
+            .collect();
+        hits.sort_by(|a, b| (a.0, b.1, b.2).cmp(&(b.0, a.1, a.2)));
+        let mut out: Vec<String> = vec![];
+        for h in hits {
+            if !out.iter().any(|o| o == h.3) {
+                out.push(h.3.to_string());
+            }
+            if out.len() >= 6 {
+                break;
+            }
+        }
+        out
+    })
 }
 
 thread_local! {
@@ -1537,7 +1660,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
-            Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
+            Cmd::Forms(_) => "Forms", Cmd::AddCookies(_) => "AddCookies", Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
             Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
@@ -1795,6 +1918,8 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             }
         }
         Cmd::PrefetchDns(h) => prefetch(host, &h),
+        Cmd::Forms(list) => FORMS.with(|f| *f.borrow_mut() = list),
+        Cmd::AddCookies(list) => add_cookies(host, list),
         Cmd::GenericHides(map, off) => GENERIC.with(|g| *g.borrow_mut() = (map, off)),
         Cmd::Underlay(id, on) => {
             UL_VIEWS.with(|m| {

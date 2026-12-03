@@ -365,7 +365,7 @@ impl Browser {
     }
 
     /// Import a bookmarks file picked with the shell's file picker.
-    fn bm_import(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn bm_import(&mut self, cx: &mut Context<Self>) {
         let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
         std::thread::spawn(move || {
             let out = std::process::Command::new("hyprshell-files").arg("--pick").output().ok().filter(|o| o.status.success());

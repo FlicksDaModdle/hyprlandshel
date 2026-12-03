@@ -20,6 +20,9 @@ impl Browser {
         web::set_search(&self.prefs.search_template());
         crate::engine::set_downloads_dir(&self.prefs.downloads_dir());
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        if self.prefs.forms != before.forms {
+            self.send_forms();
+        }
         if self.prefs.page_theme != before.page_theme {
             self.send_theme();
         }
@@ -45,7 +48,7 @@ impl Browser {
         cx.notify();
     }
 
-    fn s_section(&self, title: &str, rows: Els) -> gpui::AnyElement {
+    pub(crate) fn s_section(&self, title: &str, rows: Els) -> gpui::AnyElement {
         let t = self.theme;
         // Searching: a section shows only if a row of it (or its name) matches.
         let hits = self.s_hits.replace(0);
@@ -64,7 +67,7 @@ impl Browser {
             .into_any_element()
     }
 
-    fn s_row(&self, title: &str, note: &str, control: gpui::AnyElement) -> gpui::AnyElement {
+    pub(crate) fn s_row(&self, title: &str, note: &str, control: gpui::AnyElement) -> gpui::AnyElement {
         let t = self.theme;
         if !self.s_q.is_empty() {
             if !(title.to_lowercase().contains(&self.s_q) || note.to_lowercase().contains(&self.s_q)) {
@@ -198,7 +201,7 @@ impl Browser {
         wrap.into_any_element()
     }
 
-    fn s_button(&mut self, id: &'static str, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
+    pub(crate) fn s_button(&mut self, id: &'static str, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
         let t = self.theme;
         let over = self.hov(id);
         div().id(id).h(px(32.0)).px(px(16.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
@@ -213,7 +216,7 @@ impl Browser {
             .into_any_element()
     }
 
-    fn s_field(&self, input: &gpui::Entity<hyprshell_gpui_kit::input::TextInput>) -> gpui::AnyElement {
+    pub(crate) fn s_field(&self, input: &gpui::Entity<hyprshell_gpui_kit::input::TextInput>) -> gpui::AnyElement {
         let t = self.theme;
         div().w(px(300.0)).max_w_full().h(px(34.0)).px(px(12.0)).rounded(px(t.r_sm)).bg(t.ground).border_1().border_color(t.edge).flex().items_center().child(input.clone()).into_any_element()
     }
@@ -340,14 +343,14 @@ impl Browser {
     }
 
     /// A small label for something that stays on this computer.
-    fn s_local(&self, label: &str) -> gpui::AnyElement {
+    pub(crate) fn s_local(&self, label: &str) -> gpui::AnyElement {
         let t = self.theme;
         div().h(px(24.0)).px(px(10.0)).rounded_full().flex().items_center().flex_none().bg(theme::mix(t.hover, t.accent, 0.18))
             .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child(label.to_string()).into_any_element()
     }
 
     /// A pill with an id of its own (a list's rows each have one).
-    fn s_pill(&mut self, id: String, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
+    pub(crate) fn s_pill(&mut self, id: String, label: &str, cx: &mut Context<Self>, act: impl Fn(&mut Browser, &mut Context<Browser>) + 'static) -> gpui::AnyElement {
         let t = self.theme;
         let hid: SharedString = id.into();
         let hid2 = hid.clone();
@@ -386,11 +389,13 @@ impl Browser {
         };
         let lists_auto = self.s_switch("lists_auto", p.lists_auto, cx, |p, on| p.lists_auto = on);
         let prefetch = self.s_switch("prefetch", p.prefetch, cx, |p, on| p.prefetch = on);
+        let forms_sw = self.s_switch("forms", p.forms, cx, |p, on| p.forms = on);
         let rows = vec![
             self.s_row("The websites you visit", "Pages, and what they load. Everything below is all the browser sends or keeps besides", self.s_local("Only what you open")),
             self.s_row("Searching from the address field", &format!("What you type there that isn't an address goes to {} ({search_host}). Choose the engine under General → Search", p.search_name()), self.s_local(&p.search_name())),
             self.s_row("Ad and tracker filter lists", &lists_note, lists_auto),
             self.s_row("Address suggestions", "From your history and bookmarks. Nothing you type is sent anywhere while you type", self.s_local("On this computer")),
+            self.s_row("What you type in forms", "Kept on this computer to suggest under fields like them. Never passwords, card numbers or codes, never from private tabs", forms_sw),
             self.s_row("Looking sites up ahead of time", "When you point at a link, or the first suggestion is a site, its name is looked up (DNS) so the page opens sooner. Only the site's name, to the DNS server you already use; never in a private tab", prefetch),
             self.s_row("Site icons", "Taken from the pages you open, never asked of another server", self.s_local("On this computer")),
             self.s_row("Spelling", "Checked against dictionaries on this computer", self.s_local("On this computer")),
@@ -487,6 +492,14 @@ impl Browser {
             b.engine.send(Cmd::ListSiteData);
             b.say("Cookies and site data cleared", cx);
         });
+        let c_forms = self.s_button("c_forms", "Clear form entries", cx, |b, cx| {
+            crate::forms::with(|l| {
+                l.clear();
+                crate::forms::save(l);
+            });
+            b.send_forms();
+            b.say("Form entries cleared", cx);
+        });
         let c_cache = self.s_button("c_cache", "Clear cached files", cx, |b, cx| {
             b.engine.send(Cmd::ClearData(1));
             b.say("Cached files cleared", cx);
@@ -495,6 +508,7 @@ impl Browser {
             self.s_row("History", "Pages you have visited, for suggestions", c_hist),
             self.s_row("Cookies and site data", "You will be signed out of sites", c_cook),
             self.s_row("Cached files", "Pictures and scripts kept to load pages faster", c_cache),
+            self.s_row("Form entries", "What you typed into forms, kept to suggest it again", c_forms),
         ]));
 
         // Passwords.
@@ -833,6 +847,10 @@ impl Browser {
             self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
             self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
         ])); }
+        if self.s_show(0) {
+            let imp = self.import_section(cx);
+            page = page.child(imp);
+        }
 
         // Search.
         let mut names: Vec<(String, bool)> = ENGINES.iter().map(|e| (e.1.to_string(), e.0 == p.search)).collect();

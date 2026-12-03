@@ -127,6 +127,18 @@ impl Bookmarks {
         self.save();
     }
 
+    /// Added without writing the file (many at once: `save` after). Whether it was new.
+    pub fn add_quiet(&mut self, url: &str, title: &str, folder: &str) -> bool {
+        if self.find(url).is_some() {
+            return false;
+        }
+        self.items.push(Item { url: url.to_string(), title: title.to_string(), folder: folder.to_string(), keyword: String::new() });
+        if !self.folders.iter().any(|f| f == folder) {
+            self.folders.push(folder.to_string());
+        }
+        true
+    }
+
     /// Change one: its name, address and folder.
     pub fn edit(&mut self, index: usize, title: &str, url: &str, folder: &str) {
         let Some(i) = self.items.get_mut(index) else { return };

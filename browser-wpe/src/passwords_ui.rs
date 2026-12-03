@@ -52,7 +52,7 @@ pub fn load_never() -> HashSet<String> {
     std::fs::read_to_string(never_path()).ok().and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()).map(|v| v.into_iter().collect()).unwrap_or_default()
 }
 
-fn save_never(set: &HashSet<String>) {
+pub fn store_never(set: &HashSet<String>) {
     let p = never_path();
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -274,7 +274,7 @@ impl Browser {
                 let later = self.pw_pill("pw_later".into(), "Not now", false, cx, |b, cx| { b.pw_pop = None; cx.notify(); });
                 let never = self.pw_pill("pw_never".into(), "Never for this site", false, cx, move |b, cx| {
                     b.pw_never.insert(s2.clone());
-                    save_never(&b.pw_never);
+                    store_never(&b.pw_never);
                     b.pw_pop = None;
                     cx.notify();
                 });

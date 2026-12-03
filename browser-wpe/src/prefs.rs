@@ -77,6 +77,8 @@ pub struct Prefs {
     pub strip_tracking: bool,
     /// Sites' addresses looked up (DNS) ahead of time: a link pointed at, the first suggestion.
     pub prefetch: bool,
+    /// What is typed into forms is kept and suggested again.
+    pub forms: bool,
     pub agent: u8,
     /// 0 accept all, 1 not from other sites, 2 none
     pub cookies: u8,
@@ -136,6 +138,7 @@ impl Default for Prefs {
             no_script: vec![],
             strip_tracking: true,
             prefetch: true,
+            forms: true,
             agent: 0,
             cookies: 1,
             tracking: true,
@@ -200,6 +203,7 @@ impl Prefs {
             no_script: v["noScript"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             strip_tracking: b("stripTracking", d.strip_tracking),
             prefetch: b("prefetch", d.prefetch),
+            forms: b("forms", d.forms),
             agent: n("agent", 0).min(AGENTS.len() as u64 - 1) as u8,
             cookies: n("cookies", 1).min(2) as u8,
             tracking: b("tracking", d.tracking),
@@ -226,7 +230,7 @@ impl Prefs {
             "search": self.search, "searchCustom": self.search_custom, "suggestions": self.suggestions,
             "homepage": self.homepage, "newTab": self.new_tab, "onStart": self.on_start, "sleepAfter": self.sleep_after, "downloads": self.downloads,
             "pageTheme": self.page_theme, "zoom": self.zoom, "minFont": self.min_font,
-            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off,  "stripTracking": self.strip_tracking, "prefetch": self.prefetch,
+            "javascript": self.javascript, "images": self.images, "popups": self.popups, "autoplay": self.autoplay, "spellcheck": self.spellcheck, "spellLangs": self.spell_langs, "httpsOnly": self.https_only, "webrtc": self.webrtc, "webgl": self.webgl, "freshStart": self.fresh_start, "listsAuto": self.lists_auto, "blockOff": self.block_off,  "stripTracking": self.strip_tracking, "prefetch": self.prefetch, "forms": self.forms,
             "agent": self.agent, "cookies": self.cookies, "tracking": self.tracking, "inspector": self.inspector,
             "linkInBack": self.link_new_tab_in_back, "bookmarksBar": self.bookmarks_bar, "dockRight": self.dock_right, "inspectorNative": self.inspector_native, "blocker": self.blocker, "gpuDraw": self.gpu_draw, "hwVideo": self.hw_video, "pwSave": self.pw_save, "pwFill": self.pw_fill, "pwLock": self.pw_lock,
         });

@@ -2,6 +2,9 @@
 //! page drawn from the frames WebKit paints.
 
 mod engine;
+mod forms;
+mod import;
+mod import_ui;
 mod writer;
 mod adblock;
 mod bookmarks;
@@ -382,6 +385,8 @@ struct Browser {
     pw_edit: Option<passwords_ui::PwEdit>,
     pw_filter: u8,
     pw_never: std::collections::HashSet<String>,
+    /// Settings → Import, once it has been shown.
+    imp: Option<import_ui::ImportState>,
     pw_last: Option<(std::time::Instant, String, String, String)>,
     want_pw_focus: bool,
     tab_bounds: Rc<std::cell::RefCell<HashMap<u64, gpui::Bounds<Pixels>>>>,
@@ -582,6 +587,7 @@ impl Browser {
             pw_edit: None,
             pw_filter: 0,
             pw_never: passwords_ui::load_never(),
+            imp: None,
             pw_last: None,
             want_pw_focus: false,
             tab_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
@@ -800,6 +806,7 @@ impl Browser {
         let init = windows::take_pending().unwrap_or(windows::Init::First);
         self.primary = matches!(init, windows::Init::First);
         self.engine.send(Cmd::Prefs(self.prefs.engine()));
+        self.send_forms();
         // Tests: a drop, made up (HS_TEST_DROP="x,y,path|path…"; with BROWSER_DEBUG only).
         if let (Ok(spec), Ok(_)) = (std::env::var("HS_TEST_DROP"), std::env::var("BROWSER_DEBUG")) {
             cx.spawn(async move |this, cx| {
@@ -1047,7 +1054,8 @@ impl Browser {
                 self.history.push(h);
             }
         }
-        self.history.sort_by_key(|h| h.2);
+        // Newest first, as it is kept (remember puts a visit at the front; the oldest are let go).
+        self.history.sort_by_key(|h| std::cmp::Reverse(h.2));
         self.bookmarks = bookmarks::Bookmarks::load();
         self.prefs = prefs::Prefs::load();
         self.keymap = keys::Keymap::load();
@@ -1533,7 +1541,7 @@ impl Browser {
         } else {
             self.history.insert(0, (url.to_string(), title.to_string(), now_secs()));
         }
-        self.history.truncate(2000);
+        self.history.truncate(HISTORY_KEEP);
         save_history(&self.history);
     }
 
@@ -1649,6 +1657,19 @@ impl Browser {
                     tab.fwd = forward;
                 }
             }
+            Ev::FormSave(entries) => {
+                if self.prefs.forms {
+                    let now = now_secs();
+                    forms::with(|l| {
+                        for (f, v) in &entries {
+                            forms::add(l, f, v, 1, now);
+                        }
+                        forms::save(l);
+                    });
+                    self.send_forms();
+                }
+            }
+            Ev::CookiesAdded { ok, failed } => self.import_cookies_done(ok, failed, cx),
             Ev::Hover { id, link, editable, image, selection } => {
                 if let Some(tab) = self.tabs.iter_mut().find(|x| x.id == id) {
                     tab.link = link;
@@ -1996,19 +2017,11 @@ impl Browser {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
             }
             // The latest visits first, each page once.
-            let mut n = 0;
             let mut seen: HashSet<&str> = HashSet::new();
-            for (u, title, _) in self.history.iter().rev() {
-                if n >= 5 {
-                    break;
-                }
-                if self.tabs.iter().any(|t| &t.uri == u) || !seen.insert(u.as_str()) {
-                    continue;
-                }
-                if u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql) {
-                    out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: u.clone(), act: Act::Go(u.clone()) });
-                    n += 1;
-                }
+            let mut hits: Vec<&(String, String, u64)> = self.history.iter().filter(|(u, title, _)| !self.tabs.iter().any(|t| &t.uri == u) && (u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql))).collect();
+            hits.sort_by_key(|h| std::cmp::Reverse(h.2));
+            for (u, title, _) in hits.into_iter().filter(|h| seen.insert(h.0.as_str())).take(5) {
+                out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: u.clone(), act: Act::Go(u.clone()) });
             }
         }
         out.truncate(9);
@@ -5355,6 +5368,9 @@ struct Scroll {
     gliding: bool,
     running: bool,
 }
+
+/// Visits kept (the history page shows the latest 300; suggestions look through them all).
+pub const HISTORY_KEEP: usize = 5000;
 
 /// How far the tabs part for one coming from another window (the tab bar; the sidebar).
 const DROP_GAP: f32 = 22.0;
