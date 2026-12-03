@@ -4742,22 +4742,20 @@ impl Browser {
                 self.menu_last = now.clone();
             }
             self.menu_fade = None;
-            let k = (t.duration_since(self.menu_open_at).as_secs_f32() / 0.22).min(1.0);
-            // Out, a touch past and back (as the springs had it).
-            let (c1, c3) = (0.9f32, 1.9f32);
-            let v = 1.0 + c3 * (k - 1.0).powi(3) + c1 * (k - 1.0).powi(2);
-            return Some((now, if k >= 1.0 { 1.0 } else { v }, None));
+            let k = (t.duration_since(self.menu_open_at).as_secs_f32() / MENU_OPEN).min(1.0);
+            return Some((now, menu_curve(k), None));
         }
         if self.menu_last.any() {
             self.menu_fade = Some((std::mem::take(&mut self.menu_last), t));
         }
         let (m, since) = self.menu_fade.clone()?;
-        let k = t.duration_since(since).as_secs_f32() / 0.14;
+        // The opening, played backwards.
+        let k = t.duration_since(since).as_secs_f32() / MENU_CLOSE;
         if k >= 1.0 {
             self.menu_fade = None;
             return None;
         }
-        Some((m, 1.0 - 0.35 * k, Some((1.0 - k).powf(1.6))))
+        Some((m, menu_curve(1.0 - k), Some(1.0)))
     }
 
     /// The menus as they are this frame (an opening one coming in, a closed one fading out), and
@@ -4777,10 +4775,7 @@ impl Browser {
         }
         self.menu_v = 1.0;
         let moving = fading.is_some() || v < 1.0;
-        match fading {
-            Some(a) => (vec![div().absolute().size_full().opacity(a).children(els).into_any_element()], moving),
-            None => (els, moving),
-        }
+        (els, moving)
     }
 
     /// Where this window is on its screen (output), for a menu drawn on a layer over it: from the
@@ -6086,6 +6081,19 @@ pub const MENU_W: f32 = 224.0;
 pub const MENU_ROW: f32 = 29.0;
 
 /// How tall a menu of these rows is (to keep it in the window).
+/// How long a menu takes to open, and to close (its opening played backwards).
+const MENU_OPEN: f32 = 0.22;
+const MENU_CLOSE: f32 = 0.18;
+
+/// A menu's way in, 0 to 1 over `k`: out, a touch past and back (as the springs had it).
+fn menu_curve(k: f32) -> f32 {
+    if k >= 1.0 {
+        return 1.0;
+    }
+    let (c1, c3) = (0.9f32, 1.9f32);
+    (1.0 + c3 * (k - 1.0).powi(3) + c1 * (k - 1.0).powi(2)).max(0.0)
+}
+
 /// Where menus are drawn: offset from the window to there, its size, the window's width.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Space {
