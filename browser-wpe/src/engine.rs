@@ -1610,6 +1610,17 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 return true;
             }
             if attachment || !resp.is_mime_type_supported() {
+                // Nothing to save: an empty answer (204, 205, no body), or one that failed. Sites send
+                // these as they go (YouTube did on every visit), and each became an empty "download".
+                let r = resp.response();
+                let status = r.as_ref().map(|r| r.status_code()).unwrap_or(200);
+                let empty = status == 204 || status == 205 || status >= 400 || r.as_ref().is_some_and(|r| r.content_length() == 0 && r.http_headers().and_then(|h| h.one("Content-Length")).is_some());
+                // In a frame inside the page, only what it says is a file is one; anything else it can't
+                // show is left out, as other browsers do, not saved.
+                if empty || (!resp.is_main_frame_main_resource() && !attachment) {
+                    decision.ignore();
+                    return true;
+                }
                 decision.download();
                 return true;
             }
