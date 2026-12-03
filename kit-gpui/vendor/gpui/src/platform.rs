@@ -552,6 +552,29 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn is_layer_shell(&self) -> bool {
         false
     }
+    /// Hyprshell patch: whether the window can show a picture of another process's under its own
+    /// drawing (Wayland: a subsurface with linux-dmabuf and wp_viewporter).
+    fn underlay_supported(&self) -> bool {
+        false
+    }
+    /// Show this picture under the window, at `bounds` (it is scaled to them). Where the window draws
+    /// nothing (its background transparent), the picture is seen. `presented` is called when the
+    /// compositor asks for the next one (so the producer can make it); `on_release` in the frame when
+    /// the compositor is done with its buffer.
+    fn underlay_show(&self, _bounds: Bounds<Pixels>, frame: DmabufFrame, presented: Box<dyn FnOnce() + Send>) {
+        if let Some(r) = frame.on_release {
+            r();
+        }
+        presented();
+    }
+    /// Move the picture under the window (the next time the window is drawn).
+    fn underlay_move(&self, _bounds: Bounds<Pixels>) {}
+    /// No picture under the window; its buffers forgotten too (`forget`).
+    fn underlay_hide(&self, _forget: bool) {}
+    /// A buffer could not be shown (the compositor refused its format): the caller should stop.
+    fn underlay_failed(&self) -> bool {
+        false
+    }
     fn map_window(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -1176,6 +1199,30 @@ pub enum LayerShellKeyboard {
     Exclusive,
     /// Its keys when it is clicked, as an ordinary window.
     OnDemand,
+}
+
+/// Hyprshell patch: a picture made by another process in GPU memory (a Linux dmabuf).
+pub struct DmabufFrame {
+    /// Pixels.
+    pub width: u32,
+    /// Pixels.
+    pub height: u32,
+    /// DRM fourcc.
+    pub format: u32,
+    /// DRM format modifier.
+    pub modifier: u64,
+    /// Its planes: (file descriptor, offset, stride).
+    pub planes: Vec<(std::os::fd::OwnedFd, u32, u32)>,
+    /// Which buffer this is: a producer reuses its buffers, and each is imported once and kept by this.
+    pub key: u64,
+    /// Called when the compositor is done with this buffer (it may be drawn into again).
+    pub on_release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for DmabufFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DmabufFrame({}x{} key {})", self.width, self.height, self.key)
+    }
 }
 
 /// A layer-shell surface: its layer, the edges it is held to, its distance from them, its keys.

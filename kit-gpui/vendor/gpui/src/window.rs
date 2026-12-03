@@ -1798,6 +1798,31 @@ impl Window {
         self.platform_window.is_layer_shell()
     }
 
+    /// Hyprshell patch: whether this window can show another process's picture under its drawing.
+    pub fn underlay_supported(&self) -> bool {
+        self.platform_window.underlay_supported()
+    }
+
+    /// Hyprshell patch: show a dmabuf under the window's drawing at `bounds` (see PlatformWindow).
+    pub fn underlay_show(&self, bounds: Bounds<Pixels>, frame: crate::DmabufFrame, presented: Box<dyn FnOnce() + Send>) {
+        self.platform_window.underlay_show(bounds, frame, presented)
+    }
+
+    /// Hyprshell patch: move the picture under the window.
+    pub fn underlay_move(&self, bounds: Bounds<Pixels>) {
+        self.platform_window.underlay_move(bounds)
+    }
+
+    /// Hyprshell patch: take the picture away (and, `forget`, the buffers kept for it).
+    pub fn underlay_hide(&self, forget: bool) {
+        self.platform_window.underlay_hide(forget)
+    }
+
+    /// Hyprshell patch: the compositor refused a buffer.
+    pub fn underlay_failed(&self) -> bool {
+        self.platform_window.underlay_failed()
+    }
+
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);

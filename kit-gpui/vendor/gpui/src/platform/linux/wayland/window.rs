@@ -117,6 +117,121 @@ pub struct WaylandWindowState {
     in_progress_window_controls: Option<WindowControls>,
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
+    /// Hyprshell patch: a dmabuf shown under the window (Window::underlay_show).
+    underlay: Option<Underlay>,
+    underlay_failed: bool,
+}
+
+/// Hyprshell patch: something to call once, from the compositor's events (a buffer released, a frame
+/// asked for), and the user data of those objects.
+#[derive(Default, Clone)]
+pub struct UnderlaySlot(std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>);
+
+impl UnderlaySlot {
+    fn new(f: Box<dyn FnOnce() + Send>) -> Self {
+        UnderlaySlot(std::sync::Arc::new(std::sync::Mutex::new(Some(f))))
+    }
+    fn set(&self, f: Option<Box<dyn FnOnce() + Send>>) {
+        let old = std::mem::replace(&mut *self.0.lock().unwrap(), f);
+        if let Some(old) = old {
+            old();
+        }
+    }
+    pub(crate) fn fire(&self) {
+        let f = self.0.lock().unwrap().take();
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
+/// A buffer being made from a dmabuf: for which window (its surface) and which buffer.
+pub struct UnderlayImport {
+    pub(crate) surface: ObjectId,
+    pub(crate) key: u64,
+}
+
+struct UnderlayBuf {
+    buffer: wayland_client::protocol::wl_buffer::WlBuffer,
+    /// What to call when the compositor releases it (set each time it is shown).
+    release: UnderlaySlot,
+    used: u64,
+}
+
+struct Underlay {
+    surface: wl_surface::WlSurface,
+    sub: wayland_client::protocol::wl_subsurface::WlSubsurface,
+    viewport: Option<wp_viewport::WpViewport>,
+    bufs: HashMap<u64, UnderlayBuf>,
+    /// Being made: the callbacks of the frame that asked.
+    importing: HashMap<u64, (Option<Box<dyn FnOnce() + Send>>, Box<dyn FnOnce() + Send>)>,
+    /// The newest asked to be shown, and the one that is.
+    want: Option<u64>,
+    shown: Option<u64>,
+    bounds: Bounds<Pixels>,
+    placed: Option<Bounds<Pixels>>,
+    tick: u64,
+}
+
+impl Underlay {
+    fn place(&mut self, parent: &wl_surface::WlSurface) {
+        if self.placed == Some(self.bounds) {
+            return;
+        }
+        self.placed = Some(self.bounds);
+        let b = self.bounds;
+        self.sub.set_position(f32::from(b.origin.x).round() as i32, f32::from(b.origin.y).round() as i32);
+        if let Some(v) = &self.viewport {
+            v.set_destination((f32::from(b.size.width).round() as i32).max(1), (f32::from(b.size.height).round() as i32).max(1));
+        }
+        // The position is the parent's state: applied with its next commit, made now.
+        parent.commit();
+    }
+
+    fn attach(&mut self, key: u64, release: Option<Box<dyn FnOnce() + Send>>, presented: Box<dyn FnOnce() + Send>, qh: &wayland_client::QueueHandle<WaylandClientStatePtr>) {
+        self.tick += 1;
+        let Some(b) = self.bufs.get_mut(&key) else {
+            if let Some(r) = release {
+                r();
+            }
+            presented();
+            return;
+        };
+        b.used = self.tick;
+        b.release.set(release);
+        self.surface.attach(Some(&b.buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        if let Some(v) = &self.viewport {
+            let s = self.bounds.size;
+            v.set_destination((f32::from(s.width).round() as i32).max(1), (f32::from(s.height).round() as i32).max(1));
+        }
+        self.surface.frame(qh, UnderlaySlot::new(presented));
+        self.surface.commit();
+        self.shown = Some(key);
+        // Kept: the few the producer goes round (its swapchain); older ones go.
+        while self.bufs.len() > 6 {
+            let Some((&old, _)) = self.bufs.iter().filter(|(k, _)| Some(**k) != self.shown).min_by_key(|(_, b)| b.used) else { break };
+            if let Some(b) = self.bufs.remove(&old) {
+                b.buffer.destroy();
+                b.release.fire();
+            }
+        }
+    }
+
+    fn forget(&mut self) {
+        for (_, b) in self.bufs.drain() {
+            b.buffer.destroy();
+            b.release.fire();
+        }
+        for (_, (r, p)) in self.importing.drain() {
+            if let Some(r) = r {
+                r();
+            }
+            p();
+        }
+        self.shown = None;
+        self.want = None;
+    }
 }
 
 #[derive(Clone)]
@@ -201,6 +316,8 @@ impl WaylandWindowState {
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
             client_inset: None,
+            underlay: None,
+            underlay_failed: false,
         })
     }
 
@@ -424,6 +541,37 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    /// Hyprshell patch: a buffer for the underlay was made (or the compositor refused it).
+    pub(crate) fn underlay_imported(&self, key: u64, buffer: Option<wayland_client::protocol::wl_buffer::WlBuffer>) {
+        let mut state = self.state.borrow_mut();
+        let qh = state.globals.qh.clone();
+        let failed = buffer.is_none();
+        if failed {
+            state.underlay_failed = true;
+        }
+        let Some(u) = state.underlay.as_mut() else {
+            if let Some(b) = buffer {
+                b.destroy();
+            }
+            return;
+        };
+        let asked = u.importing.remove(&key);
+        if let Some(buffer) = buffer {
+            // Its user data was made with the object: the slot it has is the one kept.
+            let release = buffer.data::<UnderlaySlot>().cloned().unwrap_or_default();
+            u.bufs.insert(key, UnderlayBuf { buffer, release, used: 0 });
+        }
+        let Some((r, p)) = asked else { return };
+        if !failed && u.want == Some(key) {
+            u.attach(key, r, p, &qh);
+        } else {
+            if let Some(r) = r {
+                r();
+            }
+            p();
+        }
+    }
+
     pub fn handle(&self) -> AnyWindowHandle {
         self.state.borrow().handle
     }
@@ -1194,6 +1342,85 @@ impl PlatformWindow for WaylandWindow {
         if let Some(t) = &state.toplevel {
             t._move(&state.globals.seat, serial);
         }
+    }
+
+    fn underlay_supported(&self) -> bool {
+        let state = self.borrow();
+        state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state.globals.viewporter.is_some() && !state.underlay_failed
+    }
+
+    fn underlay_show(&self, bounds: Bounds<Pixels>, frame: crate::DmabufFrame, presented: Box<dyn FnOnce() + Send>) {
+        use std::os::fd::AsFd;
+        let mut state = self.borrow_mut();
+        let (Some(subc), Some(dmabuf)) = (state.globals.subcompositor.clone(), state.globals.dmabuf.clone()) else {
+            drop(state);
+            if let Some(r) = frame.on_release {
+                r();
+            }
+            presented();
+            return;
+        };
+        let qh = state.globals.qh.clone();
+        let parent = state.surface.clone();
+        if state.underlay.is_none() {
+            let surface = state.globals.compositor.create_surface(&qh, ());
+            let sub = subc.get_subsurface(&surface, &parent, &qh, ());
+            sub.place_below(&parent);
+            sub.set_desync();
+            // The pointer goes to the window above it, never to it.
+            let region = state.globals.compositor.create_region(&qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+            let viewport = state.globals.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
+            state.underlay = Some(Underlay { surface, sub, viewport, bufs: HashMap::default(), importing: HashMap::default(), want: None, shown: None, bounds, placed: None, tick: 0 });
+        }
+        let u = state.underlay.as_mut().unwrap();
+        u.bounds = bounds;
+        u.place(&parent);
+        u.want = Some(frame.key);
+        if u.bufs.contains_key(&frame.key) {
+            u.attach(frame.key, frame.on_release, presented, &qh);
+            return;
+        }
+        // Made once, then kept: asked of the compositor, which says whether it can (no fatal error
+        // for a format it cannot show, as asking for it at once would risk).
+        let params = dmabuf.create_params(&qh, UnderlayImport { surface: parent.id(), key: frame.key });
+        for (i, (fd, offset, stride)) in frame.planes.iter().enumerate() {
+            params.add(fd.as_fd(), i as u32, *offset, *stride, (frame.modifier >> 32) as u32, (frame.modifier & 0xffff_ffff) as u32);
+        }
+        params.create(frame.width as i32, frame.height as i32, frame.format, wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty());
+        // Only the newest waits; one asked before it and still being made is let go when it comes.
+        u.importing.insert(frame.key, (frame.on_release, presented));
+    }
+
+    fn underlay_move(&self, bounds: Bounds<Pixels>) {
+        let mut state = self.borrow_mut();
+        let parent = state.surface.clone();
+        if let Some(u) = state.underlay.as_mut() {
+            u.bounds = bounds;
+            u.place(&parent);
+        }
+    }
+
+    fn underlay_hide(&self, forget: bool) {
+        let mut state = self.borrow_mut();
+        let parent = state.surface.clone();
+        if let Some(u) = state.underlay.as_mut() {
+            if u.shown.is_some() {
+                u.surface.attach(None, 0, 0);
+                u.surface.commit();
+                u.shown = None;
+            }
+            u.want = None;
+            if forget {
+                u.forget();
+            }
+            let _ = parent;
+        }
+    }
+
+    fn underlay_failed(&self) -> bool {
+        self.borrow().underlay_failed
     }
 
     fn set_layer_margin(&self, margin: (i32, i32, i32, i32)) {

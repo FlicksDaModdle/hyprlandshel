@@ -119,6 +119,9 @@ pub struct Globals {
     pub text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
     /// Hyprshell patch: wlr-layer-shell, for windows asked to be layer surfaces.
     pub layer_shell: Option<wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    /// Hyprshell patch: subsurfaces showing dmabufs under a window (Window::underlay_show).
+    pub subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    pub dmabuf: Option<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
     pub executor: ForegroundExecutor,
 }
 
@@ -157,6 +160,8 @@ impl Globals {
             blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
             layer_shell: globals.bind(&qh, 1..=4, ()).ok(),
+            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
+            dmabuf: globals.bind(&qh, 3..=3, ()).ok(),
             executor,
             qh,
         }
@@ -1069,6 +1074,60 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for WaylandClientStatePtr {
 }
 
 delegate_noop!(WaylandClientStatePtr: ignore wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1);
+delegate_noop!(WaylandClientStatePtr: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
+delegate_noop!(WaylandClientStatePtr: ignore wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
+
+// Hyprshell patch: the underlay's buffers, made from dmabufs, and the compositor's word on them.
+impl Dispatch<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, super::window::UnderlayImport> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        params: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        event: wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Event,
+        data: &super::window::UnderlayImport,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Event;
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        let window = get_window(&mut state, &data.surface);
+        drop(state);
+        params.destroy();
+        match event {
+            Event::Created { buffer } => match window {
+                Some(w) => w.underlay_imported(data.key, Some(buffer)),
+                None => buffer.destroy(),
+            },
+            Event::Failed => {
+                if let Some(w) = window {
+                    w.underlay_imported(data.key, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(WaylandClientStatePtr, wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, [
+        wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (wl_buffer::WlBuffer, super::window::UnderlaySlot::default()),
+    ]);
+}
+
+impl Dispatch<wl_buffer::WlBuffer, super::window::UnderlaySlot> for WaylandClientStatePtr {
+    fn event(_: &mut Self, _: &wl_buffer::WlBuffer, event: wl_buffer::Event, slot: &super::window::UnderlaySlot, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_buffer::Event::Release = event {
+            slot.fire();
+        }
+    }
+}
+
+impl Dispatch<WlCallback, super::window::UnderlaySlot> for WaylandClientStatePtr {
+    fn event(_: &mut Self, _: &WlCallback, event: wl_callback::Event, slot: &super::window::UnderlaySlot, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = event {
+            slot.fire();
+        }
+    }
+}
 
 impl Dispatch<wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ObjectId> for WaylandClientStatePtr {
     fn event(

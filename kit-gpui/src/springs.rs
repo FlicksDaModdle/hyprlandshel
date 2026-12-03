@@ -37,6 +37,10 @@ impl Springs {
         self.get(key, 1.0, response, bounce)
     }
     /// Whether anything is still travelling.
+    /// The keys still moving (for finding what keeps a window drawing).
+    pub fn moving_keys(&self) -> Vec<String> {
+        self.map.iter().filter(|(_, (s, _))| s.moving).map(|(k, _)| k.clone()).collect()
+    }
     pub fn any_moving(&self) -> bool {
         self.map.values().any(|(s, _)| s.moving)
     }

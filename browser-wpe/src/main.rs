@@ -262,6 +262,10 @@ struct Browser {
     gear: bool,
     focus: FocusHandle,
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The tab whose frames go to the window as they are (shown under its drawing, nothing copied),
+    /// and whether one is there now (the window leaves the page's place clear for it then).
+    ul_tab: Option<u64>,
+    ul_live: bool,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the downloads button is, for its panel to open under it.
@@ -636,6 +640,8 @@ impl Browser {
             gear: false,
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
+            ul_tab: None,
+            ul_live: false,
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
@@ -1505,6 +1511,29 @@ impl Browser {
 
     fn on_event(&mut self, ev: Ev, cx: &mut Context<Self>) {
         match ev {
+            Ev::Dmabuf { id, frame } => {
+                // Not the tab shown as it is (any more): dropped, which gives WebKit its buffer back.
+                if self.ul_tab != Some(id) {
+                    return;
+                }
+                let bounds = self.page_bounds.get();
+                if bounds.size.width <= px(1.0) {
+                    return;
+                }
+                let crate::engine::DmaFrame { w, h, format, modifier, planes, key, presented, released } = frame;
+                let gf = gpui::DmabufFrame { width: w, height: h, format, modifier, planes, key, on_release: Some(Box::new(move || released.fire())) };
+                let win = self.win;
+                cx.defer(move |cx| {
+                    let _ = win.update(cx, |_, w, _| w.underlay_show(bounds, gf, Box::new(move || presented.fire())));
+                });
+                // The window draws again only when the page's place first clears; after that a frame
+                // goes to the compositor without the window being drawn at all.
+                if !self.ul_live {
+                    self.ul_live = true;
+                    cx.notify();
+                }
+                return;
+            }
             Ev::Frame(id) => {
                 if let Some((_, _, v)) = self.pip.as_ref().filter(|p| p.0 == id) {
                     let _ = v.update(cx, |_, cx| cx.notify());
@@ -4413,6 +4442,23 @@ impl Render for Browser {
         // Its video in picture-in-picture: the page is there, not here.
         let in_pip = self.pip.as_ref().is_some_and(|p| p.0 == cid);
         let (image, sent) = if in_pip { (None, None) } else { (image, sent) };
+        // The page's frames shown as they are (under the window's drawing), where the compositor can and
+        // the page is drawn on the GPU; else (or in picture-in-picture) as pixels the window draws.
+        let web_tab = self.tabs.iter().any(|x| x.id == cid && !x.internal && !x.pdf && !x.uri.is_empty());
+        let want_ul = (web_tab && !in_pip && gpu_at_start().0 && std::env::var_os("BROWSER_NO_UNDERLAY").is_none() && window.underlay_supported()).then_some(cid);
+        if want_ul != self.ul_tab {
+            if let Some(old) = self.ul_tab {
+                self.engine.send(Cmd::Underlay(old, false));
+            }
+            window.underlay_hide(false);
+            self.ul_live = false;
+            if let Some(n) = want_ul {
+                self.engine.send(Cmd::Underlay(n, true));
+            }
+            self.ul_tab = want_ul;
+        }
+        let ul_live = self.ul_live;
+        let image = if ul_live { None } else { image };
         let engine = self.engine.clone();
         let bounds_cell = self.page_bounds.clone();
 
@@ -4422,7 +4468,9 @@ impl Render for Browser {
         let (b1, b2, b3, b4) = (bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone(), bounds_cell.clone());
         let (b5, b6) = (bounds_cell.clone(), bounds_cell.clone());
         let local = |b: &Bounds<Pixels>, p: gpui::Point<Pixels>| (f64::from(f32::from(p.x - b.origin.x)), f64::from(f32::from(p.y - b.origin.y)));
-        let mut page = div().id("page").size_full().relative().overflow_hidden().bg(t.ground).cursor(cursor).track_focus(&self.focus)
+        let mut page = div().id("page").size_full().relative().overflow_hidden().when(!ul_live, |e| e.bg(t.ground)).cursor(cursor).track_focus(&self.focus)
+            // Where the page is: its frames, shown under the window, go there.
+            .when(ul_live, |e| e.child(canvas(|b: Bounds<Pixels>, window: &mut Window, _cx| window.underlay_move(b), |_, _, _, _| {}).absolute().size_full()))
             .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, _cx| {
                 let (x, y) = local(&b1.get(), e.position);
                 let mut m = mods(&e.modifiers);
@@ -5103,7 +5151,25 @@ impl Render for Browser {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(t.sheet)
+            .when(!ul_live, |e| e.bg(t.sheet))
+            // The page shown under the window: its background everywhere but there.
+            .when(ul_live, |e| {
+                let pb = self.page_bounds.clone();
+                let sheet = t.sheet;
+                e.child(canvas(|_, _, _| {}, move |b: Bounds<Pixels>, _, window, _| {
+                    let hole = pb.get();
+                    let (l, tp) = (b.origin.x, b.origin.y);
+                    let (r, bt) = (b.origin.x + b.size.width, b.origin.y + b.size.height);
+                    let (hl, ht) = (hole.origin.x.max(l), hole.origin.y.max(tp));
+                    let (hr, hb) = ((hole.origin.x + hole.size.width).min(r), (hole.origin.y + hole.size.height).min(bt));
+                    let rect = |x0: Pixels, y0: Pixels, x1: Pixels, y1: Pixels| Bounds { origin: gpui::point(x0, y0), size: gpui::size((x1 - x0).max(px(0.0)), (y1 - y0).max(px(0.0))) };
+                    for q in [rect(l, tp, r, ht), rect(l, hb, r, bt), rect(l, ht, hl, hb), rect(hr, ht, r, hb)] {
+                        if q.size.width > px(0.0) && q.size.height > px(0.0) {
+                            window.paint_quad(gpui::fill(q, sheet));
+                        }
+                    }
+                }).absolute().size_full())
+            })
             .text_color(t.ink)
             .font_family("Inter")
             .flex()

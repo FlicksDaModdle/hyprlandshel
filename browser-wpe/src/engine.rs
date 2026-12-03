@@ -29,7 +29,53 @@ pub struct Frame {
 
 pub type Slot = Arc<Mutex<Option<Frame>>>;
 
+/// A frame of a page in GPU memory, for the window to show as it is (no copy): its dmabuf's planes
+/// (file descriptors of its own), and what to tell WebKit when the compositor has shown it and when it
+/// is done with it. Dropped without that, both are told anyway (WebKit never waits for a lost frame).
+pub struct DmaFrame {
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+    pub modifier: u64,
+    pub planes: Vec<(std::os::fd::OwnedFd, u32, u32)>,
+    /// Which of WebKit's buffers it is (they are reused).
+    pub key: u64,
+    pub presented: UlSignal,
+    pub released: UlSignal,
+}
+
+/// Told to the engine once: by `fire`, or when dropped.
+pub struct UlSignal {
+    tx: UnboundedSender<Cmd>,
+    token: u64,
+    released: bool,
+    sent: bool,
+}
+
+impl UlSignal {
+    pub fn fire(mut self) {
+        self.send();
+    }
+    fn send(&mut self) {
+        if !self.sent {
+            self.sent = true;
+            let _ = self.tx.unbounded_send(if self.released { Cmd::UlReleased(self.token) } else { Cmd::UlPresented(self.token) });
+        }
+    }
+}
+
+impl Drop for UlSignal {
+    fn drop(&mut self) {
+        self.send();
+    }
+}
+
 pub enum Cmd {
+    /// The tab's frames go to the window as they are (dmabufs), or (false) as pixels.
+    Underlay(u64, bool),
+    /// The compositor showed a frame (WebKit may make the next); is done with one.
+    UlPresented(u64),
+    UlReleased(u64),
     New { id: u64, url: Option<String>, w: i32, h: i32, scale: f64, private: bool },
     Close(u64),
     Load(u64, String),
@@ -252,6 +298,8 @@ pub struct SelectItem {
 }
 
 pub enum Ev {
+    /// A frame of the tab's page to show as it is (it is in its window's underlay).
+    Dmabuf { id: u64, frame: DmaFrame },
     /// The system lacks the GStreamer plugins pages need for audio and video: media is switched
     /// off in pages (it would crash them) until they are installed.
     MediaOff,
@@ -340,6 +388,7 @@ impl Ev {
     pub fn tab(&self) -> Option<u64> {
         use Ev::*;
         Some(match self {
+            Dmabuf { id, .. } => *id,
             Frame(id) | Title(id, _) | Uri(id, _) | SelectClosed(id) | CloseRequest(id) | Fullscreen(id, _) | Crashed(id) => *id,
             Popup { opener, .. } => *opener,
             PdfReady { origin, .. } => *origin,
@@ -440,12 +489,14 @@ struct Host {
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
     let (tx, rx) = unbounded::<Cmd>();
     let (ev_tx, ev_rx) = unbounded::<Ev>();
+    let self_tx = tx.clone();
     let slots: Arc<Mutex<HashMap<u64, Slot>>> = Arc::new(Mutex::new(HashMap::new()));
     let slots2 = slots.clone();
     std::thread::spawn(move || {
         let ctx = glib::MainContext::new();
         let _g = ctx.acquire().ok();
         ctx.with_thread_default(|| {
+            UL_CMD.with(|c| *c.borrow_mut() = Some(self_tx.clone()));
             let display: wp::Display = unsafe { from_glib_full(wpe_display_headless_new()) };
             if let Err(e) = DisplayExt::connect(&display) {
                 eprintln!("engine: no display: {e}");
@@ -461,14 +512,15 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             if let Some(m) = session.website_data_manager() {
                 m.set_favicons_enabled(true);
             }
-            // A smaller memory budget than WebKit assumes for a desktop: caches are let go early.
+            // WebKit's browser caches (resources in memory, pages kept for Back and Forward, which then
+            // come back at once), let go of as memory gets short.
             let mut mp = wk::MemoryPressureSettings::new();
-            mp.set_memory_limit(768);
+            mp.set_memory_limit(1024);
             mp.set_poll_interval(5.0);
             mp.set_conservative_threshold(0.45);
             mp.set_strict_threshold(0.65);
             let context = wk::WebContext::builder().memory_pressure_settings(&mp).build();
-            context.set_cache_model(wk::CacheModel::DocumentViewer);
+            context.set_cache_model(wk::CacheModel::WebBrowser);
             let dls: Rc<RefCell<HashMap<u64, wk::Download>>> = Rc::new(RefCell::new(HashMap::new()));
             let dl_counter = Rc::new(std::cell::Cell::new(0u64));
             attach_downloads(&session, ev_tx.clone(), dls.clone(), dl_counter.clone());
@@ -789,6 +841,111 @@ unsafe extern "C" fn cursor_from_name(view: *mut wp::ffi::WPEView, name: *const 
     });
 }
 
+// ── frames as they are ──────────────────────────────────────────────────
+//
+// The view's class is given a render_buffer of ours. For the tab its window shows, WebKit's buffer (a
+// dmabuf, drawn on the GPU) goes to the window to put on the screen as it is, under the window's own
+// drawing: nothing is copied. WebKit is told the frame is done when the compositor asks for the next
+// one, and has the buffer back when the compositor is done with it. Every other view (or a buffer in
+// memory, drawing on the CPU) goes the headless view's own way, as pixels.
+
+type RenderFn = unsafe extern "C" fn(*mut wp::ffi::WPEView, *mut wp::ffi::WPEBuffer, *const wp::ffi::WPERectangle, std::os::raw::c_uint, *mut *mut glib::ffi::GError) -> glib::ffi::gboolean;
+
+struct Held {
+    view: wp::View,
+    buf: wp::Buffer,
+    rendered: bool,
+}
+
+thread_local! {
+    /// Views (by address): their tab, and whether its frames go as they are.
+    static UL_VIEWS: RefCell<HashMap<usize, (u64, bool)>> = RefCell::new(HashMap::new());
+    static UL_ORIG: std::cell::Cell<Option<RenderFn>> = const { std::cell::Cell::new(None) };
+    static UL_HELD: RefCell<HashMap<u64, Held>> = RefCell::new(HashMap::new());
+    static UL_NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static UL_CMD: RefCell<Option<UnboundedSender<Cmd>>> = const { RefCell::new(None) };
+}
+
+unsafe extern "C" fn render_buffer_hook(view: *mut wp::ffi::WPEView, buffer: *mut wp::ffi::WPEBuffer, damage: *const wp::ffi::WPERectangle, n: std::os::raw::c_uint, err: *mut *mut glib::ffi::GError) -> glib::ffi::gboolean {
+    use glib::translate::from_glib_none;
+    let on = UL_VIEWS.with(|m| m.borrow().get(&(view as usize)).copied());
+    let tx = UL_CMD.with(|c| c.borrow().clone());
+    let ev = CURSOR_TX.with(|t| t.borrow().clone());
+    if let (Some((id, true)), Some(tx), Some(ev)) = (on, tx, ev) {
+        let buf: wp::Buffer = from_glib_none(buffer);
+        if let Some(d) = buf.downcast_ref::<wp::BufferDMABuf>() {
+            let mut planes = vec![];
+            let mut ok = true;
+            for i in 0..d.n_planes() {
+                let fd = libc::dup(d.fd(i));
+                if fd < 0 {
+                    ok = false;
+                    break;
+                }
+                planes.push((<std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd), d.offset(i), d.stride(i)));
+            }
+            if ok && !planes.is_empty() {
+                // Which buffer: its address, and the file under its first plane (an address can be reused).
+                let mut st: libc::stat = std::mem::zeroed();
+                libc::fstat(std::os::fd::AsRawFd::as_raw_fd(&planes[0].0), &mut st);
+                let (w, h) = (buf.width() as u32, buf.height() as u32);
+                let key = (buffer as u64) ^ (st.st_ino as u64).rotate_left(29) ^ ((w as u64) << 48) ^ ((h as u64) << 32);
+                let token = UL_NEXT.with(|c| { let t = c.get(); c.set(t + 1); t });
+                let wview: wp::View = from_glib_none(view);
+                UL_HELD.with(|m| m.borrow_mut().insert(token, Held { view: wview, buf: buf.clone(), rendered: false }));
+                let frame = DmaFrame {
+                    w, h, format: d.format(), modifier: d.modifier(), planes, key,
+                    presented: UlSignal { tx: tx.clone(), token, released: false, sent: false },
+                    released: UlSignal { tx, token, released: true, sent: false },
+                };
+                let _ = ev.unbounded_send(Ev::Dmabuf { id, frame });
+                return glib::ffi::GTRUE;
+            }
+        }
+    }
+    match UL_ORIG.with(|o| o.get()) {
+        Some(f) => f(view, buffer, damage, n, err),
+        None => glib::ffi::GFALSE,
+    }
+}
+
+/// The compositor showed the frame: WebKit may make the next one.
+fn ul_presented(token: u64) {
+    let h = UL_HELD.with(|m| m.borrow_mut().get_mut(&token).filter(|h| !h.rendered).map(|h| { h.rendered = true; (h.view.clone(), h.buf.clone()) }));
+    if let Some((v, b)) = h {
+        v.buffer_rendered(&b);
+    }
+}
+
+/// The compositor is done with the buffer: WebKit has it back (told it was shown first, if not yet).
+fn ul_released(token: u64) {
+    let Some(h) = UL_HELD.with(|m| m.borrow_mut().remove(&token)) else { return };
+    if !h.rendered {
+        h.view.buffer_rendered(&h.buf);
+    }
+    h.view.buffer_released(&h.buf);
+}
+
+fn ul_watch(id: u64, wpe: &wp::View) {
+    use glib::translate::ToGlibPtr;
+    let ptr: *mut wp::ffi::WPEView = wpe.to_glib_none().0;
+    UL_VIEWS.with(|m| m.borrow_mut().insert(ptr as usize, (id, false)));
+    unsafe {
+        let inst = ptr as *mut glib::gobject_ffi::GTypeInstance;
+        let klass = (*inst).g_class as *mut wp::ffi::WPEViewClass;
+        if !klass.is_null() && (*klass).render_buffer != Some(render_buffer_hook) {
+            UL_ORIG.with(|o| o.set((*klass).render_buffer));
+            (*klass).render_buffer = Some(render_buffer_hook);
+        }
+    }
+}
+
+/// Whether the tab's frames go as they are (and when its last pixels were taken, then: a copy now
+/// and then is kept for its thumbnail).
+fn ul_on(id: u64) -> bool {
+    UL_VIEWS.with(|m| m.borrow().values().any(|(i, on)| *i == id && *on))
+}
+
 /// The view's class sends the shapes on (once for the class), and this view is known as the tab's.
 fn watch_cursor(host: &Rc<Host>, id: u64, wpe: &wp::View) {
     use glib::translate::ToGlibPtr;
@@ -799,6 +956,7 @@ fn watch_cursor(host: &Rc<Host>, id: u64, wpe: &wp::View) {
     });
     let ptr: *mut wp::ffi::WPEView = wpe.to_glib_none().0;
     CURSOR_VIEWS.with(|m| m.borrow_mut().insert(ptr as usize, id));
+    ul_watch(id, wpe);
     unsafe {
         let inst = ptr as *mut glib::gobject_ffi::GTypeInstance;
         let klass = (*inst).g_class as *mut wp::ffi::WPEViewClass;
@@ -829,6 +987,7 @@ impl Drop for ForgetOnDrop {
     fn drop(&mut self) {
         let k = self.0;
         let _ = CURSOR_VIEWS.try_with(|m| m.borrow_mut().remove(&k));
+        let _ = UL_VIEWS.try_with(|m| m.borrow_mut().remove(&k));
     }
 }
 
@@ -843,7 +1002,18 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         let latest: Rc<RefCell<Option<wp::Buffer>>> = Rc::new(RefCell::new(None));
         let scheduled = Rc::new(std::cell::Cell::new(false));
         let last = Rc::new(std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_millis(100)));
+        let snap = Rc::new(std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(5)));
         wpe.connect_buffer_rendered(move |_v, buf| {
+            // Shown as it is: only a copy now and then, for its thumbnail (and as it was, should it
+            // stop being shown so).
+            if ul_on(id) {
+                if snap.get().elapsed() < std::time::Duration::from_millis(1000) {
+                    return;
+                }
+                snap.set(std::time::Instant::now());
+                deliver(&h, id, buf);
+                return;
+            }
             *latest.borrow_mut() = Some(buf.clone());
             if scheduled.get() {
                 return;
@@ -1203,6 +1373,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         let name = match &c {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
+            Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
             Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
@@ -1455,6 +1626,17 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 });
             }
         }
+        Cmd::Underlay(id, on) => {
+            UL_VIEWS.with(|m| {
+                for (i, o) in m.borrow_mut().values_mut() {
+                    if *i == id {
+                        *o = on;
+                    }
+                }
+            });
+        }
+        Cmd::UlPresented(token) => ul_presented(token),
+        Cmd::UlReleased(token) => ul_released(token),
         Cmd::PipRect(id) => {
             if let Some((v, _, _)) = tab(id) {
                 let tx = host.ev.clone();
