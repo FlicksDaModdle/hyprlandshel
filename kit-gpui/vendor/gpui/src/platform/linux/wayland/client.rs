@@ -56,6 +56,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::decoration::zv1::client::{
@@ -125,6 +126,8 @@ pub struct Globals {
     pub dmabuf: Option<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
     /// Hyprshell patch: touchpad pinches (two fingers apart and together).
     pub pointer_gestures: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
+    /// Hyprshell patch: one-pixel buffers (the clear backing under a window with an underlay).
+    pub single_pixel: Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     pub executor: ForegroundExecutor,
 }
 
@@ -166,6 +169,7 @@ impl Globals {
             subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             dmabuf: globals.bind(&qh, 3..=3, ()).ok(),
             pointer_gestures: globals.bind(&qh, 1..=3, ()).ok(),
+            single_pixel: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
             qh,
         }
@@ -2325,4 +2329,8 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()> for Wa
             touch_phase: phase.0,
         }));
     }
+}
+
+impl Dispatch<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1, ()> for WaylandClientStatePtr {
+    fn event(_: &mut Self, _: &wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1, _: wp_single_pixel_buffer_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }

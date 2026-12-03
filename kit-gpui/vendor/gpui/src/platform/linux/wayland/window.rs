@@ -122,6 +122,10 @@ pub struct WaylandWindowState {
     /// Hyprshell patch: a dmabuf shown under the window (Window::underlay_show).
     underlay: Option<Underlay>,
     underlay_failed: bool,
+    /// Hyprshell patch: a clear surface the size of the window, under everything. Hyprland blurs only
+    /// behind the first surface of a window it draws; with an underlay that was the underlay (opaque,
+    /// so nothing was blurred). This one, drawn first, takes the blur for the whole window.
+    blur_back: Option<(wl_surface::WlSurface, wayland_client::protocol::wl_subsurface::WlSubsurface, wp_viewport::WpViewport, wayland_client::protocol::wl_buffer::WlBuffer)>,
 }
 
 /// Hyprshell patch: something to call once, from the compositor's events (a buffer released, a frame
@@ -321,6 +325,7 @@ impl WaylandWindowState {
             client_inset: None,
             underlay: None,
             underlay_failed: false,
+            blur_back: None,
         })
     }
 
@@ -383,6 +388,12 @@ impl Drop for WaylandWindow {
         }
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
+        }
+        if let Some((surface, sub, viewport, buffer)) = state.blur_back.take() {
+            viewport.destroy();
+            sub.destroy();
+            surface.destroy();
+            buffer.destroy();
         }
         if let Some(x) = &state.xdg_surface {
             x.destroy();
@@ -709,6 +720,7 @@ impl WaylandWindowStatePtr {
                 window_geometry.size.width,
                 window_geometry.size.height,
             );
+            place_blur_back(&state);
 
             let request_frame_callback = !state.acknowledged_first_configure;
             if request_frame_callback {
@@ -1354,7 +1366,7 @@ impl PlatformWindow for WaylandWindow {
 
     fn underlay_supported(&self) -> bool {
         let state = self.borrow();
-        state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state.globals.viewporter.is_some() && !state.underlay_failed
+state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state.globals.viewporter.is_some() && !state.underlay_failed
     }
 
     fn underlay_show(&self, bounds: Bounds<Pixels>, frame: crate::DmabufFrame, presented: Box<dyn FnOnce() + Send>) {
@@ -1371,6 +1383,21 @@ impl PlatformWindow for WaylandWindow {
         let qh = state.globals.qh.clone();
         let parent = state.surface.clone();
         if state.underlay.is_none() {
+            // The clear backing first, so that the underlay goes between it and the window.
+            if let (Some(spb), Some(vp)) = (state.globals.single_pixel.clone(), state.globals.viewporter.clone()) {
+                let surface = state.globals.compositor.create_surface(&qh, ());
+                let sub = subc.get_subsurface(&surface, &parent, &qh, ());
+                sub.place_below(&parent);
+                sub.set_desync();
+                let region = state.globals.compositor.create_region(&qh, ());
+                surface.set_input_region(Some(&region));
+                region.destroy();
+                let viewport = vp.get_viewport(&surface, &qh, ());
+                let buffer = spb.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ());
+                surface.attach(Some(&buffer), 0, 0);
+                state.blur_back = Some((surface, sub, viewport, buffer));
+                place_blur_back(&state);
+            }
             let surface = state.globals.compositor.create_surface(&qh, ());
             let sub = subc.get_subsurface(&surface, &parent, &qh, ());
             sub.place_below(&parent);
@@ -1621,4 +1648,15 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+/// Hyprshell patch: the clear backing over the window's geometry (inside any shadow).
+fn place_blur_back(state: &WaylandWindowState) {
+    let Some((surface, sub, viewport, _)) = &state.blur_back else { return };
+    let g = inset_by_tiling(state.bounds.map_origin(|_| px(0.0)), state.inset(), state.tiling)
+        .map(|v| v.0 as i32)
+        .map_size(|v| if v <= 0 { 1 } else { v });
+    sub.set_position(g.origin.x, g.origin.y);
+    viewport.set_destination(g.size.width, g.size.height);
+    surface.commit();
 }
