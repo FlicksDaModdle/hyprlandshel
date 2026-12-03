@@ -759,6 +759,13 @@ impl Browser {
             let ok = this.update(cx, |b: &mut Browser, cx| {
                 b.media_tick();
                 b.sleep_tick(cx);
+                // Passwords lock again when their five minutes are up: off the screen and out of memory,
+                // not only the next time something is drawn.
+                if b.pw_until.is_some_and(|t| t <= std::time::Instant::now()) {
+                    b.pw_until = None;
+                    b.pw_items.clear();
+                    cx.notify();
+                }
                 if let Some((id, _, _)) = b.pip {
                     b.engine.send(Cmd::PipRect(id));
                 }
