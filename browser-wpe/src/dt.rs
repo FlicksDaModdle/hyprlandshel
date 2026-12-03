@@ -191,7 +191,7 @@ impl Browser {
     /// Open the inspector drawn here, on the page that is showing.
     pub fn open_native_inspector(&mut self, socket: String, cx: &mut Context<Self>) {
         let t = self.theme;
-        let (client, mut rx) = devtools::connect(crate::INSPECTOR_PORT, &socket);
+        let (client, mut rx) = devtools::connect(crate::inspector_port(), &socket);
         let input = cx.new(|cx| TextInput::new(cx, "Run JavaScript", t.ink, t.ink3, t.accent, 13.0));
         cx.subscribe(&input, |b: &mut Browser, i, ev: &InputEvent, cx| {
             if let InputEvent::Enter = ev {

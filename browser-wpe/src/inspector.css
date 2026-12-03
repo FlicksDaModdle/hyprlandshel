@@ -114,3 +114,29 @@ button:hover { background: var(--hs-sel) !important; }
 
 html, body { font-family: 'Inter', system-ui, sans-serif !important; }
 ::selection { background: color-mix(in srgb, var(--hs-accent) 40%, transparent); }
+
+/* Menus opened by a click (the » for the tabs that do not fit, filters…): the browser's own menu look. */
+.soft-context-menu {
+    border: 1px solid var(--hs-edge) !important;
+    border-radius: 12px !important;
+    padding: 5px !important;
+    background: var(--hs-dialog) !important;
+    color: var(--hs-ink) !important;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35) !important;
+    min-width: 150px;
+    font: 13px/1.3 system-ui, sans-serif !important;
+}
+.soft-context-menu > .item {
+    font-size: 13px !important;
+    line-height: 18px !important;
+    padding: 5px 12px 5px 6px !important;
+    border-radius: 7px !important;
+}
+.soft-context-menu > .item.highlighted {
+    background: color-mix(in srgb, var(--hs-accent) 22%, transparent) !important;
+    color: var(--hs-ink) !important;
+}
+.soft-context-menu > .item.disabled { color: var(--hs-ink3) !important; }
+.soft-context-menu > .item > .checkmark { color: var(--hs-accent) !important; }
+.soft-context-menu > .separator { height: 9px !important; }
+.soft-context-menu > .separator > .line { padding-bottom: 4px !important; border-bottom: 1px solid var(--hs-rule) !important; }

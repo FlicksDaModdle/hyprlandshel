@@ -690,6 +690,17 @@ pub fn tl(what: &str) {
     }
 }
 
+const INSPECTOR_MENUS: &str = r#"(() => {
+    const H = window.InspectorFrontendHost;
+    if (!H || H.__hsMenus) return;
+    H.__hsMenus = true;
+    H.dispatchEventAsContextMenuEvent = function (ev) {
+        const t = ev.target;
+        if (!t || !t.dispatchEvent) return;
+        t.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true, clientX: ev.clientX, clientY: ev.clientY, screenX: ev.screenX, screenY: ev.screenY, button: 2 }));
+    };
+})();"#;
+
 /// A cookie from another browser. `expires`: Unix seconds, 0 for one that ends with the session;
 /// `same_site`: -1 not said, 0 none, 1 lax, 2 strict.
 #[derive(Clone, Debug, PartialEq)]
@@ -1679,6 +1690,10 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             let ucm = inspector.then(|| {
                 let m = wk::UserContentManager::new();
                 m.add_style_sheet(&wk::UserStyleSheet::new(&host.insp_css.borrow(), wk::UserContentInjectedFrames::AllFrames, wk::UserStyleLevel::Author, &[], &[]));
+                // Served this way the inspector talks to a stand-in host whose menus opened by a click
+                // (the » for the tabs that do not fit, the console's filters…) wait for a right-click
+                // event that never comes: given one, its own menu shows.
+                m.add_script(&wk::UserScript::new(INSPECTOR_MENUS, wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::End, &[], &[]));
                 host.insp_ucms.borrow_mut().insert(id, m.clone());
                 m
             });

@@ -73,7 +73,7 @@ fn inspector_socket(page_uri: &str, title: &str) -> Option<String> {
 /// without its query, then by its title, and last by being the only page there is.
 fn inspector_target(page_uri: &str, title: &str) -> Option<String> {
     use std::io::{Read, Write};
-    let addr: std::net::SocketAddr = format!("127.0.0.1:{INSPECTOR_PORT}").parse().ok()?;
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{}", inspector_port()).parse().ok()?;
     let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
     s.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
@@ -103,11 +103,18 @@ fn inspector_target(page_uri: &str, title: &str) -> Option<String> {
         .or_else(|| rows.iter().find(|r| bare(&r.0) == bare(page_uri)))
         .or_else(|| rows.iter().find(|r| !title.is_empty() && r.1 == title))
         .or_else(|| if rows.len() == 1 { rows.first() } else { None })?;
-    Some(format!("http://127.0.0.1:{INSPECTOR_PORT}/Main.html?ws=127.0.0.1:{INSPECTOR_PORT}/socket/{}/WebPage", pick.2))
+    Some(format!("http://127.0.0.1:{p}/Main.html?ws=127.0.0.1:{p}/socket/{}/WebPage", pick.2, p = inspector_port()))
 }
 
-/// Where WebKit's remote inspector listens, when developer tools are on.
-pub const INSPECTOR_PORT: u16 = 9222;
+/// Where WebKit's inspector is served (this machine only): 9222, or a free port when that is taken
+/// (another copy of the browser with a profile of its own has it, and must not be talked to).
+pub fn inspector_port() -> u16 {
+    static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *PORT.get_or_init(|| {
+        let free = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port());
+        free(9222).or_else(|| free(0)).unwrap_or(9222)
+    })
+}
 
 pub const BAR_H: f32 = 46.0;
 const TABS_H: f32 = 40.0;
@@ -5517,7 +5524,7 @@ fn main() {
     if prefs::Prefs::load().inspector {
         #[allow(unused_unsafe)]
         unsafe {
-            std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{INSPECTOR_PORT}"));
+            std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{}", inspector_port()));
         }
     }
     engine::start_early();
