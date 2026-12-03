@@ -3030,7 +3030,7 @@ impl Browser {
         let monitors = run(&["-j", "monitors"])?;
         let (cx_, cy) = (cur["x"].as_f64()?, cur["y"].as_f64()?);
         let shown: Vec<i64> = monitors.as_array()?.iter().flat_map(|m| [m["activeWorkspace"]["id"].as_i64(), m["specialWorkspace"]["id"].as_i64()]).flatten().filter(|i| *i != 0).collect();
-        let others = windows::others(self.wid, cx);
+        let others = windows::others(self.wid, self.private_win, cx);
         hypr_pick(&clients, &shown, (cx_, cy), &others.iter().filter_map(|(k, _, _)| Some((*k, windows::hypr_addr(*k)?))).collect::<Vec<_>>())
             .and_then(|(k, at)| others.into_iter().find(|o| o.0 == k).map(|o| (o.1, gpui::point(px(at.0 as f32), px(at.1 as f32)))))
     }
@@ -4821,7 +4821,7 @@ impl Browser {
             if self.tabs.len() > 1 {
                 rows.push(("Move to new window".into(), Box::new(move |b, cx| b.move_tab(id, None, cx))));
             }
-            for (_k, w, name) in windows::others(self.wid, cx) {
+            for (_k, w, name) in windows::others(self.wid, self.private_win, cx) {
                 rows.push((format!("Move to “{name}”"), Box::new(move |b, cx| b.move_tab(id, Some(w.clone()), cx))));
             }
             // Groups: into a new one or one there is, or out of its own.

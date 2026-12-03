@@ -125,7 +125,7 @@ impl Browser {
             let v = ids.clone();
             rows.push((format!("Move {n} tabs to new window"), Box::new(move |b, cx| b.move_picked_out(v.clone(), cx))));
         }
-        for (_k, w, name) in windows::others(self.wid, cx) {
+        for (_k, w, name) in windows::others(self.wid, self.private_win, cx) {
             let v = ids.clone();
             rows.push((format!("Move {n} tabs to “{name}”"), Box::new(move |b, cx| {
                 for id in &v {
