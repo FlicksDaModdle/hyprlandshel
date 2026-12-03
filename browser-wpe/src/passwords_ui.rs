@@ -59,7 +59,7 @@ fn save_never(set: &HashSet<String>) {
     }
     let mut v: Vec<&String> = set.iter().collect();
     v.sort();
-    let _ = std::fs::write(p, serde_json::to_string(&v).unwrap_or_default());
+    crate::writer::write(p, serde_json::to_string(&v).unwrap_or_default());
 }
 
 impl Browser {

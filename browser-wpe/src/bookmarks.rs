@@ -77,7 +77,7 @@ impl Bookmarks {
             let _ = std::fs::create_dir_all(d);
         }
         let v = json!({ "folders": self.folders, "items": self.items.iter().map(|i| json!({ "url": i.url, "title": i.title, "folder": i.folder, "keyword": i.keyword })).collect::<Vec<_>>() });
-        let _ = std::fs::write(p, v.to_string());
+        crate::writer::write(p, v.to_string());
     }
 
     pub fn has(&self, url: &str) -> bool {

@@ -38,3 +38,7 @@ hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "6af
 lopdf = { path = "../apps/vendor/lopdf" }
 vello_common = { path = "../apps/vendor/vello_common" }
 vello_cpu = { path = "../apps/vendor/vello_cpu" }
+
+# Faster code: optimised across crates (thin LTO, so builds stay reasonable).
+[profile.release]
+lto = "thin"

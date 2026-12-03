@@ -76,7 +76,7 @@ impl Sites {
             let k: serde_json::Map<String, Value> = kinds.iter().map(|(k, a)| (k.clone(), json!(if *a { "allow" } else { "block" }))).collect();
             o.insert(h.clone(), Value::Object(k));
         }
-        let _ = std::fs::write(p, Value::Object(o).to_string());
+        crate::writer::write(p, Value::Object(o).to_string());
     }
 }
 

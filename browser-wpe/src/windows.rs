@@ -50,7 +50,8 @@ pub fn engine(cx: &mut App) -> Engine {
     if let Some(e) = ENGINE.with(|e| e.borrow().clone()) {
         return e;
     }
-    let (e, rx) = engine::start();
+    let early = engine::EARLY.lock().unwrap().take();
+    let (e, rx) = early.unwrap_or_else(engine::start);
     ENGINE.with(|x| *x.borrow_mut() = Some(e.clone()));
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut rx = rx;
@@ -165,11 +166,7 @@ fn write_session() {
     // The first window's tabs at the top too: as the file was before there were windows.
     let mut v = first;
     v["windows"] = serde_json::Value::Array(parts);
-    let p = crate::session_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = std::fs::write(p, v.to_string());
+    crate::writer::write(crate::session_path(), v.to_string());
 }
 
 /// A window, opened with what it is to start with.

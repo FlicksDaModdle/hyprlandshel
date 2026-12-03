@@ -225,16 +225,18 @@ pub fn system_fonts() -> &'static (String, String, String) {
     use std::sync::OnceLock;
     static F: OnceLock<(String, String, String)> = OnceLock::new();
     F.get_or_init(|| {
-        let ask = |what: &str, fallback: &str| {
-            std::process::Command::new("fc-match")
-                .args(["-f", "%{family[0]}", what])
-                .output()
-                .ok()
+        // The three asked at once.
+        let ask = |what: &str| std::process::Command::new("fc-match").args(["-f", "%{family[0]}", what]).stdout(std::process::Stdio::piped()).spawn().ok();
+        let kids = [ask("sans-serif"), ask("serif"), ask("monospace")];
+        let mut out = ["sans-serif", "serif", "monospace"].map(String::from).into_iter();
+        let mut got = kids.into_iter().map(|k| {
+            let fallback = out.next().unwrap_or_default();
+            k.and_then(|k| k.wait_with_output().ok())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|f| !f.is_empty())
-                .unwrap_or_else(|| fallback.to_string())
-        };
-        (ask("sans-serif", "sans-serif"), ask("serif", "serif"), ask("monospace", "monospace"))
+                .unwrap_or(fallback)
+        });
+        (got.next().unwrap_or_default(), got.next().unwrap_or_default(), got.next().unwrap_or_default())
     })
 }
 
@@ -466,6 +468,9 @@ struct Host {
     spell_menus: RefCell<HashMap<u64, wk::ContextMenu>>,
     /// The scriptlet scripts in the content manager now (taken out again as a set).
     scriptlets: RefCell<Vec<wk::UserScript>>,
+    /// A page made ahead, its web process already started: the next tab is it (starting a web
+    /// process is most of the time a new tab takes).
+    spare: RefCell<Option<wk::WebView>>,
     dialogs: RefCell<HashMap<u64, wk::ScriptDialog>>,
     permissions: RefCell<HashMap<u64, wk::PermissionRequest>>,
     /// Notifications pages have shown, by our own key, until they close.
@@ -490,6 +495,13 @@ struct Host {
     filters: wk::UserContentFilterStore,
     insp_ucms: RefCell<HashMap<u64, wk::UserContentManager>>,
     theme: RefCell<(String, String, String, String)>,
+}
+
+/// The engine started early (in main, before the window), taken by the first window.
+pub static EARLY: Mutex<Option<(Engine, UnboundedReceiver<Ev>)>> = Mutex::new(None);
+
+pub fn start_early() {
+    *EARLY.lock().unwrap() = Some(start());
 }
 
 pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
@@ -535,7 +547,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ns = note_sites.clone();
                 context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
             }
-            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), scriptlets: RefCell::new(vec![]), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), scriptlets: RefCell::new(vec![]), spare: RefCell::new(None), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -611,6 +623,8 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                     }
                 });
             }
+            // The first tab's web process starts now, while the window is still being made.
+            make_spare(&host);
             let h = host.clone();
             ctx.spawn_local(async move {
                 let mut rx = rx;
@@ -622,6 +636,14 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
         });
     });
     (Engine { tx, slots }, ev_rx)
+}
+
+/// BROWSER_TIMING: when each stage of opening a page happens (wall clock, ms).
+pub fn tl(what: &str) {
+    if std::env::var_os("BROWSER_TIMING").is_some() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000;
+        eprintln!("TL {t} {what}");
+    }
 }
 
 thread_local! {
@@ -679,6 +701,24 @@ fn prefetch(host: &Rc<Host>, name: &str) {
 }
 
 /// Run `f` once after `d`, on this thread's own main context (not GLib's default one).
+/// A spare page made in a moment, when there is none (not at once: the tab just opened goes first).
+fn spare_later(host: &Rc<Host>) {
+    let h = host.clone();
+    after(std::time::Duration::from_millis(1500), move || {
+        make_spare(&h);
+    });
+}
+
+fn make_spare(h: &Rc<Host>) {
+    if h.spare.borrow().is_some() || std::env::var_os("BROWSER_NO_SPARE").is_some() {
+        return;
+    }
+    let v = tab_view(h, None, Some(&h.ucm), &h.session);
+    // Its web process started without loading anything (a load would be a step Back to).
+    v.evaluate_javascript("0", None, None, gio::Cancellable::NONE, |_| {});
+    *h.spare.borrow_mut() = Some(v);
+}
+
 fn after(d: std::time::Duration, f: impl FnOnce() + 'static) {
     glib::MainContext::ref_thread_default().spawn_local(async move {
         glib::timeout_future(d).await;
@@ -777,6 +817,17 @@ button{{margin-top:14px;height:38px;padding:0 22px;border:0;border-radius:19px;b
 }
 
 /// Whether GStreamer can make an audio sink (what every page with media asks for first).
+/// What the first page needs found out (fonts, whether media can play), started now, beside the
+/// window's own start, so it is known by the time the engine asks.
+pub fn warm_up() {
+    std::thread::spawn(|| {
+        system_fonts();
+    });
+    std::thread::spawn(|| {
+        media_ok();
+    });
+}
+
 fn media_ok() -> bool {
     use std::sync::OnceLock;
     static OK: OnceLock<bool> = OnceLock::new();
@@ -1198,7 +1249,9 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 let painted = Rc::new(std::cell::Cell::new(false));
                 let (t3, p2) = (t2.clone(), painted.clone());
                 view.connect_load_changed(move |_v, ev| {
+                    if ev != wk::LoadEvent::Started { tl(&format!("load {ev:?}")); }
                     if ev == wk::LoadEvent::Started {
+                        tl("load started");
                         t3.set(std::time::Instant::now());
                         p2.set(false);
                     }
@@ -1206,6 +1259,7 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 w.connect_buffer_rendered(move |_w, _b| {
                     if !painted.get() {
                         painted.set(true);
+                        tl("first frame");
                         eprintln!("timing first-frame {} ms", t2.get().elapsed().as_millis());
                     }
                 });
@@ -1495,6 +1549,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
     }
     match c {
         Cmd::New { id, url, w, h, scale, private } => {
+            tl("engine New");
             // The inspector is a page of its own, served by the engine: it gets the shell's look.
             let inspector = url.as_deref().is_some_and(|u| u.contains("/Main.html?ws="));
             let ucm = inspector.then(|| {
@@ -1505,7 +1560,9 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             });
             let shared = host.ucm.clone();
             let session = if private { host.private() } else { host.session.clone() };
-            let view = tab_view(host, None, ucm.as_ref().or(Some(&shared)), &session);
+            let spare = if private || inspector { None } else { host.spare.borrow_mut().take() };
+            let view = spare.unwrap_or_else(|| tab_view(host, None, ucm.as_ref().or(Some(&shared)), &session));
+            spare_later(host);
             host.slots.lock().unwrap().insert(id, Arc::new(Mutex::new(None)));
             let t = wire(host, id, &view, private);
             if let Some(tl) = &t.toplevel {
@@ -1513,6 +1570,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 tl.resize(w.max(1), h.max(1));
             }
             t.wpe.focus_in();
+            tl("engine view made");
             host.tabs.borrow_mut().insert(id, t);
             match url {
                 Some(u) => view.load_uri(&upgrade_for(host, id, &u)),
@@ -2045,6 +2103,13 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
             }
         }
         Cmd::Prefs(p) => {
+            // The spare page takes the settings as the tabs do.
+            if let Some(v) = host.spare.borrow().as_ref() {
+                if let Some(st) = v.settings() {
+                    apply_settings(&st, &p);
+                }
+                v.set_zoom_level(p.zoom);
+            }
             // Spelling, for the whole context: enchant's dictionaries (hunspell-en_us and the like).
             host.context.set_spell_checking_enabled(p.spellcheck);
             let langs: Vec<&str> = p.spell_langs.iter().map(String::as_str).collect();

@@ -1,2 +1,6 @@
 [build]
 target-dir = "../target-gpui"
+
+# Built for the machine it runs on (the browser is built where it is installed).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]

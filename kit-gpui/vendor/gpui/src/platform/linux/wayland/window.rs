@@ -88,6 +88,8 @@ pub struct WaylandWindowState {
     xdg_surface: Option<xdg_surface::XdgSurface>,
     layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     acknowledged_first_configure: bool,
+    // Hyprshell patch: the title last sent (apps set it every frame; the compositor is told changes only).
+    title: String,
     pub surface: wl_surface::WlSurface,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
@@ -287,6 +289,7 @@ impl WaylandWindowState {
             xdg_surface,
             layer,
             acknowledged_first_configure: false,
+            title: String::new(),
             surface,
             decoration,
             app_id: None,
@@ -1227,7 +1230,12 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        if let Some(t) = &self.borrow().toplevel {
+        let mut state = self.borrow_mut();
+        if state.title == title {
+            return;
+        }
+        state.title = title.to_string();
+        if let Some(t) = &state.toplevel {
             t.set_title(title.to_string());
         }
     }

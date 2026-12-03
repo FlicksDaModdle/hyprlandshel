@@ -144,7 +144,7 @@ impl Keymap {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(p, json!(self.custom).to_string());
+        crate::writer::write(p, json!(self.custom).to_string());
     }
 
     pub fn chords(&self, id: &str) -> Vec<String> {

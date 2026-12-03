@@ -51,8 +51,7 @@ pub fn save(list: &[Dl]) {
     let done: Vec<&Dl> = list.iter().filter(|d| d.state == 1).collect();
     let skip = done.len().saturating_sub(400);
     let v: Vec<serde_json::Value> = done.into_iter().skip(skip).map(|d| serde_json::json!({ "name": d.name, "path": d.path, "size": d.got.max(d.total), "when": d.when })).collect();
-    let _ = std::fs::create_dir_all(crate::config_dir());
-    let _ = std::fs::write(store_path(), serde_json::Value::Array(v).to_string());
+    crate::writer::write(store_path(), serde_json::Value::Array(v).to_string());
 }
 
 pub fn size(b: u64) -> String {

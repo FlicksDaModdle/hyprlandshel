@@ -3012,6 +3012,7 @@ name = "hyprshell-gpui-kit"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "rustc-hash 2.1.3",
  "unicode-segmentation",
 ]
 

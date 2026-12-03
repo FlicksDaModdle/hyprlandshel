@@ -2,7 +2,7 @@
 //! starts there the first time and travels after.
 
 use crate::spring::{Motion, Spring};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::time::Instant;
 
 pub const MOTION: Motion = Motion { springy: true, bounce: 100.0, speed: 100.0 };
@@ -15,11 +15,15 @@ pub struct Springs {
 
 impl Springs {
     pub fn new() -> Springs {
-        Springs { map: HashMap::new(), last: Instant::now(), touched: HashSet::new() }
+        Springs { map: HashMap::default(), last: Instant::now(), touched: HashSet::default() }
     }
     /// Where `key` is now, heading for `to` (a new one starts there).
     pub fn get(&mut self, key: &str, to: f64, response: f64, bounce: f64) -> f64 {
-        let e = self.map.entry(key.to_string()).or_insert_with(|| (Spring::new(to), to));
+        // Looked up by the name as given: a String is made only for a new one (asked every frame).
+        if !self.map.contains_key(key) {
+            self.map.insert(key.to_string(), (Spring::new(to), to));
+        }
+        let e = self.map.get_mut(key).unwrap();
         if (e.1 - to).abs() > 1e-9 {
             e.1 = to;
             e.0.go(to, response, bounce, &MOTION);
@@ -30,7 +34,9 @@ impl Springs {
     /// starts with "e:" is forgotten the frame it is not asked for, so it enters again
     /// the next time it shows up.
     pub fn enter(&mut self, key: &str, response: f64, bounce: f64) -> f64 {
-        self.touched.insert(key.to_string());
+        if !self.touched.contains(key) {
+            self.touched.insert(key.to_string());
+        }
         if !self.map.contains_key(key) {
             self.map.insert(key.to_string(), (Spring::new(0.0), 0.0));
         }
@@ -49,7 +55,12 @@ impl Springs {
         self.map.get(key).map(|e| e.0.value).unwrap_or(0.0)
     }
     pub fn snap(&mut self, key: &str, v: f64) {
-        self.map.insert(key.to_string(), (Spring::new(v), v));
+        match self.map.get_mut(key) {
+            Some(e) => *e = (Spring::new(v), v),
+            None => {
+                self.map.insert(key.to_string(), (Spring::new(v), v));
+            }
+        }
     }
     /// Exactly `to`, no travel (what a spring that is switched off does).
     pub fn track(&mut self, key: &str, to: f64) -> f64 {

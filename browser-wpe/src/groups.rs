@@ -62,7 +62,7 @@ pub fn store_saved(s: &[SavedGroup]) {
     if let Some(d) = saved_path().parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(saved_path(), Value::Array(v).to_string());
+    crate::writer::write(saved_path(), Value::Array(v).to_string());
 }
 
 pub fn groups_json(g: &[Group]) -> Value {

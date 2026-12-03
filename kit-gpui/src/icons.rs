@@ -9,7 +9,7 @@ use std::borrow::Cow;
 pub struct Assets;
 
 fn svg_for(name: &str, part: &str, size10: u32) -> Option<String> {
-    let g = GLYPHS.iter().find(|g| g.name == name)?;
+    let g = glyph(name)?;
     let size = size10 as f32 / 10.0;
     let stroke = (2.0 * 24.0 / size.max(1.0)).max(2.0);
     let path = |d: &str| format!(r#"<path d="{d}" fill="none" stroke="white" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/>"#);
@@ -61,5 +61,27 @@ pub fn icon(name: &str, size: f32, ink: Rgba, accent: Rgba, mono: bool, mirrored
         s
     };
     let acc = if mono { ink } else { accent };
-    div().relative().size(px(size)).flex_none().child(layer("ink", ink)).child(layer("acc", acc)).child(layer("fill", acc))
+    // Only the parts the glyph has (most have one or two): fewer elements to lay out and draw.
+    let (has_ink, has_acc, has_fill) = match glyph(name) {
+        Some(g) => {
+            let dot = g.dot.2 > 0.0;
+            (!g.ink.is_empty() || (dot && !g.dot_acc), !g.acc.is_empty() || (dot && g.dot_acc), !g.fill.is_empty())
+        }
+        None => (false, false, false),
+    };
+    div()
+        .relative()
+        .size(px(size))
+        .flex_none()
+        .when(has_ink, |d| d.child(layer("ink", ink)))
+        .when(has_acc, |d| d.child(layer("acc", acc)))
+        .when(has_fill, |d| d.child(layer("fill", acc)))
+}
+
+/// A glyph by its name (looked up in a map: icons are drawn every frame).
+fn glyph(name: &str) -> Option<&'static crate::glyphs::Glyph> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<&'static str, &'static crate::glyphs::Glyph>> = OnceLock::new();
+    MAP.get_or_init(|| GLYPHS.iter().map(|g| (g.name, g)).collect()).get(name).copied()
 }

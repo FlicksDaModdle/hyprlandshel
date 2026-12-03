@@ -234,7 +234,7 @@ impl Prefs {
         for (k, list) in [("listsOff", &self.lists_off), ("listsOn", &self.lists_on), ("listsCustom", &self.lists_custom), ("cosmeticOff", &self.cosmetic_off), ("blockPopups", &self.block_popups), ("blockMedia", &self.block_media), ("blockFonts", &self.block_fonts), ("noScript", &self.no_script)] {
             v[k] = json!(list);
         }
-        let _ = std::fs::write(p, v.to_string());
+        crate::writer::write(p, v.to_string());
     }
 
     /// Where a search goes; `%s` marks the words.

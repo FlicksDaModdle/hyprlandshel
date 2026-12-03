@@ -2,6 +2,7 @@
 //! page drawn from the frames WebKit paints.
 
 mod engine;
+mod writer;
 mod adblock;
 mod bookmarks;
 mod bookmarks_ui;
@@ -44,7 +45,8 @@ use hyprshell_gpui_kit::{
     theme::{self, with_alpha, Theme},
 };
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,6 +135,7 @@ enum Act {
     Tab(u64),
 }
 
+#[derive(Clone)]
 struct Sugg {
     label: String,
     sub: String,
@@ -273,6 +276,8 @@ struct Browser {
     drop_hint: Option<gpui::Point<Pixels>>,
     /// Where it would go (found as the tabs are painted): the tabs from there on make room for it.
     drop_at: Rc<Cell<Option<usize>>>,
+    /// The address field's rows, kept while what they come from is the same (asked every frame).
+    sugg_memo: RefCell<Option<(u64, Vec<Sugg>)>>,
     /// Where the address field is in the window: the suggestions drop from it.
     addr_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the downloads button is, for its panel to open under it.
@@ -474,7 +479,7 @@ fn save_settings(layout: Layout, folded: bool, style: Style) {
         Style::Classic => "classic",
         Style::Arc => "arc",
     };
-    let _ = std::fs::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded, "style": style }).to_string());
+    crate::writer::write(config_dir().join("settings.json"), serde_json::json!({ "layout": if layout == Layout::Side { "side" } else { "bar" }, "folded": folded, "style": style }).to_string());
 }
 
 /// (address, title, when it was last visited: seconds since 1970, 0 if not known)
@@ -488,8 +493,7 @@ fn now_secs() -> u64 {
 }
 
 fn save_history(h: &[(String, String, u64)]) {
-    let _ = std::fs::create_dir_all(config_dir());
-    let _ = std::fs::write(config_dir().join("history.json"), serde_json::to_string(h).unwrap_or_default());
+    writer::write(config_dir().join("history.json"), serde_json::to_string(h).unwrap_or_default());
 }
 
 static GPU_AT_START: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
@@ -514,6 +518,7 @@ impl Browser {
         let g_input = cx.new(|cx| TextInput::new(cx, "Name this group", theme.ink, theme.ink3, theme.accent, 12.5));
         let ov_search = cx.new(|cx| TextInput::new(cx, "Search tabs", theme.ink, theme.ink3, theme.accent, 13.0));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in page", theme.ink, theme.ink3, theme.accent, 13.0));
+        writer::flush();
         let prefs = prefs::Prefs::load();
         let (media_tx, mut media_rx) = futures::channel::mpsc::unbounded::<mpris::Ask>();
         let (desktop, mut note_rx) = notify::Desktop::start();
@@ -651,6 +656,7 @@ impl Browser {
             ul_live: false,
             drop_hint: None,
             drop_at: Rc::new(Cell::new(None)),
+            sugg_memo: RefCell::new(None),
             addr_bounds: Rc::new(Cell::new(Bounds::default())),
             dl_btn: Rc::new(Cell::new(Bounds::default())),
             side_full: SIDE_W,
@@ -1010,8 +1016,8 @@ impl Browser {
         if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
             let wid = self.wid;
             cx.spawn(async move |_this, cx| {
-                let out = cx.background_executor().spawn(async { std::process::Command::new("hyprctl").args(["-j", "activewindow"]).output().ok() }).await;
-                if let Some(v) = out.and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) {
+                let out = cx.background_executor().spawn(async { dragcard::hypr("j/activewindow") }).await;
+                if let Some(v) = out.and_then(|o| serde_json::from_str::<serde_json::Value>(&o).ok()) {
                     if v["pid"].as_u64() == Some(std::process::id() as u64) {
                         if let Some(a) = v["address"].as_str() {
                             windows::set_hypr_addr(wid, a.to_string());
@@ -1031,6 +1037,8 @@ impl Browser {
         if windows::count() < 2 || prev == self.wid {
             return;
         }
+        // What the other window wrote is on disk before it is read.
+        writer::flush();
         let since = self.synced_at;
         let mine: Vec<(String, String, u64)> = self.history.iter().filter(|h| h.2 > since).cloned().collect();
         self.history = load_history();
@@ -1235,6 +1243,7 @@ impl Browser {
     /// Links from elsewhere, each in a tab of its own (a private one when asked); with none, a new tab.
     /// The window comes forward.
     fn open_ask(&mut self, ask: remote::Ask, cx: &mut Context<Self>) {
+        engine::tl("ui ask");
         if ask.new_window && !self.tabs.is_empty() {
             let urls: Vec<String> = ask.urls.iter().map(|u| if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") { u.clone() } else { web::normalize(u) }).collect();
             let private = ask.private;
@@ -1940,7 +1949,25 @@ impl Browser {
 
     /// The rows under the field: what it would do, then tabs and pages that match.
     fn suggestions(&self, cx: &Context<Self>) -> Vec<Sugg> {
+        use std::hash::{Hash, Hasher};
         let q = self.address.read(cx).text();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&q, self.current, self.prefs.suggestions, self.history.len(), self.history.last().map(|x| x.2), self.bookmarks.items.len()).hash(&mut h);
+        for t in &self.tabs {
+            (t.id, &t.title, &t.uri).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, rows)) = self.sugg_memo.borrow().as_ref() {
+            if *k == key {
+                return rows.clone();
+            }
+        }
+        let rows = self.make_suggestions(q);
+        *self.sugg_memo.borrow_mut() = Some((key, rows.clone()));
+        rows
+    }
+
+    fn make_suggestions(&self, q: String) -> Vec<Sugg> {
         let ql = q.trim().to_lowercase();
         let mut out = vec![];
         if !ql.is_empty() {
@@ -1968,12 +1995,14 @@ impl Browser {
             for (u, title) in self.bookmarks.all().iter().filter(|(u, title)| u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql)).take(3) {
                 out.push(Sugg { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: format!("Bookmark · {u}"), act: Act::Go(u.clone()) });
             }
+            // The latest visits first, each page once.
             let mut n = 0;
-            for (u, title, _) in &self.history {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for (u, title, _) in self.history.iter().rev() {
                 if n >= 5 {
                     break;
                 }
-                if self.tabs.iter().any(|t| &t.uri == u) {
+                if self.tabs.iter().any(|t| &t.uri == u) || !seen.insert(u.as_str()) {
                     continue;
                 }
                 if u.to_lowercase().contains(&ql) || title.to_lowercase().contains(&ql) {
@@ -5346,6 +5375,7 @@ fn exit_soon(ex: &gpui::BackgroundExecutor) {
 /// wait on WebKit's processes) are skipped.
 fn exit_now() -> ! {
     use std::io::Write;
+    writer::flush();
     if std::env::var("BROWSER_DEBUG").is_ok() {
         eprintln!("exit at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
     }
@@ -5365,6 +5395,7 @@ fn main() {
         return;
     }
     let _ = START.set(ask);
+    engine::warm_up();
     if let Ok(mut i) = INBOX.lock() {
         *i = Some(remote::listen());
     }
@@ -5391,6 +5422,7 @@ fn main() {
             std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{INSPECTOR_PORT}"));
         }
     }
+    engine::start_early();
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
         windows::open(windows::Init::First, cx);
