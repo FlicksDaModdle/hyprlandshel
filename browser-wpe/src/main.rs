@@ -384,6 +384,9 @@ struct Browser {
     want_bm_focus: bool,
     /// Site icons by host (None: looked for on disk and not there).
     icons: std::collections::HashMap<String, Option<Arc<RenderImage>>>,
+    /// The tab bar's sideways scroll (many tabs), and the tab it last brought into view.
+    tabs_scroll: gpui::ScrollHandle,
+    tabs_scroll_for: u64,
     site_cert: Option<(String, String, bool, bool)>,
     site_cookies: Option<u32>,
     sites: sites::Sites,
@@ -580,6 +583,8 @@ impl Browser {
             bm_folder: None,
             want_bm_focus: false,
             icons: std::collections::HashMap::new(),
+            tabs_scroll: gpui::ScrollHandle::new(),
+            tabs_scroll_for: 0,
             site_cert: None,
             site_cookies: None,
             sites: sites::Sites::load(),
@@ -3528,7 +3533,7 @@ impl Browser {
         row
     }
 
-    fn tabbar(&mut self, active_win: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn tabbar(&mut self, active_win: bool, win_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let classic = self.style == Style::Classic;
         let want = self.layout == Layout::Bar;
@@ -3538,18 +3543,45 @@ impl Browser {
         }
         let ids: Vec<(u64, bool, Option<u32>)> = self.tabs.iter().map(|x| (x.id, x.pinned, x.group)).collect();
         let mut row = div().h(px(TABS_H)).flex().items_center().gap(px(3.0)).px(px(8.0));
+        // How wide a tab may be: the row's room shared out, so however many there are, they all fit
+        // beside the new-tab button (and, in the classic style, the window's buttons and a bit of
+        // strip to drag the window by). Narrow, a tab is its icon only.
+        let tab_w = {
+            let mut shown = 0usize;
+            let mut pins = 0usize;
+            let mut chips = 0usize;
+            let mut last: Option<u32> = None;
+            for (id, pinned, group) in ids.iter() {
+                if *group != last {
+                    if group.is_some() {
+                        chips += 1;
+                    }
+                    last = *group;
+                }
+                let folded = group.is_some_and(|g| self.group(g).is_some_and(|x| x.collapsed));
+                if folded && *id != self.current {
+                    continue;
+                }
+                if *pinned { pins += 1 } else { shown += 1 }
+            }
+            let reserved = 16.0 + 36.0 + if classic { 23.0 + 110.0 + 48.0 } else { 0.0 } + pins as f32 * 43.0 + chips as f32 * 34.0;
+            let room = (win_w - reserved).max(0.0);
+            if shown == 0 { 190.0 } else { (room / shown as f32 - 3.0).clamp(30.0, 190.0) }
+        };
+        let narrow = tab_w < 64.0;
         let mut last_group: Option<u32> = None;
         if classic {
             row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active_win { t.accent } else { t.ink3 }));
         }
         let n_tabs = ids.len();
+        let mut strip = div().h_full().flex().flex_none().items_center().gap(px(3.0));
         for (pos, (id, pinned, group)) in ids.into_iter().enumerate() {
-            row = self.ghosts_at(row, pos, false, classic);
+            strip = self.ghosts_at(strip, pos, false, classic);
             // A group starts: its chip; a folded one shows only that (and the tab in view, if in it).
             if group != last_group {
                 if let Some(g) = group {
                     let chip = self.group_chip(g, if classic { 26.0 } else { 24.0 }, cx);
-                    row = row.child(div().pl(px(if last_group.is_some() || row_has_tabs(&self.tabs, id) { 4.0 } else { 0.0 })).child(chip));
+                    strip = strip.child(div().flex_none().pl(px(if last_group.is_some() || row_has_tabs(&self.tabs, id) { 4.0 } else { 0.0 })).child(chip));
                 }
                 last_group = group;
             }
@@ -3574,8 +3606,8 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 9.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(10.0)).cursor(CursorStyle::PointingHand)
-                .children((act > 0.02).then(|| div().absolute().left(px(if pinned { 12.0 } else { 33.0 })).right(px(if pinned { 12.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 9.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(if narrow && !pinned { 4.0 } else { 10.0 })).cursor(CursorStyle::PointingHand)
+                .children((act > 0.02).then(|| div().absolute().left(px(if pinned || narrow { 8.0 } else { 33.0 })).right(px(if pinned || narrow { 8.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                     cx.notify();
@@ -3607,12 +3639,12 @@ impl Browser {
             let out = self.tab_drag.as_ref().is_some_and(|d| d.id == id && d.detached);
             el = el.left(px(off.0)).top(px(off.1)).when(out, |e| e.opacity(0.3)).when(lifted, |e| e.bg(lifted_bg(&t)).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_md());
             el = el.on_mouse_down(MouseButton::Left, cx.listener(move |b, e: &MouseDownEvent, _w, cx| { b.tab_drag_start(id, e.position); cx.notify(); })).child(self.drag_probe(id, off));
-            el = if pinned { el.w(px(40.0 * grow)).flex_none() } else { el.flex_1().min_w(px(72.0 * grow)).max_w(px(190.0 * grow)) };
+            el = if pinned { el.w(px(40.0 * grow)).flex_none() } else { el.w(px(tab_w * grow)).flex_none() };
             if grow < 0.999 {
                 el = el.overflow_hidden();
             }
             el = el.child(self.tab_icon(tab_private, tab_internal, &tab_uri, 16.0, 4.0, initial, 9.5, loading));
-            if !pinned {
+            if !pinned && !narrow {
                 el = el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(if active { t.ink } else { t.ink2 }).opacity(if lazy { 0.6 } else { 1.0 }).child(title))
                     .children(self.audio_btn(id, 12.0, cx))
                     .children((over || close_over || active).then(|| {
@@ -3627,9 +3659,43 @@ impl Browser {
                             .child(icons::icon("x", 11.0, t.ink2, t.accent, false, false))
                     }));
             }
-            row = row.child(if lifted { gpui::deferred(el).with_priority(1).into_any_element() } else { el.into_any_element() });
+            strip = strip.child(if lifted { gpui::deferred(el).with_priority(1).into_any_element() } else { el.into_any_element() });
         }
-        row = self.ghosts_at(row, n_tabs, true, classic);
+        strip = self.ghosts_at(strip, n_tabs, true, classic);
+        // The tabs scroll sideways when even at their narrowest they do not fit (the wheel too); the
+        // open one is brought into view when it changes.
+        let sh = self.tabs_scroll.clone();
+        if self.tabs_scroll_for != self.current {
+            if let Some(b) = self.tab_bounds.borrow().get(&self.current).copied() {
+                let view = sh.bounds();
+                if view.size.width > px(0.0) {
+                    let mut off = sh.offset();
+                    if b.origin.x + b.size.width > view.origin.x + view.size.width {
+                        off.x -= b.origin.x + b.size.width - (view.origin.x + view.size.width) + px(8.0);
+                    } else if b.origin.x < view.origin.x {
+                        off.x += view.origin.x - b.origin.x + px(8.0);
+                    }
+                    off.x = off.x.min(px(0.0));
+                    sh.set_offset(off);
+                    self.tabs_scroll_for = self.current;
+                }
+            }
+        }
+        let sh2 = sh.clone();
+        row = row.child(
+            div().id("tabs_scroll").flex_shrink().min_w_0().h_full().overflow_x_scroll().track_scroll(&sh)
+                .on_scroll_wheel(move |e: &gpui::ScrollWheelEvent, _w, cx| {
+                    let d = e.delta.pixel_delta(px(20.0));
+                    if f32::from(d.x).abs() < f32::from(d.y).abs() {
+                        let mut off = sh2.offset();
+                        let max = sh2.max_offset().width;
+                        off.x = (off.x + d.y).clamp(-max, px(0.0));
+                        sh2.set_offset(off);
+                        cx.stop_propagation();
+                    }
+                })
+                .child(strip),
+        );
         // New tab: right after the last tab, and not pushed along as tabs share the row.
         let plus = self.tool("t_newtab", "newTab", true, false, false, cx, |b, w, cx| { b.new_tab(None, cx); b.open_palette("", w, cx); });
         row = row.child(plus);
@@ -4657,7 +4723,7 @@ impl Render for Browser {
 
         let arc = self.style == Style::Arc;
         let bar = self.toolbar(ww, window.is_window_active(), cx);
-        let tabbar = self.tabbar(window.is_window_active(), cx);
+        let tabbar = self.tabbar(window.is_window_active(), f32::from(window.viewport_size().width), cx);
         let bkbar = self.bookmarks_bar(cx);
         let (toolbar, header) = if arc { (div().into_any_element(), Some(bar)) } else { (bar, None) };
         self.side_full = (ww * 0.34).clamp(170.0, SIDE_W);
