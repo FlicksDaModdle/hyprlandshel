@@ -121,6 +121,8 @@ pub fn inspector_port() -> u16 {
 
 pub const BAR_H: f32 = 46.0;
 const TABS_H: f32 = 40.0;
+/// The tab bar in the Firefox and Chrome style: a little taller.
+const TABS_H_CLASSIC: f32 = 44.0;
 const SIDE_W: f32 = 232.0;
 /// The width of each end of the toolbar (equal, so the address field sits in the middle).
 pub const CLUSTER: f32 = 196.0;
@@ -2799,7 +2801,7 @@ impl Browser {
             let small = size.0 < 60.0;
             dragcard::Look { size, grab, radius: t.r_sm, pad_x: if small { 0.0 } else { 8.0 }, gap: 10.0, icon, icon_size: 16.0, icon_radius: 4.0, title: (!small).then_some(title), title_px: 12.5, centered: small, underline: None, close: !small, border: false, bg }
         } else {
-            dragcard::Look { size, grab, radius: t.r_sm - 1.0, pad_x: 10.0, gap: 7.0, icon, icon_size: 16.0, icon_radius: 4.0, title: (!pinned).then_some(title), title_px: 12.0, centered: pinned, underline: active.then_some(if pinned { (12.0, 12.0) } else { (33.0, 14.0) }), close: !pinned, border: true, bg }
+            dragcard::Look { size, grab, radius: t.r_sm - 1.0, pad_x: 10.0, gap: 7.0, icon, icon_size: 16.0, icon_radius: 4.0, title: (!pinned).then_some(title), title_px: 12.0, centered: pinned, underline: active.then_some(if pinned { (7.0, 7.0) } else { (9.0, 9.0) }), close: !pinned, border: true, bg }
         })
     }
 
@@ -4060,7 +4062,7 @@ impl Browser {
                 continue;
             }
             row = row.child(
-                div().h(px(if classic { TABS_H - 9.0 } else { 31.0 })).w(px(w * v)).flex_none().overflow_hidden().opacity(v * v).px(px(10.0)).flex().items_center()
+                div().h(px(if classic { TABS_H_CLASSIC - 9.0 } else { 31.0 })).w(px(w * v)).flex_none().overflow_hidden().opacity(v * v).px(px(10.0)).flex().items_center()
                     .child(div().whitespace_nowrap().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.ink2).child(title)),
             );
         }
@@ -4071,12 +4073,13 @@ impl Browser {
         let t = self.theme;
         let classic = self.style == Style::Classic;
         let want = self.layout == Layout::Bar;
-        let h = self.springs.get("tabbar_h", if want { TABS_H as f64 } else { 0.0 }, 200.0, 0.5) as f32;
+        let bar_h = if classic { TABS_H_CLASSIC } else { TABS_H };
+        let h = self.springs.get("tabbar_h", if want { bar_h as f64 } else { 0.0 }, 200.0, 0.5) as f32;
         if h < 1.0 {
             return div().into_any_element();
         }
         let ids: Vec<(u64, bool, Option<u32>)> = self.tabs.iter().map(|x| (x.id, x.pinned, x.group)).collect();
-        let mut row = div().h(px(TABS_H)).flex().items_center().gap(px(3.0)).px(px(8.0));
+        let mut row = div().h(px(bar_h)).flex().items_center().gap(px(3.0)).px(px(8.0));
         // How wide a tab may be: the row's room shared out, so however many there are, they all fit
         // beside the new-tab button (and, in the classic style, the window's buttons and a bit of
         // strip to drag the window by). Narrow, a tab is its icon only.
@@ -4141,8 +4144,14 @@ impl Browser {
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
-            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H - 9.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(if narrow && !pinned { 4.0 } else { 10.0 })).cursor(CursorStyle::PointingHand)
-                .children((act > 0.02).then(|| div().absolute().left(px(if pinned || narrow { 8.0 } else { 33.0 })).right(px(if pinned || narrow { 8.0 } else { 14.0 })).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent).opacity(act.clamp(0.0, 1.0))))
+            let mut el = div().id(SharedString::from(hid)).relative().h(px(if classic { TABS_H_CLASSIC - 9.0 } else { 31.0 })).rounded(px(t.r_sm - 1.0)).bg(bg).flex().items_center().justify_center().gap(px(7.0)).px(px(if narrow && !pinned { 4.0 } else { 10.0 })).cursor(CursorStyle::PointingHand)
+                .children((act > 0.02).then(|| {
+                    // The open tab's line: along its whole width, out from the middle as it opens.
+                    let inset = if pinned || narrow { 7.0 } else { 9.0 };
+                    let half = (if pinned { 40.0 } else { tab_w }) / 2.0 - inset;
+                    let side = inset + (1.0 - act.clamp(0.0, 1.0)) * half.max(0.0);
+                    div().absolute().left(px(side)).right(px(side)).bottom(px(2.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent).opacity(act.clamp(0.0, 1.0).sqrt())
+                }))
                 .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                     if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                     cx.notify();
@@ -4407,7 +4416,7 @@ impl Browser {
         // style; in the sidebar, at its top, for Arc.
         let (mx, my) = match self.style {
             Style::Arc => ((self.side_full - 272.0 - 8.0).max(8.0), 44.0),
-            Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H + BAR_H - 4.0),
+            Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H_CLASSIC + BAR_H - 4.0),
             _ => (ww - 288.0, BAR_H - 4.0),
         };
         // Its height: rows, lines, the zoom row, padding and border.

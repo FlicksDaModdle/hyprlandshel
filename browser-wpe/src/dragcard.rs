@@ -60,7 +60,7 @@ impl Render for Card {
         };
         let tab = div().relative().w(px(l.size.0)).h(px(l.size.1)).rounded(px(l.radius)).bg(l.bg).when(l.border, |e| e.border_1().border_color(with_alpha(t.ink, 0.12))).shadow_md()
             .flex().items_center().when(l.centered, |e| e.justify_center()).gap(px(l.gap)).px(px(l.pad_x))
-            .children(l.underline.map(|(a, b)| div().absolute().left(px(a)).right(px(b)).bottom(px(2.0)).h(px(2.0)).rounded(px(1.0)).bg(t.accent)))
+            .children(l.underline.map(|(a, b)| div().absolute().left(px(a)).right(px(b)).bottom(px(2.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent)))
             .child(icon)
             .children(l.title.clone().map(|s| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(l.title_px)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(s)))
             .children(l.close.then(|| div().size(px(18.0)).flex_none().flex().items_center().justify_center().child(icons::icon("x", 11.0, t.ink2, t.accent, false, false))));
