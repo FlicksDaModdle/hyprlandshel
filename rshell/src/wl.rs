@@ -1096,7 +1096,15 @@ impl KeyboardHandler for Shell {
         }
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, surface: &wl_surface::WlSurface, _: u32) {
+        // Only the surface that has the keyboard loses it. A leave for another one (the launcher's
+        // previous surface, gone, whose slot the new one took) arriving after the new one's enter
+        // used to take the keyboard from the new one: typing went nowhere until it was opened again.
+        let from = self.index_of(surface);
+        if from != self.focus {
+            eprintln!("hyprshell-rs: the keyboard left surface {from:?}, not the one that has it ({:?}): kept", self.focus);
+            return;
+        }
         eprintln!("hyprshell-rs: the keyboard left surface {:?}", self.focus);
         if let Some(s) = self.key_window() {
             s.adapter.window().dispatch_event(WindowEvent::WindowActiveChanged(false));
