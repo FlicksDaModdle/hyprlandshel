@@ -33,6 +33,7 @@ mod web;
 mod hyprbind;
 mod spotlight;
 mod menuhost;
+mod face;
 mod toolbar_ui;
 mod windows;
 mod pip;
@@ -6119,7 +6120,9 @@ impl Render for Browser {
             .child(body)
             .children(toast)
             .children(overlays);
-        if moving || self.springs.any_moving() {
+        // The unlock's face, scanning.
+        let face_looking = self.pw_gate.as_ref().is_some_and(|g| g.face_state == "looking");
+        if moving || face_looking || self.springs.any_moving() {
             window.request_animation_frame();
         }
         root

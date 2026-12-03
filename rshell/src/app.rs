@@ -906,6 +906,14 @@ pub struct App {
     polkit_rx: Receiver<crate::polkit::Event>,
     said_tx: Sender<crate::polkit::Said>,
     said_rx: Receiver<crate::polkit::Said>,
+    /// The admin prompt's face: its state ("looking", "found", "failed", ""), its springs (shown,
+    /// closing into a ring, the tick, dimmed), when it began looking, the last frame, and when a
+    /// face that was found lets the prompt go (after its tick has been seen).
+    pk_face: String,
+    pk_springs: [Spring; 4],
+    pk_t0: Instant,
+    pk_last: Instant,
+    pk_end_at: Option<Instant>,
     prompt_acts: Rc<RefCell<Vec<i32>>>,
     ground_spec: crate::ground::Spec,
     /// The animated wallpapers (anim.rs): their thread, what it was last told, and when this was last looked at.
@@ -1188,6 +1196,11 @@ impl App {
             polkit_rx,
             said_tx,
             said_rx,
+            pk_face: String::new(),
+            pk_springs: [Spring::new(0.0), Spring::new(0.0), Spring::new(0.0), Spring::new(0.0)],
+            pk_t0: Instant::now(),
+            pk_last: Instant::now(),
+            pk_end_at: None,
             prompt_acts,
             ground_spec: crate::ground::spec(&raw, look.dark),
             anim: crate::anim::Anim::start(wake.try_clone().expect("wake")),
@@ -1398,6 +1411,10 @@ impl App {
         }
         if self.bars_moving() {
             d = d.min(Duration::from_millis(7));
+        }
+        // The admin prompt's face, as it looks, finds or misses.
+        if self.polkit_face_busy() {
+            d = d.min(Duration::from_millis(16));
         }
         // The lock screen's springs, the face glyph, PAM's answers.
         if self.lock.busy() {
@@ -5704,6 +5721,8 @@ impl App {
                     self.prompt.set_busy(true);
                     self.prompt.set_failed(false);
                     self.prompt.set_note("".into());
+                    // Typed: the password answers, not the face.
+                    self.pk_face.clear();
                     let user = r.users.get(self.auth_user).map(|u| u.0.clone()).unwrap_or_default();
                     if let Some(tx) = self.auth_pw.take() {
                         // The face attempt that is waiting gets the password.
@@ -5721,17 +5740,38 @@ impl App {
         }
         while let Ok(said) = self.said_rx.try_recv() {
             match said {
+                // Found by the face: the ring closes and the tick is drawn before the prompt goes.
+                Said::Success if self.pk_face == "looking" => {
+                    self.pk_face = "found".into();
+                    self.pk_end_at = Some(Instant::now() + Duration::from_millis(750));
+                }
                 Said::Success => self.end_auth(shell, true),
                 Said::Failure(m) => {
+                    self.pk_face.clear();
                     self.auth_pw = None;
                     self.prompt.set_busy(false);
                     self.prompt.set_failed(true);
                     self.prompt.set_note(m.into());
                     self.prompt.invoke_take_keys();
                 }
-                Said::Info(m) | Said::Ask(m) => self.prompt.set_note(m.into()),
+                Said::Info(m) if self.pk_face == "looking" && m.contains("recognised") => {
+                    self.pk_face = "failed".into();
+                    self.prompt.set_note("".into());
+                    self.prompt.invoke_take_keys();
+                }
+                Said::Info(m) | Said::Ask(m) => {
+                    // The face's own words while it looks are said by the glyph.
+                    if self.pk_face != "looking" {
+                        self.prompt.set_note(m.into());
+                    }
+                }
             }
         }
+        if self.pk_end_at.is_some_and(|t| Instant::now() >= t) {
+            self.pk_end_at = None;
+            self.end_auth(shell, true);
+        }
+        self.step_polkit_face(shell);
         // The next request, when none is showing.
         if self.auth.is_none() && !self.auth_queue.is_empty() {
             let r = self.auth_queue.remove(0);
@@ -5753,7 +5793,8 @@ impl App {
                 let user = r.users.get(self.auth_user).map(|u| u.0.clone()).unwrap_or_default();
                 crate::polkit::attempt(user, r.cookie.clone(), crate::polkit::PwSource::Later(prx), self.said_tx.clone(), self.wake.try_clone().expect("wake"));
                 self.auth_pw = Some(ptx);
-                self.prompt.set_note("Looking for your face…".into());
+                self.pk_face = "looking".into();
+                self.pk_t0 = Instant::now();
             }
             self.auth = Some(r);
             if self.prompt_surface.is_none() {
@@ -5801,7 +5842,47 @@ impl App {
     }
 
     /// Tells polkit how the request on the prompt ended, and takes it down.
+    /// The admin prompt's face glyph, a frame of it: the lock screen's (lock::face_glyph), turning
+    /// and sweeping while it looks, a ring and a tick when found, dimmed when not.
+    fn step_polkit_face(&mut self, shell: &wl::Shell) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.pk_last).as_secs_f64();
+        self.pk_last = now;
+        let m = self.look.motion;
+        let fs = self.pk_face.clone();
+        let [show, close, tick, dim] = &mut self.pk_springs;
+        show.go(if fs.is_empty() { 0.0 } else { 1.0 }, 420.0, 0.5, &m);
+        close.go(if fs == "found" { 1.0 } else { 0.0 }, 460.0, 0.4, &m);
+        tick.go(if fs == "found" { 1.0 } else { 0.0 }, 560.0, 0.0, &m);
+        dim.go(if fs == "failed" { 1.0 } else { 0.0 }, 360.0, 0.0, &m);
+        for s in self.pk_springs.iter_mut() {
+            s.step(dt, &m);
+        }
+        if self.prompt.get_face_state().as_str() != fs {
+            self.prompt.set_face_state(fs.clone().into());
+        }
+        if fs.is_empty() && !self.pk_springs[0].moving {
+            return;
+        }
+        let scale = self.prompt_surface.and_then(|id| shell.surfaces.get(id).and_then(|x| x.as_ref()).map(|sf| sf.scale)).unwrap_or(1.0);
+        let px = (64.0 * scale).round().max(16.0) as u32;
+        let t = now.duration_since(self.pk_t0).as_secs_f64();
+        let looking = fs == "looking" && m.speed > 0.0;
+        let sweep = if looking { (t % 1.6) / 1.6 * 1.4 - 0.2 } else { -1.0 };
+        let turn = if looking { (t % 9.0) / 9.0 * std::f64::consts::TAU } else { 0.0 };
+        let [_, close, tick, dim] = &self.pk_springs;
+        let img = crate::lock::face_glyph(px, &fs, crate::lock::rgb(self.look.ink), crate::lock::rgb(self.look.accent), sweep, turn, close.value, tick.value, dim.value);
+        self.prompt.set_face(img);
+    }
+
+    /// Something of the admin prompt's face to draw: a frame's time.
+    fn polkit_face_busy(&self) -> bool {
+        self.auth.is_some() && (self.pk_face == "looking" || self.pk_end_at.is_some() || self.pk_springs.iter().any(|s| s.moving))
+    }
+
     fn end_auth(&mut self, shell: &mut wl::Shell, ok: bool) {
+        self.pk_face.clear();
+        self.pk_end_at = None;
         self.auth_pw = None;
         if let Some(r) = self.auth.take() {
             if let Ok(mut o) = self.outcomes.lock() {

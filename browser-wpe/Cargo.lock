@@ -3033,6 +3033,7 @@ dependencies = [
  "libc",
  "pbkdf2",
  "pdf-core",
+ "resvg",
  "rusqlite",
  "serde_json",
  "sha1",

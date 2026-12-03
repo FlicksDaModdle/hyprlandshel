@@ -33,6 +33,10 @@ export component PolkitPrompt inherits Window {
     in property <string> note;
     in property <bool> failed;
     in property <bool> busy;
+    // Your face, looked for first (src/app.rs: the lock screen's glyph, drawn each frame):
+    // "looking", "found", "failed", or "" when no face is tried.
+    in property <string> face-state;
+    in property <image> face;
     in-out property <string> password;
     callback submit();
     callback cancel();
@@ -80,6 +84,23 @@ export component PolkitPrompt inherits Window {
                         font-size: Theme.fs(12);
                         color: Theme.ink3;
                     }
+                }
+            }
+            // ── your face ──
+            if root.face-state != "": VerticalLayout {
+                spacing: 8px;
+                padding-top: 4px;
+                padding-bottom: 2px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image { width: 64px; height: 64px; source: root.face; }
+                }
+                Text {
+                    horizontal-alignment: center;
+                    text: root.face-state == "looking" ? "Looking for your face…" : root.face-state == "found" ? "Recognised" : "Not recognised · type your password";
+                    font-size: Theme.fs(12);
+                    font-weight: root.face-state == "looking" ? 500 : 600;
+                    color: root.face-state == "looking" ? Theme.ink3 : Theme.accent;
                 }
             }
             Text { text: root.message; wrap: word-wrap; font-size: Theme.fs(13); color: Theme.ink2; }

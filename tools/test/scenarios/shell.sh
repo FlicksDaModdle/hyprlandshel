@@ -537,6 +537,36 @@ test_polkit_prompt_return() {
     shot answered
 }
 
+# Admin prompts that look for your face first: the lock screen's glyph scans, then the ring and
+# tick when it is found, and the prompt goes by itself.
+test_polkit_face_found() {
+    export HYPRSHELL_TEST_POLKIT="$TT_LOGS/polkit.log" HYPRSHELL_TEST_POLKIT_FACE=found
+    start_shell
+    sleep 1
+    cmd polkitTest
+    sleep 0.5
+    shot looking
+    wait_for 5 grep -q ' face' "$HYPRSHELL_TEST_POLKIT" || fail "the face wasn't taken"
+    shot found
+    sleep 1.5
+    shot gone
+    unset HYPRSHELL_TEST_POLKIT_FACE
+}
+
+# Not recognised: the glyph dims, says so, and the password is typed instead.
+test_polkit_face_missed() {
+    export HYPRSHELL_TEST_POLKIT="$TT_LOGS/polkit.log" HYPRSHELL_TEST_POLKIT_FACE=missed
+    start_shell
+    sleep 1
+    cmd polkitTest
+    sleep 2.6
+    shot missed
+    keys "testpw"
+    keys "" enter
+    wait_for 5 grep -q ' ok' "$HYPRSHELL_TEST_POLKIT" || fail "the password wasn't taken after the face was missed"
+    unset HYPRSHELL_TEST_POLKIT_FACE
+}
+
 # The volume mixer: the control center's Apps chip opens it, with the output's level and
 # each playing app's own.
 test_control_center_mixer() {

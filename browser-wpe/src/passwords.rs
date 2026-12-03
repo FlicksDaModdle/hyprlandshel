@@ -182,6 +182,9 @@ fn shell_binary() -> Option<std::path::PathBuf> {
 
 /// Whether the shell's face unlock is there to ask.
 pub fn face_available() -> bool {
+    if let Ok(f) = std::env::var("BROWSER_TEST_FACE") {
+        return !f.is_empty();
+    }
     shell_binary().is_some() && std::path::Path::new("/etc/pam.d/hyprshell-lock").exists()
 }
 
@@ -193,6 +196,15 @@ fn user() -> String {
 /// answer comes on the channel. A face that is not found ends the wait after 15 seconds.
 pub fn ask(password: Option<String>) -> Receiver<Gate> {
     let (tx, rx) = channel();
+    // Tests: BROWSER_TEST_FACE=found or missed stands in for the camera (the face only: a password
+    // is still checked for real), so a test never looks through this machine's camera.
+    if let (None, Ok(f)) = (&password, std::env::var("BROWSER_TEST_FACE")) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = tx.send(Gate::Done(f == "found"));
+        });
+        return rx;
+    }
     std::thread::spawn(move || {
         let Some(bin) = shell_binary() else {
             let _ = tx.send(Gate::Done(false));

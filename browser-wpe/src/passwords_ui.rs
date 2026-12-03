@@ -34,6 +34,9 @@ pub struct GateUi {
     pub wrong: bool,
     /// The password is being checked.
     pub busy: bool,
+    /// Your face: "looking", "found", "failed", or "" (not tried); and since when it looks.
+    pub face_state: &'static str,
+    pub face_t0: Instant,
     pub input: Entity<TextInput>,
 }
 
@@ -106,12 +109,13 @@ impl Browser {
         })
         .detach();
         let face = passwords::face_available();
-        self.pw_gate = Some(GateUi { pending: action, info: if face { "Looking for your face…".into() } else { "Your password is needed to unlock your saved passwords.".into() }, face, wrong: false, busy: false, input });
+        let info = if face { "Your face or your password is needed to unlock your saved passwords." } else { "Your password is needed to unlock your saved passwords." };
+        self.pw_gate = Some(GateUi { pending: action, info: info.into(), face, wrong: false, busy: false, face_state: if face { "looking" } else { "" }, face_t0: Instant::now(), input });
         if face {
             self.pw_start_face(cx);
-        } else {
-            self.want_pw_focus = true;
         }
+        // The password can be typed while the face is looked for, as in the shell's admin prompt.
+        self.want_pw_focus = true;
         cx.notify();
     }
 
@@ -143,8 +147,22 @@ impl Browser {
     fn pw_gate_event(&mut self, m: Gate, cx: &mut Context<Self>) -> bool {
         let Some(g) = self.pw_gate.as_mut() else { return false };
         match m {
-            Gate::Info(s) => {
-                g.info = s;
+            // What the face check says as it goes is said by the glyph.
+            Gate::Info(_) => {}
+            Gate::Done(true) if g.face_state == "looking" => {
+                // Found: the ring closes and the tick is drawn, then it opens.
+                g.face_state = "found";
+                self.pw_until = Some(Instant::now() + UNLOCKED_FOR);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(750)).await;
+                    let _ = this.update(cx, |b: &mut Browser, cx| {
+                        if let Some(g) = b.pw_gate.take() {
+                            b.pw_run(g.pending, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Gate::Done(true) => {
                 self.pw_until = Some(Instant::now() + UNLOCKED_FOR);
@@ -154,7 +172,9 @@ impl Browser {
             }
             Gate::Done(false) => {
                 g.face = false;
-                g.info = "Your face wasn't recognised. Type your password instead.".into();
+                if g.face_state == "looking" {
+                    g.face_state = "failed";
+                }
                 self.want_pw_focus = true;
             }
         }
@@ -168,6 +188,8 @@ impl Browser {
         }
         if let Some(g) = self.pw_gate.as_mut() {
             g.busy = true;
+            // Typed: the password answers, not the face.
+            g.face_state = "";
         }
         cx.notify();
         let rx = passwords::ask(Some(text));
@@ -337,7 +359,9 @@ impl Browser {
     pub fn pw_gate_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let Some(g) = self.pw_gate.as_ref() else { return div().into_any_element() };
-        let (info, face, wrong, busy, input) = (g.info.clone(), g.face, g.wrong, g.busy, g.input.clone());
+        let (info, wrong, busy, input, face_state, face_t0) = (g.info.clone(), g.wrong, g.busy, g.input.clone(), g.face_state, g.face_t0);
+        // The password field stays through every state of the face, as in the shell's admin prompt.
+        let face = false;
         let (panel, seam, radius) = shell_dialog_look(&t);
         let user = std::env::var("USER").unwrap_or_default();
         let v = self.springs.enter("e:pwgate", 240.0, 0.8) as f32;
@@ -361,11 +385,12 @@ impl Browser {
             let text = b.pw_gate.as_ref().map(|g| g.input.read(cx).text()).unwrap_or_default();
             b.pw_try_password(text, cx);
         });
-        let again = (passwords::face_available() && !face).then(|| button(self, "pwg_face", "Use my face".into(), false, !busy, cx, |b, cx| {
+        let again = (passwords::face_available() && matches!(face_state, "" | "failed")).then(|| button(self, "pwg_face", "Use my face".into(), false, !busy, cx, |b, cx| {
             if let Some(g) = b.pw_gate.as_mut() {
                 g.face = true;
                 g.wrong = false;
-                g.info = "Looking for your face…".into();
+                g.face_state = "looking";
+                g.face_t0 = Instant::now();
             }
             b.pw_start_face(cx);
             cx.notify();
@@ -375,6 +400,24 @@ impl Browser {
             .child(div().flex().flex_col().gap(px(2.0))
                 .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Authentication required"))
                 .children((!user.is_empty()).then(|| div().text_size(px(12.0)).text_color(t.ink3).child(format!("As {user}")))));
+        // The face, as the lock screen draws it: its springs, and a frame of it.
+        let close = self.springs.get("pwf_close", if face_state == "found" { 1.0 } else { 0.0 }, 460.0, 0.4);
+        let tick = self.springs.get("pwf_tick", if face_state == "found" { 1.0 } else { 0.0 }, 560.0, 0.0);
+        let dim = self.springs.get("pwf_dim", if face_state == "failed" { 1.0 } else { 0.0 }, 360.0, 0.0);
+        let shown = self.springs.get("pwf_show", if face_state.is_empty() { 0.0 } else { 1.0 }, 420.0, 0.5) as f32;
+        let face_block = (!face_state.is_empty() || shown > 0.02).then(|| {
+            let (sweep, turn) = if face_state == "looking" { crate::face::motion(face_t0.elapsed().as_secs_f64()) } else { (-1.0, 0.0) };
+            let state = if face_state.is_empty() { "failed" } else { face_state };
+            let img = crate::face::image(128, state, t.ink, t.accent, sweep, turn, close, tick, dim);
+            let words = match face_state {
+                "looking" => "Looking for your face…",
+                "found" => "Recognised",
+                _ => "Not recognised · type your password",
+            };
+            div().flex().flex_col().items_center().gap(px(8.0)).pt(px(4.0)).pb(px(2.0)).opacity(shown.clamp(0.0, 1.0))
+                .child(div().size(px(64.0)).children(img.map(|i| gpui::img(i).size(px(64.0)))))
+                .child(div().text_size(px(12.0)).font_weight(if face_state == "looking" { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD }).text_color(if face_state == "looking" { t.ink3 } else { t.accent }).child(words))
+        });
         let field = (!face).then(|| {
             div().flex().flex_col().gap(px(6.0))
                 .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink2).child("Password"))
@@ -386,12 +429,13 @@ impl Browser {
             .children(again)
             .child(cancel)
             .children((!face).then_some(open));
-        let message = if wrong && !face { "Your password is needed to unlock your saved passwords.".to_string() } else { info };
+        let message = info;
         div().id("pwg_scrim").absolute().size_full().bg(gpui::rgba(0x0000004d)).opacity(crate::quick(v)).flex().items_center().justify_center().occlude()
             .child(
                 div().w(px(420.0)).pt(px(24.0)).pb(px(20.0)).px(px(22.0)).rounded(px(radius)).bg(panel).border_1().border_color(t.edge).flex().flex_col().gap(px(12.0))
                     .relative().top(px((1.0 - v) * 8.0))
                     .child(header)
+                    .children(face_block)
                     .child(div().text_size(px(13.0)).text_color(t.ink2).child(message))
                     .children(field)
                     .children(note)

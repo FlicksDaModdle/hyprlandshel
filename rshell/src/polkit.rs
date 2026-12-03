@@ -205,6 +205,11 @@ pub enum PwSource {
 
 /// Whether admin prompts look for your face first: the polkit PAM file has the lines Settings puts there.
 pub fn face_first() -> bool {
+    // Tests: HYPRSHELL_TEST_POLKIT_FACE says, not this machine's PAM file.
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("HYPRSHELL_TEST_POLKIT").is_some() {
+        return std::env::var_os("HYPRSHELL_TEST_POLKIT_FACE").is_some();
+    }
     std::fs::read_to_string("/etc/pam.d/polkit-1").is_ok_and(|t| t.contains("hyprshell-face"))
 }
 
@@ -216,14 +221,29 @@ pub fn attempt(user: String, cookie: String, password: PwSource, tx: Sender<Said
     // `testpw` is right, and what was tried is written where the test reads it.
     #[cfg(feature = "test-hooks")]
     if let Some(log) = std::env::var_os("HYPRSHELL_TEST_POLKIT") {
+        // HYPRSHELL_TEST_POLKIT_FACE: the face is found ("found") or not ("missed"), 1.5 s in.
+        let face = std::env::var("HYPRSHELL_TEST_POLKIT_FACE").unwrap_or_default();
+        std::thread::spawn(move || {
         let password = match password {
             PwSource::Now(p) => p,
-            PwSource::Later(rx) => rx.recv().unwrap_or_default(),
+            PwSource::Later(rx) => {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if face == "found" {
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| writeln!(f, "{user} face"));
+                    let _ = tx.send(Said::Success);
+                    let _ = wake.write_all(b"!");
+                    return;
+                }
+                let _ = tx.send(Said::Info("Your face wasn't recognised. Type your password.".into()));
+                let _ = wake.write_all(b"!");
+                rx.recv().unwrap_or_default()
+            }
         };
         let ok = password == "testpw";
         let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| writeln!(f, "{} {}", user, if ok { "ok" } else { "refused" }));
         let _ = tx.send(if ok { Said::Success } else { Said::Failure("Authentication failed".into()) });
         let _ = wake.write_all(b"!");
+        });
         return;
     }
     std::thread::spawn(move || {
