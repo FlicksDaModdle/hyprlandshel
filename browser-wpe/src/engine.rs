@@ -117,8 +117,8 @@ pub enum Cmd {
     Edit(u64, &'static str),
     /// Copy or Cut, and answer with the text that was put on the clipboard.
     EditRead { id: u64, command: &'static str, reply: std::sync::mpsc::Sender<Option<String>> },
-    /// What the system clipboard holds, for the page to paste from.
-    SetClipboard(String),
+    /// What the system clipboard holds, for the page to paste from: text, or a picture (its type and bytes).
+    SetClipboard { text: String, image: Option<(&'static str, Vec<u8>)> },
     /// A choice in a `<select>` (None: dismissed).
     SelectPick(u64, Option<u32>),
     /// The answer to an alert, confirm or prompt.
@@ -1568,7 +1568,7 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                     cmd.arg("--multiple");
                 }
                 let out = cmd.output().ok().filter(|o| o.status.success());
-                let paths = out.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).map(|l| format!("file://{}", l.trim())).collect()).unwrap_or_default();
+                let paths = out.map(|o| picked_paths(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
                 let _ = tx.send(paths);
             });
             glib::MainContext::ref_thread_default().spawn_local(async move {
@@ -1799,7 +1799,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
             Cmd::Forms(_) => "Forms", Cmd::AddCookies(_) => "AddCookies", Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Shot { .. } => "Shot", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard { .. } => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Shot { .. } => "Shot", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1951,10 +1951,18 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 }
             }
         }
-        Cmd::SetClipboard(text) => {
+        Cmd::SetClipboard { text, image } => {
             if let Some(c) = host.display.clipboard() {
                 let content = wp::ClipboardContent::new();
-                content.set_text(&text);
+                match image {
+                    Some((kind, bytes)) => {
+                        content.set_bytes(kind, &glib::Bytes::from_owned(bytes));
+                        if !text.is_empty() {
+                            content.set_text(&text);
+                        }
+                    }
+                    None => content.set_text(&text),
+                }
                 c.set_content(Some(&content));
             }
         }
@@ -2044,9 +2052,9 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 let tx = host.ev.clone();
                 let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
                 let list = serde_json::Value::Array(files.iter().map(|f| serde_json::json!({ "n": f.1, "t": f.2, "d": f.3 })).collect());
-                let script = format!("(function(F,X,Y){{{DROP_JS}}})({list},{x},{y})");
+                let script = format!("const F={list},X={x},Y={y};{DROP_JS}");
                 glib::MainContext::ref_thread_default().spawn_local(async move {
-                    let taken = match v.evaluate_javascript_future(&script, None, None).await {
+                    let taken = match v.call_async_javascript_function_future(&script, None, None, None).await {
                         Ok(val) => val.to_str().as_str() == "taken",
                         Err(_) => false,
                     };
@@ -2737,19 +2745,28 @@ mod tracking_tests {
     }
 }
 
-/// Files given to the page as if dropped there: into a file field under them, or to a drop target
-/// (one that wants them says so by cancelling dragover). "taken", or "no".
+
+/// Files dropped from another app, handed to the page as its own drag would: entered, held over, and
+/// dropped. Many pages only draw their drop area once something is dragged in, so what is under the
+/// pointer is looked at again after a moment.
 const DROP_JS: &str = r#"try{
 const files=F.map(function(f){const b=atob(f.d);const a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return new File([a],f.n,{type:f.t});});
 const dt=new DataTransfer();files.forEach(function(f){dt.items.add(f);});
-let el=document.elementFromPoint(X,Y)||document.body;
-if(el.tagName==='LABEL'&&el.control)el=el.control;
+const at=function(){let e=document.elementFromPoint(X,Y)||document.body;
+while(e.shadowRoot){const i=e.shadowRoot.elementFromPoint(X,Y);if(!i||i===e)break;e=i;}
+return e.tagName==='LABEL'&&e.control?e.control:e;};
+const fire=function(n,e){const ev=new DragEvent(n,{bubbles:true,cancelable:true,composed:true,clientX:X,clientY:Y,dataTransfer:dt});e.dispatchEvent(ev);return ev;};
+let el=at();fire('dragenter',el);
+for(let i=0;i<6;i++){
 if(el.tagName==='INPUT'&&el.type==='file'){el.files=dt.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'taken';}
-const o={bubbles:true,cancelable:true,composed:true,clientX:X,clientY:Y,dataTransfer:dt};
-el.dispatchEvent(new DragEvent('dragenter',o));
-const over=new DragEvent('dragover',o);el.dispatchEvent(over);
-if(over.defaultPrevented){el.dispatchEvent(new DragEvent('drop',o));return 'taken';}
-el.dispatchEvent(new DragEvent('dragleave',o));return 'no';
+const wanted=fire('dragover',el).defaultPrevented;
+await new Promise(function(r){setTimeout(r,70);});
+const now=at();
+if(now!==el){fire('dragenter',now);fire('dragleave',el);el=now;continue;}
+if(wanted){fire('drop',el);return 'taken';}
+if(i>1)break;
+}
+fire('dragleave',el);return 'no';
 }catch(e){return 'no';}"#;
 
 /// Where a video is on its page (CSS pixels, as the page is in view), the page's pixel ratio, and
@@ -2776,6 +2793,12 @@ impl PipAt {
 
 /// One of the shell's programs (hyprshell-files…), found where it is installed even when the
 /// desktop started the browser without ~/.local/bin on its PATH (as Hyprland's exec does).
+/// The files the picker printed, one a line, as WebKit takes them: paths, not "file://" addresses (given
+/// one of those it hands the page an empty file that cannot be read).
+fn picked_paths(out: &str) -> Vec<String> {
+    out.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect()
+}
+
 pub fn shell_app(name: &str) -> std::path::PathBuf {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(h) = std::env::var_os("HOME") {
@@ -2787,4 +2810,12 @@ pub fn shell_app(name: &str) -> std::path::PathBuf {
         dirs.push(d);
     }
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).unwrap_or_else(|| name.into())
+}
+
+#[cfg(test)]
+mod upload_tests {
+    #[test]
+    fn picked_files_are_paths() {
+        assert_eq!(super::picked_paths("/home/a/my pic.png\n\n/tmp/b#1.jpg\n"), ["/home/a/my pic.png", "/tmp/b#1.jpg"]);
+    }
 }

@@ -3240,8 +3240,15 @@ impl Browser {
     fn edit(&mut self, cmd: &'static str, cx: &mut Context<Self>) {
         let id = self.input_target();
         if cmd == "Paste" {
-            let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-            self.engine.send(Cmd::SetClipboard(text));
+            let item = cx.read_from_clipboard();
+            let image = item.as_ref().and_then(|c| {
+                c.entries().iter().find_map(|e| match e {
+                    gpui::ClipboardEntry::Image(i) => Some((i.format.mime_type(), i.bytes.clone())),
+                    _ => None,
+                })
+            });
+            let text = item.and_then(|c| c.text()).unwrap_or_default();
+            self.engine.send(Cmd::SetClipboard { text, image });
         }
         if cmd == "Copy" || cmd == "Cut" {
             // The compositor only takes a clipboard write made while handling the key press, so
