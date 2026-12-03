@@ -43,7 +43,7 @@ impl Browser {
         let nt = |p: &Prefs| (p.nt_bg, p.nt_image.clone(), p.nt_clock, p.nt_greeting, p.nt_search, p.nt_tiles, p.nt_count);
         if nt(&self.prefs) != nt(&before) {
             // Start pages already open show it at once.
-            let open: Vec<(u64, bool)> = self.tabs.iter().filter(|t| !t.internal && t.uri.is_empty()).map(|t| (t.id, t.private)).collect();
+            let open: Vec<(u64, bool)> = self.tabs.iter().filter(|t| !t.internal && crate::web::is_newtab(&t.uri)).map(|t| (t.id, t.private)).collect();
             for (id, private) in open {
                 let page = self.start_page(private);
                 self.engine.send(Cmd::Html(id, page));
@@ -887,7 +887,7 @@ impl Browser {
     fn pick_start_picture(&mut self, cx: &mut Context<Self>) {
         let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
         std::thread::spawn(move || {
-            let out = std::process::Command::new("hyprshell-files").arg("--pick").output().ok().filter(|o| o.status.success());
+            let out = std::process::Command::new(crate::engine::shell_app("hyprshell-files")).arg("--pick").output().ok().filter(|o| o.status.success());
             let _ = tx.send(out.and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string())).filter(|p| !p.is_empty()));
         });
         cx.spawn(async move |this, cx| {
@@ -901,7 +901,6 @@ impl Browser {
         .detach();
     }
 
-    /// Whether a page's sections are drawn: the page in view only (a search looks in it alone).
     /// Whether page `pg`'s settings show: in view, or every page's under All.
     fn s_show(&self, pg: u8) -> bool {
         self.s_page == pg || self.s_page == ALL

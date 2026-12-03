@@ -313,7 +313,7 @@ impl Browser {
     fn imp_csv(&mut self, cx: &mut Context<Self>) {
         let (tx, rx) = futures::channel::oneshot::channel::<Option<(usize, usize, usize)>>();
         std::thread::spawn(move || {
-            let out = std::process::Command::new("hyprshell-files").arg("--pick").output().ok().filter(|o| o.status.success());
+            let out = std::process::Command::new(crate::engine::shell_app("hyprshell-files")).arg("--pick").output().ok().filter(|o| o.status.success());
             let path = out.and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string())).filter(|p| !p.is_empty());
             let res = path.and_then(|p| std::fs::read_to_string(p).ok()).map(|text| {
                 let logins = import::logins_from_csv(&text);

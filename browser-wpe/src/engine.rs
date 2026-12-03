@@ -1521,7 +1521,7 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             let multiple = req.selects_multiple();
             let (tx, rx) = futures::channel::oneshot::channel::<Vec<String>>();
             std::thread::spawn(move || {
-                let mut cmd = std::process::Command::new("hyprshell-files");
+                let mut cmd = std::process::Command::new(crate::engine::shell_app("hyprshell-files"));
                 cmd.arg("--pick");
                 if multiple {
                     cmd.arg("--multiple");
@@ -2696,4 +2696,19 @@ impl PipAt {
         let at = PipAt { x: f("x")?, y: f("y")?, w: f("w")?, h: f("h")?, dpr: f("dpr").unwrap_or(1.0).max(0.1), vw: f("vw").unwrap_or(16.0), vh: f("vh").unwrap_or(9.0) };
         (at.w > 1.0 && at.h > 1.0).then_some(at)
     }
+}
+
+/// One of the shell's programs (hyprshell-files…), found where it is installed even when the
+/// desktop started the browser without ~/.local/bin on its PATH (as Hyprland's exec does).
+pub fn shell_app(name: &str) -> std::path::PathBuf {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(h) = std::env::var_os("HOME") {
+        let h = std::path::PathBuf::from(h);
+        dirs.push(h.join(".local/bin"));
+        dirs.push(h.join(".local/share/hyprshell/rust/bin"));
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        dirs.push(d);
+    }
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).unwrap_or_else(|| name.into())
 }
