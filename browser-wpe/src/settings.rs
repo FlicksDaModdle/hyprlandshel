@@ -23,7 +23,7 @@ impl Browser {
         if self.prefs.forms != before.forms {
             self.send_forms();
         }
-        if (self.prefs.accent_own, self.prefs.accent) != (before.accent_own, before.accent) {
+        if (self.prefs.accent_own, self.prefs.accent, self.prefs.neutral) != (before.accent_own, before.accent, before.neutral) {
             // Every window: the others take it up from their own clocks.
             crate::set_own_accent(&self.prefs);
             let p = self.prefs.clone();
@@ -887,6 +887,14 @@ impl Browser {
             page = page.child(self.s_section("Browser style", vec![cards]));
         }
         if self.s_show(1) {
+            let neutral = self.s_switch("neutral", p.neutral, cx, |p, on| p.neutral = on);
+            page = page.child(self.s_section("Look", vec![self.s_row(
+                "Shell-neutral",
+                "No accent colour and no bead: greys only, so it sits as well under any desktop as under this shell",
+                neutral,
+            )]));
+        }
+        if self.s_show(1) && !p.neutral {
             let own = self.s_switch("accent_own", p.accent_own, cx, |p, on| p.accent_own = on);
             let mut rows = vec![self.s_row("Use an accent colour of its own", if p.accent_own { "Instead of the one your shell or desktop gives" } else { "Off: it follows your shell or desktop, changing when it does" }, own)];
             if p.accent_own {

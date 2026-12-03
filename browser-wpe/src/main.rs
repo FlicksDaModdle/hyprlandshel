@@ -540,27 +540,37 @@ pub fn gpu_at_start() -> (bool, bool) {
 thread_local! {
     /// The accent chosen in Settings (None: the shell's), and a count of its changes, so every
     /// window takes it up.
-    static OWN_ACCENT: Cell<(Option<u32>, u64)> = const { Cell::new((None, 0)) };
+    static OWN_ACCENT: Cell<(Option<u32>, bool, u64)> = const { Cell::new((None, false, 0)) };
 }
 
 fn set_own_accent(p: &prefs::Prefs) {
     let want = p.accent_own.then_some(p.accent);
     OWN_ACCENT.with(|a| {
-        let (cur, n) = a.get();
-        if cur != want {
-            a.set((want, n + 1));
+        let (cur, neutral, n) = a.get();
+        if cur != want || neutral != p.neutral {
+            a.set((want, p.neutral, n + 1));
         }
     });
 }
 
 fn accent_changes() -> u64 {
+    OWN_ACCENT.with(|a| a.get().2)
+}
+
+/// The shell-neutral look is on (no accent, no bead).
+pub fn neutral() -> bool {
     OWN_ACCENT.with(|a| a.get().1)
 }
 
 /// The shell's colours, with the accent of the browser's own when one is chosen.
 fn load_theme() -> Theme {
     let mut t = Theme::load();
-    if let Some(c) = OWN_ACCENT.with(|a| a.get().0) {
+    if neutral() {
+        // Greys only: what is picked or on is the ink's colour, a step back from it.
+        let dark = 0.299 * t.ground.r + 0.587 * t.ground.g + 0.114 * t.ground.b < 0.5;
+        t.accent = if dark { gpui::rgb(0xe4e4e4) } else { gpui::rgb(0x3b3b3b) };
+        t.on_accent = if dark { gpui::rgb(0x1a1a1a) } else { gpui::rgb(0xffffff) };
+    } else if let Some(c) = OWN_ACCENT.with(|a| a.get().0) {
         t.accent = gpui::rgb(c);
         // Writing on it: dark on a light colour, white on a deep one.
         let l = 0.299 * t.accent.r + 0.587 * t.accent.g + 0.114 * t.accent.b;
@@ -3645,7 +3655,8 @@ impl Browser {
             Style::Classic => field.w_full().justify_start().pl(px(34.0)),
             Style::Arc => field.w_full(),
         };
-        let bead = div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active { t.accent } else { t.ink3 }).into_any_element();
+        // The bead: the shell's mark. The neutral look keeps its room and leaves it out.
+        let bead = div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if neutral() { gpui::rgba(0) } else if active { t.accent } else { t.ink3 }).into_any_element();
         let tg_side = self.tool("t_side", "panelsTopLeft", true, false, side, cx, |b, _w, cx| { let l = if b.layout == Layout::Side { Layout::Bar } else { Layout::Side }; b.set_layout(l, cx); }).into_any_element();
         let back = self.tool("t_back", "chevronLeft", can_back, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Back(cid))).into_any_element();
         let fwd = self.tool("t_fwd", "chevronRight", can_fwd, false, false, cx, move |b, _w, _c| b.engine.send(Cmd::Forward(cid))).into_any_element();
@@ -3965,7 +3976,7 @@ impl Browser {
         let narrow = tab_w < 64.0;
         let mut last_group: Option<u32> = None;
         if classic {
-            row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if active_win { t.accent } else { t.ink3 }));
+            row = row.pl(px(10.0)).child(div().w(px(3.0)).h(px(16.0)).flex_none().mx(px(5.0)).rounded(px(2.0)).bg(if neutral() { gpui::rgba(0) } else if active_win { t.accent } else { t.ink3 }));
         }
         let n_tabs = ids.len();
         let mut strip = div().h_full().flex().flex_none().items_center().gap(px(3.0));
