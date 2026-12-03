@@ -33,6 +33,7 @@ mod web;
 mod hyprbind;
 mod spotlight;
 mod menuhost;
+mod multiselect;
 mod face;
 mod toolbar_ui;
 mod windows;
@@ -469,6 +470,8 @@ struct Browser {
     menu_was_active: bool,
     /// The toolbar's right-click menu (Customize toolbar…), and customizing it.
     tb_menu: Option<gpui::Point<Pixels>>,
+    /// Tabs selected together (Ctrl or Shift and a click); empty, or two or more.
+    pub(crate) picked: Vec<u64>,
     pub(crate) customizing: bool,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
@@ -817,6 +820,7 @@ impl Browser {
             win_w: 0.0,
             menu_was_active: false,
             tb_menu: None,
+            picked: vec![],
             customizing: false,
             bar_menu: None,
             strip_menu: None,
@@ -1725,6 +1729,8 @@ impl Browser {
 
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
         self.stop_scroll();
+        // Going to another tab ends a selection (multiselect.rs keeps it where it moves the open tab).
+        self.picked.clear();
         if id != self.current {
             self.behind.clear();
         }
@@ -3634,7 +3640,8 @@ impl Browser {
         let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-        let bg = solid_tab_bg(&t, act, tint);
+        let picked_on = self.springs.get(&format!("tp_{id}"), if self.is_picked(id) { 1.0 } else { 0.0 }, 150.0, 0.0) as f32;
+        let bg = theme::mix(solid_tab_bg(&t, act.max(0.7 * picked_on), tint), t.accent, 0.14 * picked_on);
         let hid2 = hid.clone();
         let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let (off, lifted) = self.tab_offset(id);
@@ -3649,7 +3656,7 @@ impl Browser {
                 if *h { b.hovered = Some(hid2.clone()) } else if b.hovered.as_deref() == Some(hid2.as_str()) { b.hovered = None }
                 cx.notify();
             }))
-            .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| { if !b.dragged_recently() { b.select(id, cx) } }))
+            .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| { if !b.dragged_recently() && !b.tab_pick_click(id, e, w, cx) { b.select(id, cx) } }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
                 b.editing = false; b.menu = Some((id, e.position));
                 cx.notify();
@@ -3676,7 +3683,8 @@ impl Browser {
         let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-        let bg = solid_tab_bg(&t, act, tint);
+        let picked_on = self.springs.get(&format!("tp_{id}"), if self.is_picked(id) { 1.0 } else { 0.0 }, 150.0, 0.0) as f32;
+        let bg = theme::mix(solid_tab_bg(&t, act.max(0.7 * picked_on), tint), t.accent, 0.14 * picked_on);
         let hid2 = hid.clone();
         let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let close_over = self.hov(&format!("x{id}"));
@@ -3691,7 +3699,7 @@ impl Browser {
                 cx.notify();
             }))
             .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
-                if b.dragged_recently() {
+                if b.dragged_recently() || b.tab_pick_click(id, e, w, cx) {
                     return;
                 }
                 // The tab you are on: a click edits its address.
@@ -4368,7 +4376,8 @@ impl Browser {
             let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
             let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
             let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-            let bg = solid_tab_bg(&t, act, tint);
+            let picked_on = self.springs.get(&format!("tp_{id}"), if self.is_picked(id) { 1.0 } else { 0.0 }, 150.0, 0.0) as f32;
+        let bg = theme::mix(solid_tab_bg(&t, act.max(0.7 * picked_on), tint), t.accent, 0.14 * picked_on);
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
@@ -4385,7 +4394,7 @@ impl Browser {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |b, e: &ClickEvent, w, cx| {
-                    if b.dragged_recently() {
+                    if b.dragged_recently() || b.tab_pick_click(id, e, w, cx) {
                         return;
                     }
                     if b.current == id && e.click_count() == 1 {
@@ -4741,7 +4750,11 @@ impl Browser {
             let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
             out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "sm_", cx));
         }
-        if let Some((id, pos)) = self.menu.map(|(i, p)| (i, at(p))) {
+        if let Some((ids, pos)) = self.menu.and_then(|(i, p)| self.picked_with(i).map(|v| (v, at(p)))) {
+            let rows = self.picked_rows(ids, cx);
+            let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
+            out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "tmm_", cx));
+        } else if let Some((id, pos)) = self.menu.map(|(i, p)| (i, at(p))) {
             let pinned = self.tabs.iter().find(|x| x.id == id).map(|x| x.pinned).unwrap_or(false);
             let muted = self.tabs.iter().find(|x| x.id == id).map(|x| x.muted).unwrap_or(false);
             let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
@@ -5181,7 +5194,11 @@ impl Browser {
                 self.new_private_tab(None, cx);
                 self.open_palette("", window, cx);
             }
-            "close_tab" => self.close_tab(id, cx),
+            "close_tab" => {
+                if !self.close_picked(cx) {
+                    self.close_tab(id, cx);
+                }
+            }
             "next_tab" => self.step(1, cx),
             "prev_tab" => self.step(-1, cx),
             "pin_tab" => self.toggle_pin(id, cx),
