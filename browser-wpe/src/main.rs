@@ -30,6 +30,7 @@ mod tabs_ui;
 mod groups;
 mod sites;
 mod web;
+mod spotlight;
 mod windows;
 mod pip;
 mod dragcard;
@@ -461,6 +462,19 @@ fn swap_rb(img: &mut image::RgbaImage) {
     for px in img.pixels_mut() {
         px.0.swap(0, 2);
     }
+}
+
+/// A site's icon kept on disk, ready to draw (None when there is none).
+fn site_icon_image(host: &str) -> Option<Arc<RenderImage>> {
+    if host.is_empty() {
+        return None;
+    }
+    let path = icon_dir().join(format!("{}.v2.png", icon_file(host)));
+    image::open(path).ok().map(|i| {
+        let mut img = i.to_rgba8();
+        swap_rb(&mut img);
+        Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)))
+    })
 }
 
 fn icon_file(host: &str) -> String {
@@ -1021,7 +1035,7 @@ impl Browser {
         let saved: Option<serde_json::Value> = std::fs::read_to_string(session_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
         let has_tabs = saved.as_ref().and_then(|v| v["tabs"].as_array()).is_some_and(|a| !a.is_empty());
         // Started to open something (a link from another app): that instead of the home page or an empty tab.
-        let asked = START.get().is_some_and(|a| !a.urls.is_empty());
+        let asked = start_ask().is_some_and(|a| !a.urls.is_empty());
         if let Ok(u) = std::env::var("BROWSER_START") {
             self.new_tab(Some(u), cx);
         } else if self.prefs.on_start == 1 && !self.prefs.homepage.trim().is_empty() {
@@ -1045,7 +1059,7 @@ impl Browser {
             }
         }
         // What it was started to open (a link from another app): tabs of their own, after the session's.
-        if let Some(ask) = START.get().cloned() {
+        if let Some(ask) = start_ask() {
             if !ask.urls.is_empty() {
                 self.open_ask(ask, cx);
             }
@@ -1336,6 +1350,10 @@ impl Browser {
     /// The window comes forward.
     fn open_ask(&mut self, ask: remote::Ask, cx: &mut Context<Self>) {
         engine::tl("ui ask");
+        if ask.quick {
+            cx.defer(spotlight::toggle);
+            return;
+        }
         if ask.new_window && !self.tabs.is_empty() {
             let urls: Vec<String> = ask.urls.iter().map(|u| if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") { u.clone() } else { web::normalize(u) }).collect();
             let private = ask.private;
@@ -3116,6 +3134,40 @@ impl Browser {
         cx.notify();
     }
 
+    /// Zoom from a pinch (Control+Function from the windowing: e^(pixels / 300), smoothly, as the fingers
+    /// move) or from Control and the wheel or touchpad (a tenth a notch, or so much a stroke).
+    fn scroll_zoom(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        // The fingers lifted: near 100% it settles on 100%.
+        if e.modifiers.function && matches!(e.touch_phase, gpui::TouchPhase::Ended) {
+            let id = self.current;
+            if let Some(t) = self.cur().filter(|t| !t.internal && (t.zoom - 1.0).abs() < 0.04 && t.zoom != 1.0) {
+                t.zoom = 1.0;
+                self.engine.send(Cmd::Zoom(id, 1.0));
+                self.say("Zoom 100%", cx);
+            }
+            return;
+        }
+        let factor = match e.delta {
+            gpui::ScrollDelta::Pixels(p) if e.modifiers.function => (f64::from(f32::from(p.y)) / 300.0).exp(),
+            gpui::ScrollDelta::Pixels(p) => (f64::from(f32::from(p.y)) / 600.0).exp(),
+            gpui::ScrollDelta::Lines(l) if l.y > 0.0 => 1.1,
+            gpui::ScrollDelta::Lines(l) if l.y < 0.0 => 1.0 / 1.1,
+            _ => 1.0,
+        };
+        if (factor - 1.0).abs() < 1e-4 {
+            return;
+        }
+        let id = self.current;
+        let Some(t) = self.cur() else { return };
+        if t.internal {
+            return;
+        }
+        let z = (t.zoom * factor).clamp(0.3, 5.0);
+        t.zoom = z;
+        self.engine.send(Cmd::Zoom(id, z));
+        self.say(&format!("Zoom {}%", (z * 100.0).round()), cx);
+    }
+
     fn zoom(&mut self, by: f64) {
         let id = self.current;
         if let Some(t) = self.cur() {
@@ -3600,6 +3652,11 @@ impl Browser {
 
     /// A scroll from the touchpad or the wheel, with momentum (see `Scroll`).
     fn scroll_input(&mut self, id: u64, x: f64, y: f64, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        // Control and a scroll, or two fingers pinched on the touchpad: the page zooms.
+        if e.modifiers.control && !e.modifiers.alt {
+            self.scroll_zoom(e, cx);
+            return;
+        }
         let m = mods(&e.modifiers);
         let sc = &mut self.scroll;
         if sc.id != id {
@@ -5497,6 +5554,20 @@ fn exit_now() -> ! {
 
 /// What this browser was started to open, and the handovers from later ones (see remote.rs).
 static START: std::sync::OnceLock<remote::Ask> = std::sync::OnceLock::new();
+/// What the first window is to open when it was not known at start (the quick search, started with
+/// no window, picked an address): in place of START's.
+static LATE: std::sync::Mutex<Option<remote::Ask>> = std::sync::Mutex::new(None);
+
+fn set_late_ask(a: remote::Ask) {
+    if let Ok(mut l) = LATE.lock() {
+        *l = Some(a);
+    }
+}
+
+/// What the browser was started to open.
+fn start_ask() -> Option<remote::Ask> {
+    LATE.lock().ok().and_then(|l| l.clone()).or_else(|| START.get().cloned())
+}
 static INBOX: std::sync::Mutex<Option<futures::channel::mpsc::UnboundedReceiver<remote::Ask>>> = std::sync::Mutex::new(None);
 
 fn main() {
@@ -5537,6 +5608,33 @@ fn main() {
     engine::start_early();
     Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
         input::bind_keys(cx);
+        if START.get().is_some_and(|a| a.quick) {
+            // Started by the quick search's shortcut: only it, until it opens something. Later asks
+            // (the shortcut again, links) come here until there is a window to take them.
+            if let Some(mut rx) = INBOX.lock().ok().and_then(|mut i| i.take()) {
+                cx.spawn(async move |cx| {
+                    while let Some(ask) = rx.next().await {
+                        let _ = cx.update(|cx| {
+                            if ask.quick {
+                                spotlight::toggle(cx);
+                            } else if windows::count() == 0 {
+                                set_late_ask(ask);
+                                windows::open(windows::Init::First, cx);
+                            } else {
+                                let active = windows::active();
+                                let all = windows::all();
+                                if let Some((_, w)) = all.iter().find(|(k, _)| *k == active).or(all.first()) {
+                                    let _ = w.update(cx, |b, cx| b.open_ask(ask, cx));
+                                }
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+            spotlight::toggle(cx);
+            return;
+        }
         windows::open(windows::Init::First, cx);
     });
 }

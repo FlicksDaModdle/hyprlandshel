@@ -56,6 +56,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
@@ -122,6 +123,8 @@ pub struct Globals {
     /// Hyprshell patch: subsurfaces showing dmabufs under a window (Window::underlay_show).
     pub subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
     pub dmabuf: Option<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    /// Hyprshell patch: touchpad pinches (two fingers apart and together).
+    pub pointer_gestures: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub executor: ForegroundExecutor,
 }
 
@@ -162,6 +165,7 @@ impl Globals {
             layer_shell: globals.bind(&qh, 1..=4, ()).ok(),
             subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             dmabuf: globals.bind(&qh, 3..=3, ()).ok(),
+            pointer_gestures: globals.bind(&qh, 1..=3, ()).ok(),
             executor,
             qh,
         }
@@ -204,6 +208,9 @@ pub(crate) struct WaylandClientState {
     gpu_context: BladeContext,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
     wl_pointer: Option<wl_pointer::WlPointer>,
+    /// Hyprshell patch: the pinch on that pointer, and its scale so far (1 when it began).
+    pinch: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
+    pinch_scale: f64,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
     data_device: Option<wl_data_device::WlDataDevice>,
@@ -566,6 +573,8 @@ impl WaylandClient {
             gpu_context,
             wl_seat: seat,
             wl_pointer: None,
+            pinch: None,
+            pinch_scale: 1.0,
             wl_keyboard: None,
             cursor_shape_device: None,
             data_device,
@@ -1265,6 +1274,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                 if let Some(wl_pointer) = &state.wl_pointer {
                     wl_pointer.release();
                 }
+                if let Some(p) = state.pinch.take() {
+                    p.destroy();
+                }
+                state.pinch = state.globals.pointer_gestures.as_ref().map(|g| g.get_pinch_gesture(&pointer, qh, ()));
 
                 state.wl_pointer = Some(pointer);
             }
@@ -2267,5 +2280,49 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()>
             }
             _ => {}
         }
+    }
+}
+
+impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClientStatePtr {
+    fn event(_: &mut Self, _: &zwp_pointer_gestures_v1::ZwpPointerGesturesV1, _: zwp_pointer_gestures_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+/// Hyprshell patch: a pinch goes to the window under the pointer as a scroll with Control and Function
+/// held (no key gives that pair on Linux, so it is told apart from a scroll with Control held), its
+/// vertical pixels 300 × ln(the change in scale): a window zooms by e^(pixels / 300).
+impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()> for WaylandClientStatePtr {
+    fn event(this: &mut Self, _: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, event: zwp_pointer_gesture_pinch_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        let phase = match event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => {
+                state.pinch_scale = 1.0;
+                return;
+            }
+            zwp_pointer_gesture_pinch_v1::Event::Update { scale, .. } => {
+                if scale <= 0.0 || state.pinch_scale <= 0.0 {
+                    return;
+                }
+                let dy = (scale / state.pinch_scale).ln() * 300.0;
+                state.pinch_scale = scale;
+                if dy.abs() < 1e-6 {
+                    return;
+                }
+                (TouchPhase::Moved, dy as f32)
+            }
+            zwp_pointer_gesture_pinch_v1::Event::End { .. } => (TouchPhase::Ended, 0.0),
+            _ => return,
+        };
+        let (Some(window), Some(at)) = (state.mouse_focused_window.clone(), state.mouse_location) else { return };
+        let mut modifiers = state.modifiers;
+        modifiers.control = true;
+        modifiers.function = true;
+        drop(state);
+        window.handle_input(PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(phase.1))),
+            modifiers,
+            touch_phase: phase.0,
+        }));
     }
 }
