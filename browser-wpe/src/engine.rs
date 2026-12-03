@@ -532,12 +532,17 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 return;
             }
             display.set_primary();
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = crate::home_var().unwrap_or_default();
             let data = format!("{home}/.local/share/hyprshell-browser-wpe/data");
             let cache = format!("{home}/.cache/hyprshell-browser-wpe");
             let _ = std::fs::create_dir_all(&data);
             let _ = std::fs::create_dir_all(&cache);
             let session = wk::NetworkSession::new(Some(&data), Some(&cache));
+            // Cookies kept on disk: without this WebKit holds them only while it runs, and every
+            // start was signed out of every site.
+            if let Some(cm) = session.cookie_manager() {
+                cm.set_persistent_storage(&format!("{data}/cookies.sqlite"), wk::CookiePersistentStorage::Sqlite);
+            }
             if let Some(m) = session.website_data_manager() {
                 m.set_favicons_enabled(true);
             }
@@ -976,7 +981,7 @@ fn media_ok() -> bool {
 static PDF_NEXT: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
 fn pdf_cache_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".cache/hyprshell/pdf")
 }
 
@@ -1020,7 +1025,7 @@ fn attach_downloads(session: &wk::NetworkSession, ev: UnboundedSender<Ev>, dls: 
         download.connect_decide_destination(|d, suggested| {
             let dir = {
                 let d = DOWNLOADS.read().unwrap().clone();
-                if d.is_empty() { format!("{}/Downloads", std::env::var("HOME").unwrap_or_default()) } else { d }
+                if d.is_empty() { format!("{}/Downloads", crate::home_var().unwrap_or_default()) } else { d }
             };
             let _ = std::fs::create_dir_all(&dir);
             let name = if suggested.is_empty() { "download".to_string() } else { suggested.replace('/', "_") };
