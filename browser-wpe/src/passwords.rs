@@ -53,7 +53,51 @@ pub fn parse(out: &str) -> Vec<Login> {
     logins
 }
 
+/// The logins with these attributes, asked of the Secret Service itself: each item read on its own, so
+/// one the keyring cannot give (a broken or vanished entry) is passed over instead of taking every
+/// other with it, as `secret-tool search` does. None when the service cannot be reached at all.
+fn dbus_search(extra: &[&str]) -> Option<Vec<Login>> {
+    use std::collections::HashMap;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+    const DEST: &str = "org.freedesktop.secrets";
+    const SVC: &str = "org.freedesktop.Secret.Service";
+    const ITEM: &str = "org.freedesktop.Secret.Item";
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let svc = zbus::blocking::Proxy::new(&conn, DEST, "/org/freedesktop/secrets", SVC).ok()?;
+    let mut attrs: HashMap<&str, &str> = HashMap::new();
+    attrs.insert("service", SERVICE);
+    for kv in extra.chunks(2) {
+        if let [k, v] = kv {
+            attrs.insert(k, v);
+        }
+    }
+    let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = svc.call("SearchItems", &(attrs,)).ok()?;
+    // Secrets handed over as they are ("plain"): on the session bus, to this process only.
+    let (_out, session): (OwnedValue, OwnedObjectPath) = svc.call("OpenSession", &("plain", Value::from(""))).ok()?;
+    let mut out = vec![];
+    for path in unlocked {
+        let Ok(item) = zbus::blocking::Proxy::new(&conn, DEST, path.as_str(), ITEM) else { continue };
+        let Ok(a) = item.get_property::<HashMap<String, String>>("Attributes") else { continue };
+        let Ok(secret) = item.call::<_, _, (OwnedObjectPath, Vec<u8>, Vec<u8>, String)>("GetSecret", &(&session,)) else { continue };
+        let Ok(password) = String::from_utf8(secret.2) else { continue };
+        let when = item.get_property::<u64>("Modified").unwrap_or(0);
+        let modified = glib::DateTime::from_unix_local(when as i64).ok().and_then(|d| d.format("%Y-%m-%d %H:%M:%S").ok()).map(|g| g.to_string()).unwrap_or_default();
+        let site = a.get("site").cloned().unwrap_or_default();
+        if site.is_empty() {
+            continue;
+        }
+        out.push(Login { site, user: a.get("user").cloned().unwrap_or_default(), password, modified });
+    }
+    if let Ok(s) = zbus::blocking::Proxy::new(&conn, DEST, session.as_str(), "org.freedesktop.Secret.Session") {
+        let _ = s.call::<_, _, ()>("Close", &());
+    }
+    Some(out)
+}
+
 fn search(extra: &[&str]) -> Vec<Login> {
+    if let Some(l) = dbus_search(extra) {
+        return l;
+    }
     // The tool prints an item's words on stdout and its attributes on stderr: both go through one pipe, in order.
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "exec secret-tool \"$@\" 2>&1", "sh", "search", "--all", "service", SERVICE]).args(extra).stdin(Stdio::null());
@@ -206,6 +250,16 @@ pub fn ask(password: Option<String>) -> Receiver<Gate> {
 
 #[cfg(test)]
 mod tests {
+    /// The real keyring, read-only: how many logins are listed (counts only).
+    #[test]
+    #[ignore]
+    fn probe_keyring() {
+        let all = super::all();
+        let empty = all.iter().filter(|l| l.password.is_empty()).count();
+        let dated = all.iter().filter(|l| !l.modified.is_empty()).count();
+        println!("PROBE listed={} empty_pw={} dated={}", all.len(), empty, dated);
+    }
+
     use super::*;
 
     #[test]
