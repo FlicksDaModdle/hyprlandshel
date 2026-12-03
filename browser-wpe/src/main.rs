@@ -3295,7 +3295,7 @@ impl Browser {
         let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-        let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
+        let bg = solid_tab_bg(&t, act, tint);
         let hid2 = hid.clone();
         let initial = label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let (off, lifted) = self.tab_offset(id);
@@ -3337,7 +3337,7 @@ impl Browser {
         let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
         let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
         let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-        let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
+        let bg = solid_tab_bg(&t, act, tint);
         let hid2 = hid.clone();
         let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
         let close_over = self.hov(&format!("x{id}"));
@@ -3936,7 +3936,7 @@ impl Browser {
             let over = self.hov(&hid) && !self.tab_drag.as_ref().is_some_and(|d| d.moved);
             let tint = self.springs.get(&format!("tt_{id}"), if over { 1.0 } else { 0.0 }, 120.0, 0.0) as f32;
             let act = self.springs.get(&format!("ta_{id}"), if active { 1.0 } else { 0.0 }, 190.0, 0.7) as f32;
-            let bg = if act * t.sel.a >= tint * t.hover.a { with_alpha(t.sel, t.sel.a * act.clamp(0.0, 1.0)) } else { with_alpha(t.hover, t.hover.a * tint) };
+            let bg = solid_tab_bg(&t, act, tint);
             let hid2 = hid.clone();
             let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
             let close_over = self.hov(&format!("x{id}"));
@@ -5758,6 +5758,20 @@ mod hypr_tests {
 
 /// A tab being dragged: the selected tab's colour laid over the popups' solid one, so what it
 /// passes over does not show through.
+/// A tab's own colour: solid (the wallpaper and its blur never show through a tab), the selected one's
+/// fading in as it is picked, a hovered one's as the pointer comes.
+fn solid_tab_bg(t: &Theme, act: f32, tint: f32) -> gpui::Rgba {
+    let on = |o: gpui::Rgba| {
+        let (b, a) = (t.dialog, o.a.clamp(0.0, 1.0));
+        gpui::Rgba { r: b.r * (1.0 - a) + o.r * a, g: b.g * (1.0 - a) + o.g * a, b: b.b * (1.0 - a) + o.b * a, a: 1.0 }
+    };
+    if act >= tint {
+        with_alpha(on(t.sel), act.clamp(0.0, 1.0))
+    } else {
+        with_alpha(on(t.hover), tint.clamp(0.0, 1.0))
+    }
+}
+
 fn lifted_bg(t: &Theme) -> gpui::Rgba {
     let (b, o) = (t.dialog, t.sel);
     let a = o.a.clamp(0.0, 1.0);

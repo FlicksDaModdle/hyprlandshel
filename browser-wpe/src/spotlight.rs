@@ -68,6 +68,8 @@ pub struct Spotlight {
     sel: usize,
     icons: HashMap<String, Option<Arc<RenderImage>>>,
     hovered: Option<usize>,
+    /// A row was run: the window is going (a second Enter does nothing).
+    ran: bool,
 }
 
 /// Open it, or put it away when it is open (the same shortcut does both).
@@ -108,7 +110,7 @@ pub fn toggle(cx: &mut App) {
             let t = theme;
             let input = cx.new(|cx| TextInput::new(cx, "Search or enter an address", t.ink, t.ink3, t.accent, 21.0));
             let view = cx.new(|cx| {
-                let mut s = Spotlight { input: input.clone(), focus: cx.focus_handle(), theme, snap, rows: vec![], sel: 0, icons: HashMap::new(), hovered: None };
+                let mut s = Spotlight { input: input.clone(), focus: cx.focus_handle(), theme, snap, rows: vec![], sel: 0, icons: HashMap::new(), hovered: None, ran: false };
                 s.refresh("");
                 cx.subscribe(&input, |s: &mut Spotlight, i, ev: &InputEvent, cx| match ev {
                     InputEvent::Change => {
@@ -197,6 +199,9 @@ impl Spotlight {
     /// The row picked: in the window last used, or a window of its own.
     fn run(&mut self, new_window: bool, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(self.sel).cloned() else { return };
+        if std::mem::replace(&mut self.ran, true) {
+            return;
+        }
         let w = OPEN.with(|o| o.borrow_mut().take());
         cx.defer(move |cx| {
             if let Some(w) = w {
@@ -224,6 +229,7 @@ impl Spotlight {
             "n" if k.modifiers.control => self.step(1, cx),
             "p" if k.modifiers.control => self.step(-1, cx),
             "enter" if k.modifiers.shift => self.run(true, cx),
+            "enter" => self.run(false, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -407,9 +413,12 @@ fn rows_for(s: &Snap, q: &str) -> Vec<Row> {
             }
         }
         // Recent pages: those that match, or with nothing typed the latest few.
-        let mut seen: HashSet<&str> = HashSet::new();
+        // One row a page: the same title on the same site is the same page (a search's address
+        // gains extras as it loads), and a page open in a tab is listed as the tab.
+        let key = |u: &str, t: &str| if t.is_empty() { u.to_string() } else { format!("{}\n{t}", web::split_uri(u).0) };
+        let mut seen: HashSet<String> = s.tabs.iter().filter(|t| !t.4).map(|t| key(&t.3, &t.2)).collect();
         let want = if ql.is_empty() { 3 } else { 5 };
-        for (u, title, _) in s.history.iter().filter(|(u, t, _)| !open.contains(u.as_str()) && !web::is_newtab(u) && hit(t, u)).filter(|h| seen.insert(h.0.as_str())).take(want) {
+        for (u, title, _) in s.history.iter().filter(|(u, t, _)| !open.contains(u.as_str()) && !web::is_newtab(u) && hit(t, u)).filter(|h| seen.insert(key(&h.0, &h.1))).take(want) {
             out.push(Row { label: if title.is_empty() { web::split_uri(u).0 } else { title.clone() }, sub: web::split_uri(u).0, uri: u.clone(), kind: Kind::History, act: Act::Go(u.clone()), private: false });
         }
     }
