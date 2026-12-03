@@ -324,6 +324,8 @@ pub enum Ev {
     Nav { id: u64, back: bool, forward: bool },
     /// A page opened a window of its own; it has this id.
     Popup { id: u64, opener: u64 },
+    /// A link clicked with Ctrl or the middle button (a tab behind this one), or Shift (a window).
+    OpenLink { opener: u64, url: String, window: bool },
     /// The pointer is over a link and/or somewhere text can be typed.
     Hover { id: u64, link: Option<String>, editable: bool, image: Option<String>, selection: bool },
     /// A form (not in a private tab) sent these: (field, value).
@@ -407,7 +409,7 @@ impl Ev {
         Some(match self {
             Dmabuf { id, .. } => *id,
             Frame(id) | Title(id, _) | Uri(id, _) | SelectClosed(id) | CloseRequest(id) | Fullscreen(id, _) | Crashed(id) => *id,
-            Popup { opener, .. } => *opener,
+            Popup { opener, .. } | OpenLink { opener, .. } => *opener,
             PdfReady { origin, .. } => *origin,
             Loading { id, .. } | Nav { id, .. } | Hover { id, .. } | Capture { id, .. } | CaptureFailed { id } | Audio { id, .. } | PwSeen { id, .. } | PwSubmit { id, .. }
             | Spelling { id, .. } | Media { id, .. } | Notify { id, .. } | Select { id, .. } | SiteInfo { id, .. } | SiteCookies { id, .. } | Reader { id, .. }
@@ -1550,6 +1552,24 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         let h = host.clone();
         view.connect_decide_policy(move |v, decision, kind| {
             use wpe_webkit::PolicyDecisionType as K;
+            // A link clicked with Ctrl or the middle button opens in a tab, with Shift in a window,
+            // as the browser does it (the page stays as it is).
+            if matches!(kind, K::NavigationAction | K::NewWindowAction) {
+                if let Some(mut act) = decision.downcast_ref::<wk::NavigationPolicyDecision>().and_then(|d| d.navigation_action()) {
+                    if act.navigation_type() == wk::NavigationType::LinkClicked {
+                        let m = act.modifiers();
+                        let ctrl = m & (wp::Modifiers::KEYBOARD_CONTROL.bits() | wp::Modifiers::KEYBOARD_META.bits()) != 0;
+                        let shift = m & wp::Modifiers::KEYBOARD_SHIFT.bits() != 0;
+                        let middle = act.mouse_button() == 2;
+                        let uri = act.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+                        if (ctrl || shift || middle) && !uri.is_empty() && !uri.starts_with("javascript:") {
+                            decision.ignore();
+                            let _ = h.ev.unbounded_send(Ev::OpenLink { opener: id, url: uri, window: shift && !ctrl && !middle });
+                            return true;
+                        }
+                    }
+                }
+            }
             // A page opened with tracking tags on its address opens without them (plain GETs only:
             // a form's POST is left as it is).
             if kind == K::NavigationAction && h.prefs.borrow().strip_tracking {

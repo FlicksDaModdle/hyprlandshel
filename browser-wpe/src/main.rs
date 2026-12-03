@@ -374,6 +374,9 @@ struct Browser {
     keymap: keys::Keymap,
     /// Settings is waiting for the next key press, to give it to this action.
     capture: Option<&'static str>,
+    /// Tabs opened behind the one in view (Ctrl+click), in order: the next goes after them. Forgotten
+    /// when another tab is picked.
+    behind: Vec<u64>,
     downloads: Vec<downloads::Dl>,
     dl_open: bool,
     dlp_open: bool,
@@ -627,6 +630,7 @@ impl Browser {
             dock_drag: false,
             keymap: keys::Keymap::load(),
             capture: None,
+            behind: vec![],
             downloads: downloads::load(),
             dl_open: false,
             dlp_open: false,
@@ -1434,6 +1438,35 @@ impl Browser {
         self.new_tab_in(url, true, cx);
     }
 
+    /// A link opened with Ctrl or the middle button: a tab just after `after` (and after the others
+    /// opened from it so far, in the order they were opened), in its group; the one in view stays.
+    pub fn open_behind(&mut self, url: String, private: bool, after: u64, cx: &mut Context<Self>) {
+        let keep = self.current;
+        let chain = std::mem::take(&mut self.behind);
+        self.new_tab_in(Some(url), private, cx);
+        let new = self.current;
+        let group = self.tabs.iter().find(|t| t.id == after).and_then(|t| t.group);
+        if let Some(ni) = self.tabs.iter().position(|t| t.id == new) {
+            let mut t = self.tabs.remove(ni);
+            t.group = group;
+            let at = self.tabs.iter().position(|t| t.id == after).map(|i| i + 1).unwrap_or(self.tabs.len());
+            // Past the ones already opened from it (they follow it, not yet looked at).
+            let mut at = at;
+            while self.tabs.get(at).is_some_and(|x| chain.contains(&x.id)) {
+                at += 1;
+            }
+            self.tabs.insert(at.min(self.tabs.len()), t);
+        }
+        if keep != 0 && keep != new {
+            self.select(keep, cx);
+        }
+        self.behind = chain;
+        self.behind.retain(|x| self.tabs.iter().any(|t| t.id == *x));
+        self.behind.push(new);
+        self.save();
+        cx.notify();
+    }
+
     fn new_tab_in(&mut self, url: Option<String>, private: bool, cx: &mut Context<Self>) {
         // A bookmarklet has no page of its own: it runs on the one in view.
         if let Some(u) = url.as_ref().filter(|u| u.starts_with("javascript:")) {
@@ -1467,6 +1500,9 @@ impl Browser {
 
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
         self.stop_scroll();
+        if id != self.current {
+            self.behind.clear();
+        }
         self.eng_menu = false;
         self.wake(id);
         let old = self.current;
@@ -1925,6 +1961,14 @@ impl Browser {
                 self.dialog_input.update(cx, |i, cx| i.set_text(&default_text, cx));
                 self.dialog = Some(DialogState { id, kind, message });
                 self.want_dialog = true;
+            }
+            Ev::OpenLink { opener, url, window } => {
+                let private = self.tabs.iter().any(|t| t.id == opener && t.private);
+                if window {
+                    cx.defer(move |cx| windows::open(windows::Init::Fresh(vec![url], private), cx));
+                } else {
+                    self.open_behind(url, private, opener, cx);
+                }
             }
             Ev::Popup { id, .. } => {
                 self.tabs.push(Tab { private: false, internal: false, pdf: false, page: 0, audio: false, muted: false, id, pinned: false, crashed: false, lazy: false, image_uri: None, selection: false, title: String::new(), uri: String::new(), loading: true, progress: 0.0, back: false, fwd: false, image: None, link: None, editable: false, zoom: 1.0, sent: Rc::new(Cell::new((0, 0, 0))), seen: std::time::Instant::now(), group: None, blocked: vec![] });
@@ -2723,6 +2767,21 @@ impl Browser {
                 .child(icons::icon(if muted { "volumeX" } else { "volume" }, size, if muted { t.ink3 } else { t.ink2 }, t.accent, false, false))
                 .into_any_element(),
         )
+    }
+
+    /// A link or bookmark clicked: Ctrl (or Super) opens it in a tab behind this one, Shift in a new
+    /// window, a plain click here.
+    fn open_with(&mut self, u: String, m: &gpui::Modifiers, cx: &mut Context<Self>) {
+        if u.starts_with("javascript:") || !(m.control || m.platform || m.shift) {
+            return self.go_current(u, cx);
+        }
+        let private = self.tabs.iter().any(|t| t.id == self.current && t.private);
+        if m.control || m.platform {
+            let after = self.current;
+            self.open_behind(u, private, after, cx);
+        } else {
+            cx.defer(move |cx| windows::open(windows::Init::Fresh(vec![u], private), cx));
+        }
     }
 
     fn go_current(&mut self, u: String, cx: &mut Context<Self>) {
@@ -3783,8 +3842,8 @@ impl Browser {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| b.go_current(u1.clone(), cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
+                    .on_click(cx.listener(move |b, e: &ClickEvent, _w, cx| b.open_with(u1.clone(), &e.modifiers(), cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| { let after = b.current; b.open_behind(u2.clone(), false, after, cx) }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
                         b.editing = false; b.bk_menu = Some((u3.clone(), e.position));
                         cx.notify();
@@ -3829,14 +3888,14 @@ impl Browser {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                    .on_click(cx.listener(move |b, e: &ClickEvent, _w, cx| {
                         let id = b.current;
                         if b.tabs.iter().any(|x| x.id == id) {
-                            b.go_current(u1.clone(), cx);
+                            b.open_with(u1.clone(), &e.modifiers(), cx);
                         }
                         cx.notify();
                     }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| b.new_tab(Some(u2.clone()), cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _e: &MouseDownEvent, _w, cx| { let after = b.current; b.open_behind(u2.clone(), false, after, cx) }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _w, cx| {
                         b.editing = false; b.bk_menu = Some((u3.clone(), e.position));
                         cx.stop_propagation();
