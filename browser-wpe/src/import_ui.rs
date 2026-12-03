@@ -253,11 +253,14 @@ impl Browser {
                 }
                 crate::passwords_ui::store_never(&self.pw_never);
             }
-            let bad = data.unreadable_passwords + pw_failed;
             if data.needs_primary {
                 s += if self.imp.as_ref().is_some_and(|st| st.needs_primary) { " (the primary password was wrong)" } else { " (they need its primary password: type it above, then import again)" };
-            } else if bad > 0 {
-                s += &format!(" ({bad} couldn't be read)");
+            } else if data.unreadable_passwords > 0 {
+                s += &format!(" ({} couldn't be read)", data.unreadable_passwords);
+            }
+            if pw_failed > 0 {
+                // Read, but the keyring would not take them (locked, or its file unwritable).
+                s += &format!(" ({pw_failed} couldn't be saved: your login keyring refused them; is it unlocked?)");
             }
             said.push(s);
         }

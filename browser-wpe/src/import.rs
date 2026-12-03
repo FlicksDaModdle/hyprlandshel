@@ -144,6 +144,10 @@ const FIREFOX: &[(&str, &[&str])] = &[
     ("Zen", &[".zen", ".var/app/app.zen_browser.zen/.zen"]),
 ];
 
+/// Firefox-family browsers that keep one profile in a folder of their own (no profiles.ini): the
+/// shell's Firefox (hyprshell-browser) among them.
+const FIREFOX_SINGLE: &[(&str, &str)] = &[("Hyprshell Browser", ".local/share/hyprshell-browser/profile")];
+
 /// The other browsers' profiles on this computer.
 pub fn find() -> Vec<Source> {
     find_in(&home())
@@ -181,6 +185,12 @@ pub fn find_in(home: &Path) -> Vec<Source> {
         let many = found.len() > 1;
         for (profile, dir) in found {
             out.push(Source { browser: name.to_string(), profile: if many { profile } else { String::new() }, dir, kind: Kind::Firefox, app: "", label_start: "" });
+        }
+    }
+    for (name, d) in FIREFOX_SINGLE {
+        let dir = home.join(d);
+        if dir.join("places.sqlite").exists() && seen.insert(dir.canonicalize().unwrap_or(dir.clone())) {
+            out.push(Source { browser: name.to_string(), profile: String::new(), dir, kind: Kind::Firefox, app: "", label_start: "" });
         }
     }
     out
@@ -1102,6 +1112,12 @@ mod tests {
             let primary = std::env::var("IMPORT_TEST_PRIMARY").ok();
             let d = read(&s, all, primary.as_deref());
             println!("  read: bookmarks={} history={} logins={} never={} forms={} cookies={} unreadable_pw={} unreadable_ck={} needs_primary={}", d.bookmarks.len(), d.history.len(), d.logins.len(), d.never.len(), d.forms.len(), d.cookies.len(), d.unreadable_passwords, d.unreadable_cookies, d.needs_primary);
+            // What the keyring would refuse (counts only).
+            let empty_site = d.logins.iter().filter(|l| l.site.is_empty()).count();
+            let empty_pw = d.logins.iter().filter(|l| l.password.is_empty()).count();
+            let newline = d.logins.iter().filter(|l| l.password.contains('\n')).count();
+            let site_scheme = d.logins.iter().filter(|l| l.site.contains("://")).count();
+            println!("  logins: empty_site={empty_site} empty_pw={empty_pw} newline={newline} site_has_scheme={site_scheme}");
             if show {
                 for b in &d.bookmarks { println!("    BM {:?} {:?} {}", b.folder, b.title, b.url); }
                 for x in &d.history { println!("    H {} {:?} {}", x.0, x.1, x.2); }
