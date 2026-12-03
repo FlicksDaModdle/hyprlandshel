@@ -347,20 +347,30 @@ impl Browser {
         let searching = !self.s_q.is_empty();
         let mut tabs = div().flex().p(px(3.0)).rounded(px(17.0)).bg(t.hover).gap(px(2.0));
         // (Blocking came later: its number is the last, its place is after Privacy.)
-        for (i, label) in [(0usize, "General"), (1, "Appearance"), (2, "Privacy & data"), (6, "Blocking"), (3, "Websites"), (4, "Shortcuts"), (5, "Advanced")] {
+        const ORDER: [(usize, &str); 7] = [(0, "General"), (1, "Appearance"), (2, "Privacy & data"), (6, "Blocking"), (3, "Websites"), (4, "Shortcuts"), (5, "Advanced")];
+        let pos_of = |p: usize| ORDER.iter().position(|(i, _)| *i == p).unwrap_or(0) as f64;
+        for (i, label) in ORDER {
             let on = self.s_page as usize == i;
+            // The picked one's colour comes in as the last one's goes.
+            let lit = self.springs.get(&format!("s_pg_on{i}"), if on { 1.0 } else { 0.0 }, 160.0, 0.0) as f32;
             let hid: SharedString = format!("s_page{i}").into();
             let hid2 = hid.clone();
             let over = self.hov(&hid);
             tabs = tabs.child(
                 div().id(hid).h(px(28.0)).px(px(16.0)).rounded_full().flex().items_center().cursor(CursorStyle::PointingHand)
-                    .bg(if on { t.accent } else if over { t.sel } else { gpui::rgba(0) })
-                    .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if on { t.on_accent } else { t.ink })
+                    .bg(if lit > 0.02 { crate::with_alpha(t.accent, lit) } else if over { t.sel } else { gpui::rgba(0) })
+                    .text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if lit > 0.5 { t.on_accent } else { t.ink })
                     .on_hover(cx.listener(move |b, h: &bool, _w, cx| {
                         if *h { b.hovered = Some(hid2.to_string()) } else if b.hovered.as_deref() == Some(hid2.as_ref()) { b.hovered = None }
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |b, _e: &ClickEvent, _w, cx| {
+                        if b.s_page as usize != i {
+                            // The new page comes in from the side it is on, from where it was.
+                            let dir = if pos_of(i) > pos_of(b.s_page as usize) { 1.0 } else { -1.0 };
+                            b.springs.snap("s_pg_dir", dir);
+                            b.springs.snap("s_pg_in", 0.0);
+                        }
                         b.s_page = i as u8;
                         if i == 2 {
                             b.engine.send(Cmd::ListSiteData);
@@ -661,7 +671,9 @@ impl Browser {
         self.s_q = q.clone();
         self.s_hits.set(0);
         self.s_shown.set(0);
-        let page = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(self.settings_header(cx));
+        let header = self.settings_header(cx);
+        let outer = div().w_full().max_w(px(760.0)).flex().flex_col().gap(px(22.0)).px(px(28.0)).py(px(24.0)).child(header);
+        let page = div().w_full().flex().flex_col().gap(px(22.0));
         let mut page = if !q.is_empty() {
             let p = self.general_body(page, cx);
             let p = self.privacy_body(p, cx);
@@ -678,6 +690,10 @@ impl Browser {
         if !q.is_empty() && self.s_shown.get() == 0 {
             page = page.child(div().py(px(40.0)).flex().justify_center().text_size(px(13.0)).text_color(t.ink3).child("No setting matches."));
         }
+        // A page picked: it slides in a little from its side and fades up.
+        let inn = if self.springs.value("s_pg_dir") == 0.0 { 1.0 } else { self.springs.get("s_pg_in", 1.0, 260.0, 0.85) as f32 };
+        let dir = self.springs.value("s_pg_dir") as f32;
+        let page = outer.child(page.relative().left(px((1.0 - inn) * 28.0 * dir)).opacity(crate::quick(inn)));
         let v = self.springs.enter("e:settings", 200.0, 0.65) as f32;
         div().id("settings_pane").absolute().top(px((1.0 - v) * 24.0)).left_0().size_full().bg(t.ground).opacity(crate::quick(v)).overflow_y_scroll().occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|b, _e: &MouseDownEvent, _w, cx| {
