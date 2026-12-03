@@ -76,8 +76,21 @@ fn read(c: &Connection) -> Media {
         .map(|n| n.into_iter().map(|x| x.to_string()).filter(|x| x.starts_with("org.mpris.MediaPlayer2.")).collect())
         .unwrap_or_default();
     let status = |b: &str| prop(c, b, "PlaybackStatus").and_then(|v| String::try_from(v).ok()).unwrap_or_default();
-    let pick = names.iter().find(|b| status(b) == "Playing").or_else(|| names.iter().find(|b| status(b) == "Paused"));
+    // One playing; else the one that played last, if it is paused now (not whichever the bus
+    // happens to list first, when, say, a song and a video are both paused).
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let last = LAST.lock().map(|l| l.clone()).unwrap_or_default();
+    let pick = names
+        .iter()
+        .find(|b| status(b) == "Playing")
+        .or_else(|| names.iter().find(|b| **b == last && status(b) == "Paused"))
+        .or_else(|| names.iter().find(|b| status(b) == "Paused"));
     let Some(bus) = pick else { return Media::default() };
+    if status(bus) == "Playing" {
+        if let Ok(mut l) = LAST.lock() {
+            bus.clone_into(&mut l);
+        }
+    }
     let mut m = Media { available: true, playing: status(bus) == "Playing", bus: bus.to_string(), ..Default::default() };
     if let Some(md) = prop(c, bus, "Metadata").and_then(|v| std::collections::HashMap::<String, OwnedValue>::try_from(v).ok()) {
         let s = |k: &str| md.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
