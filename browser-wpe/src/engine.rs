@@ -71,6 +71,8 @@ impl Drop for UlSignal {
 }
 
 pub enum Cmd {
+    /// Put the tab to sleep: its view is let go, its history kept (`force`: the person asked).
+    Sleep { id: u64, force: bool },
     /// Translate the tab's page between these languages (the packs are here).
     Translate { id: u64, from: String, to: String },
     /// Put the tab's page back as it was.
@@ -319,6 +321,9 @@ pub struct SelectItem {
 }
 
 pub enum Ev {
+    /// The tab sleeps now; or it stays awake, being busy.
+    Slept { id: u64, title: String, uri: String },
+    Stayed { id: u64, asked: bool },
     /// How far translating the tab's page has got (batches of text), or what went wrong.
     Translated { id: u64, done: u32, total: u32, error: Option<String> },
     /// The language the page says it is in (may be ''), and some of its text to tell by.
@@ -454,6 +459,8 @@ struct Tab {
     view: wk::WebView,
     wpe: wp::View,
     toplevel: Option<wp::Toplevel>,
+    /// Tabs that share a web process (a page and the windows it opened) have the same one.
+    family: u64,
 }
 
 impl Host {
@@ -478,6 +485,7 @@ impl Host {
 }
 
 struct Host {
+    asleep: RefCell<HashMap<u64, sleep_engine::Asleep>>,
     tr: RefCell<translate_engine::TrState>,
     display: wp::Display,
     session: wk::NetworkSession,
@@ -576,7 +584,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 let ns = note_sites.clone();
                 context.connect_initialize_notification_permissions(move |c| set_note_sites(c, &ns.borrow()));
             }
-            let host = Rc::new(Host { tr: RefCell::new(Default::default()), private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), scriptlets: RefCell::new(vec![]), spare: RefCell::new(None), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
+            let host = Rc::new(Host { asleep: RefCell::new(HashMap::new()), tr: RefCell::new(Default::default()), private_session: RefCell::new(None), dl_counter, ucm: wk::UserContentManager::new(), filters: wk::UserContentFilterStore::new(&format!("{data}/filters")), insp_css: RefCell::new(String::new()), insp_ucms: RefCell::new(HashMap::new()), downloads: dls, display, session, tabs: RefCell::new(HashMap::new()), ev: ev_tx, slots: slots2, next_popup: RefCell::new(1 << 40), interactive: std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(10)), menus: RefCell::new(HashMap::new()), spell_menus: RefCell::new(HashMap::new()), scriptlets: RefCell::new(vec![]), spare: RefCell::new(None), dialogs: RefCell::new(HashMap::new()), permissions: RefCell::new(HashMap::new()), notes: RefCell::new(HashMap::new()), note_counter: std::cell::Cell::new(0), http_ok: RefCell::new(Default::default()), upgraded: RefCell::new(HashMap::new()), note_sites: note_sites.clone(), prefs: RefCell::new(EnginePrefs::default()), context, theme: RefCell::new(("#201e1d".into(), "#f8f4f4".into(), "#8a8686".into(), "#ff563c".into())) });
             // Login forms: a script in a world of its own, and where its messages arrive.
             {
                 let ucm = host.ucm.clone();
@@ -688,6 +696,7 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 });
             }
             translate_engine::register(&host);
+            host.ucm.add_script(&wk::UserScript::for_world(sleep_engine::TYPED, wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, "hs-sleep", &[], &[]));
             // The first tab's web process starts now, while the window is still being made.
             make_spare(&host);
             let h = host.clone();
@@ -1077,6 +1086,20 @@ fn attach_downloads(session: &wk::NetworkSession, ev: UnboundedSender<Ev>, dls: 
         });
     });
 
+}
+
+/// The tab's web process ends with it, and its memory is free at once (WebKit would keep it by for
+/// another page), unless a window it opened, or its opener, lives in it too.
+fn end_process(host: &Rc<Host>, id: u64) {
+    let view = {
+        let tabs = host.tabs.borrow();
+        let Some(t) = tabs.get(&id) else { return };
+        if tabs.iter().any(|(k, o)| *k != id && o.family == t.family) {
+            return;
+        }
+        t.view.clone()
+    };
+    view.terminate_web_process();
 }
 
 fn tab_view(host: &Rc<Host>, related: Option<&wk::WebView>, ucm: Option<&wk::UserContentManager>, session: &wk::NetworkSession) -> wk::WebView {
@@ -1723,7 +1746,11 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             true
         });
         let tx = send(host);
-        view.connect_web_process_terminated(move |_v, _reason| {
+        view.connect_web_process_terminated(move |_v, reason| {
+            // (Ended by us, as the tab is put to sleep or closed.)
+            if reason == wk::WebProcessTerminationReason::TerminatedByApi {
+                return;
+            }
             let _ = tx.unbounded_send(Ev::Crashed(id));
         });
         let tx = send(host);
@@ -1752,13 +1779,14 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
             let session = if private { h.private() } else { h.session.clone() };
             let new = tab_view(&h, Some(wv), Some(&hu), &session);
             h.slots.lock().unwrap().insert(pid, Arc::new(Mutex::new(None)));
-            let tab = wire(&h, pid, &new, private);
+            let mut tab = wire(&h, pid, &new, private);
+            tab.family = h.tabs.borrow().get(&id).map(|t| t.family).unwrap_or(pid);
             h.tabs.borrow_mut().insert(pid, tab);
             let _ = h.ev.unbounded_send(Ev::Popup { id: pid, opener: id });
             new
         });
     }
-    Tab { private, view: view.clone(), wpe, toplevel }
+    Tab { private, view: view.clone(), wpe, toplevel, family: id }
 }
 
 fn handle(host: &Rc<Host>, c: Cmd) {
@@ -1767,7 +1795,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
             Cmd::Forms(_) => "Forms", Cmd::AddCookies(_) => "AddCookies", Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard(_) => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -1805,12 +1833,19 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             t.wpe.focus_in();
             tl("engine view made");
             host.tabs.borrow_mut().insert(id, t);
+            // A tab that slept comes back with its history; any other loads its address.
+            if sleep_engine::revive(host, id, &view) {
+                return;
+            }
             match url {
                 Some(u) => view.load_uri(&upgrade_for(host, id, &u)),
                 None => view.load_html("<body style='background:#201e1d'></body>", None),
             }
         }
+        Cmd::Sleep { id, force } => sleep_engine::sleep(host, id, force),
         Cmd::Close(id) => {
+            end_process(host, id);
+            host.asleep.borrow_mut().remove(&id);
             host.insp_ucms.borrow_mut().remove(&id);
             host.tabs.borrow_mut().remove(&id);
             host.slots.lock().unwrap().remove(&id);
@@ -2666,6 +2701,9 @@ pub fn strip_tracking(url: &str) -> String {
 
 #[path = "translate_engine.rs"]
 mod translate_engine;
+
+#[path = "sleep_engine.rs"]
+mod sleep_engine;
 
 #[cfg(test)]
 mod tracking_tests {

@@ -937,9 +937,10 @@ impl Browser {
 
         // General.
         let start = self.s_choice("g_start", &pills(&["Last session", "Home page", "New tab"], p.on_start as usize), cx, |p, i| p.on_start = i as u8);
-        const SLEEP: [u32; 5] = [0, 15, 30, 60, 120];
-        let cur_sleep = SLEEP.iter().position(|m| *m == p.sleep_after).unwrap_or(2);
-        let sleep = self.s_choice("g_sleep", &pills(&["Never", "After 15 minutes", "After 30 minutes", "After an hour", "After two hours"], cur_sleep), cx, |p, i| p.sleep_after = SLEEP[i]);
+        const SLEEP: [u32; 6] = [0, 5, 15, 30, 60, 120];
+        let cur_sleep = SLEEP.iter().position(|m| *m == p.sleep_after).unwrap_or(3);
+        let sleep = self.s_choice("g_sleep", &pills(&["Never", "After 5 minutes", "After 15 minutes", "After 30 minutes", "After an hour", "After two hours"], cur_sleep), cx, |p, i| p.sleep_after = SLEEP[i]);
+        let pressure = self.s_switch("sleep_pressure", p.sleep_pressure, cx, |p, on| p.sleep_pressure = on);
         let newtab = self.s_choice("g_newtab", &pills(&["Start page", "Home page", "Blank"], p.new_tab as usize), cx, |p, i| p.new_tab = i as u8);
         let layout = self.layout;
         let lay = {
@@ -960,7 +961,8 @@ impl Browser {
         if self.s_show(0) { page = page.child(self.s_section("General", vec![
             self.s_row("When the browser opens", "", start),
             self.s_row("New tabs open with", "", newtab),
-            self.s_row("Put unused tabs to sleep", "A tab you haven't looked at stops running and frees its memory; it loads again when you go back to it. Never pinned tabs, ones playing sound, or private ones", sleep),
+            self.s_row("Put unused tabs to sleep", "A tab you haven't looked at stops running and frees its memory; it comes back, with its history, when you return. Pinned and private tabs, and pages with a form filled in, something playing or a call, stay awake", sleep),
+            self.s_row("Sleep sooner when memory is short", "With little memory free, the tabs longest unseen go first (when sleeping is on)", pressure),
             self.s_row("Home page", "Used by the choices above; an address", self.s_field(&self.s_home)),
             self.s_row("Downloads go to", &format!("Empty is {}", Prefs::default().downloads_dir()), self.s_field(&self.s_dir)),
         ])); }
@@ -969,6 +971,18 @@ impl Browser {
             page = page.child(imp);
         }
 
+        if self.s_show(0) && !p.awake_sites.is_empty() {
+            let mut rows = vec![];
+            for site in p.awake_sites.clone() {
+                let s = site.clone();
+                let pill = self.s_pill(format!("awake_{site}"), "Remove", cx, move |b, cx| {
+                    let s = s.clone();
+                    b.set_prefs(move |p| p.awake_sites.retain(|x| *x != s), cx);
+                });
+                rows.push(self.s_row(&site, "Its tabs never sleep", pill));
+            }
+            page = page.child(self.s_section("Always awake", rows));
+        }
         if self.s_show(0) {
             let tr = self.translation_section(cx);
             page = page.child(tr);

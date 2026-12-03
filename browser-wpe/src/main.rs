@@ -36,6 +36,7 @@ mod menuhost;
 mod multiselect;
 mod translate;
 mod translate_ui;
+mod sleep;
 mod face;
 mod toolbar_ui;
 mod windows;
@@ -476,6 +477,8 @@ struct Browser {
     pub(crate) picked: Vec<u64>,
     /// A private window: every tab in it is private, nothing of it is kept, and it looks it.
     pub(crate) private_win: bool,
+    /// When free memory was last looked at, for putting tabs to sleep sooner.
+    pub(crate) pressure_at: Option<std::time::Instant>,
     /// Translating: each tab's languages and how far it has got; the panel; a language list open
     /// in it (true: the one to translate into); language packs being fetched.
     pub(crate) tr: HashMap<u64, translate_ui::TrTab>,
@@ -832,6 +835,7 @@ impl Browser {
             tb_menu: None,
             picked: vec![],
             private_win: false,
+            pressure_at: None,
             tr: HashMap::new(),
             tr_open: false,
             tr_pick: None,
@@ -1430,7 +1434,7 @@ impl Browser {
             downloads::save(&self.downloads);
         }
         for t in &self.tabs {
-            if !t.lazy && !t.internal {
+            if !t.internal {
                 self.engine.send(Cmd::Close(t.id));
             }
         }
@@ -2074,6 +2078,8 @@ impl Browser {
                 }
             }
             Ev::Picked { id, selector } => self.picked(id, selector, cx),
+            Ev::Slept { id, title, uri } => self.slept(id, title, uri, cx),
+            Ev::Stayed { asked, .. } => self.stayed(asked, cx),
             Ev::PageLang { id, lang, sample } => self.tr_page_lang(id, lang, sample, cx),
             Ev::Translated { id, done, total, error } => self.tr_progress(id, done, total, error, cx),
             Ev::Cursor { id, name } => {
@@ -4876,6 +4882,20 @@ impl Browser {
                         rows.push((format!("Add to “{label}”"), Box::new(move |b, cx| b.add_to_group(id, g.id, cx))));
                     }
                 }
+            }
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            if self.can_sleep(id, true) {
+                rows.push(("Put to sleep".into(), Box::new(move |b, cx| b.sleep_now(vec![id], cx))));
+            }
+            if self.tabs.iter().any(|t| t.id != id && self.can_sleep(t.id, false)) {
+                rows.push(("Put other tabs to sleep".into(), Box::new(move |b, cx| {
+                    let ids = b.tabs.iter().filter(|t| t.id != id && b.can_sleep(t.id, false)).map(|t| t.id).collect();
+                    b.sleep_now(ids, cx);
+                })));
+            }
+            if let Some(s) = self.tabs.iter().find(|x| x.id == id && x.uri.starts_with("http") && !x.private).map(|x| sleep::site(&x.uri)) {
+                let label = if self.prefs.awake_sites.contains(&s) { format!("Let {s} sleep") } else { format!("Never put {s} to sleep") };
+                rows.push((label, Box::new(move |b, cx| b.toggle_awake_site(id, cx))));
             }
             rows.push(("-".into(), Box::new(|_b, _cx| {})));
             rows.extend::<Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>>(vec![

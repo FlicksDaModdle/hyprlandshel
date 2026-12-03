@@ -34,6 +34,9 @@ pub struct Prefs {
     pub on_start: u8,
     /// Tabs not looked at for this many minutes are put to sleep (0: never).
     pub sleep_after: u32,
+    /// Short of memory, tabs sleep sooner; and the sites whose tabs never sleep.
+    pub sleep_pressure: bool,
+    pub awake_sites: Vec<String>,
     pub downloads: String,
     /// 0 follow the system, 1 light, 2 dark
     pub page_theme: u8,
@@ -144,6 +147,8 @@ impl Default for Prefs {
             new_tab: 0,
             on_start: 0,
             sleep_after: 30,
+            sleep_pressure: true,
+            awake_sites: vec![],
             downloads: String::new(),
             page_theme: 0,
             zoom: 100,
@@ -229,6 +234,8 @@ impl Prefs {
             new_tab: n("newTab", 0).min(2) as u8,
             on_start: n("onStart", 0).min(2) as u8,
             sleep_after: n("sleepAfter", 30).min(24 * 60) as u32,
+            sleep_pressure: b("sleepPressure", d.sleep_pressure),
+            awake_sites: v["awakeSites"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             downloads: s("downloads", ""),
             page_theme: n("pageTheme", 0).min(2) as u8,
             zoom: n("zoom", 100).clamp(50, 300) as u32,
@@ -312,6 +319,8 @@ impl Prefs {
         v["neutral"] = json!(self.neutral);
         v["fullAddress"] = json!(self.full_address);
         v["trTo"] = json!(self.tr_to);
+        v["sleepPressure"] = json!(self.sleep_pressure);
+        v["awakeSites"] = json!(self.awake_sites);
         v["trOffer"] = json!(self.tr_offer);
         v["trAlways"] = json!(self.tr_always);
         v["trNever"] = json!(self.tr_never);

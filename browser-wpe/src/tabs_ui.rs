@@ -66,33 +66,6 @@ impl Browser {
         self.say(&match n { 0 => "No duplicate tabs".to_string(), 1 => "1 duplicate tab closed".to_string(), n => format!("{n} duplicate tabs closed") }, cx);
     }
 
-    /// Once a second: tabs out of sight for longer than Settings says are put to sleep. Not the one
-    /// in view, a pinned one, one playing sound, a private one (it would lose what it holds), one
-    /// still loading, or one of the browser's own pages.
-    pub fn sleep_tick(&mut self, cx: &mut Context<Self>) {
-        let after = self.prefs.sleep_after;
-        if after == 0 {
-            return;
-        }
-        let limit = Duration::from_secs(after as u64 * 60);
-        let cur = self.current;
-        let docked = self.dock.as_ref().map(|d| d.id);
-        let mut slept = false;
-        for t in self.tabs.iter_mut() {
-            if t.id == cur || t.lazy || t.pinned || t.audio || t.private || t.internal || t.loading || t.crashed || Some(t.id) == docked || t.seen.elapsed() < limit {
-                continue;
-            }
-            self.engine.send(Cmd::Close(t.id));
-            t.lazy = true;
-            t.back = false;
-            t.fwd = false;
-            slept = true;
-        }
-        if slept {
-            cx.notify();
-        }
-    }
-
     pub fn overview_view(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let q = self.ov_search.read(cx).text().trim().to_lowercase();

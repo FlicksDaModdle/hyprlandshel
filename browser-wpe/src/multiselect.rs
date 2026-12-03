@@ -105,6 +105,8 @@ impl Browser {
             }
         })));
         let v = ids.clone();
+        rows.push((format!("Put {n} tabs to sleep"), Box::new(move |b, cx| b.sleep_now(v.clone(), cx))));
+        let v = ids.clone();
         rows.push((format!("Bookmark {n} tabs"), Box::new(move |b, cx| {
             let mut added = 0;
             for id in &v {
