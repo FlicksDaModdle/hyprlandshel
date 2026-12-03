@@ -32,6 +32,7 @@ mod sites;
 mod web;
 mod hyprbind;
 mod spotlight;
+mod menuhost;
 mod windows;
 mod pip;
 mod dragcard;
@@ -352,7 +353,7 @@ struct Browser {
     scroll: Scroll,
     pub site_data: Option<Vec<(String, String, u64)>>,
     /// When a menu's backdrop last closed one: the click that follows must not open it again.
-    scrim_closed: std::time::Instant,
+    pub(crate) scrim_closed: std::time::Instant,
     want_find: bool,
     want_open_palette: bool,
     want_history_focus: bool,
@@ -388,6 +389,20 @@ struct Browser {
     bar_menu: Option<gpui::Point<Pixels>>,
     /// The tab strip's menu (a right click between the tabs, or under them in the sidebar).
     strip_menu: Option<gpui::Point<Pixels>>,
+    /// The menus' coming and going: as last drawn, since when open, one fading out (as it was, from
+    /// when), how far in this frame; drawn on a layer over the screen (its window, whether the
+    /// compositor has layers, where this window is on the screen and for which menu).
+    menu_last: MenuState,
+    menu_open_at: std::time::Instant,
+    menu_fade: Option<(MenuState, std::time::Instant)>,
+    menu_v: f32,
+    pub(crate) menu_host: Option<gpui::AnyWindowHandle>,
+    pub(crate) menu_host_opening: bool,
+    pub(crate) layer_menus: Option<bool>,
+    pub(crate) menu_origin: Option<(f32, f32)>,
+    menu_origin_for: MenuState,
+    pub(crate) win_w: f32,
+    menu_was_active: bool,
     pdfs: HashMap<u64, pdf::PdfView>,
     pw_until: Option<std::time::Instant>,
     pw_pop: Option<passwords_ui::PwPop>,
@@ -723,6 +738,17 @@ impl Browser {
             dl_search,
             bookmarks: bookmarks::Bookmarks::load(),
             bk_menu: None,
+            menu_last: MenuState::default(),
+            menu_open_at: std::time::Instant::now(),
+            menu_fade: None,
+            menu_v: 1.0,
+            menu_host: None,
+            menu_host_opening: false,
+            layer_menus: None,
+            menu_origin: None,
+            menu_origin_for: MenuState::default(),
+            win_w: 0.0,
+            menu_was_active: false,
             bar_menu: None,
             strip_menu: None,
             pdfs: HashMap::new(),
@@ -4340,9 +4366,10 @@ impl Browser {
     }
 
     /// The main menu, under the hamburger: what Safari's menus hold that this browser can do, shortcuts at the right.
-    fn hamburger(&mut self, ww: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn hamburger(&mut self, sp: Space, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let v = self.springs.enter("e:hamburger", 200.0, 0.65) as f32;
+        let ww = sp.bw;
+        let v = self.menu_v;
         let side = self.layout == Layout::Side;
         let zoom = self.tabs.iter().find(|x| x.id == self.current).map(|x| (x.zoom * 100.0).round() as i32).unwrap_or(100);
         type Act = Box<dyn Fn(&mut Browser, &mut Context<Browser>)>;
@@ -4383,6 +4410,7 @@ impl Browser {
             Style::Classic if self.layout == Layout::Bar => (ww - 288.0, TABS_H + BAR_H - 4.0),
             _ => (ww - 288.0, BAR_H - 4.0),
         };
+        let (mx, my) = (mx + sp.ox, my + sp.oy);
         let mut m = div().absolute().left(px(mx)).top(px(my + (1.0 - v) * 10.0)).w(px(272.0)).opacity(quick(v)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(6.0)).flex().flex_col().occlude()
             .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, it) in items.into_iter().enumerate() {
@@ -4451,9 +4479,360 @@ impl Browser {
             .into_any_element()
     }
 
+    /// The menus (a tab's, the strip's, the engine's, a bookmark's, the page's, and the main one), in
+    /// `sp`: the browser window itself, or the whole screen when they are drawn on a layer over it.
+    fn menus(&mut self, sp: Space, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let at = |p: gpui::Point<Pixels>| gpui::point(p.x + px(sp.ox), p.y + px(sp.oy));
+        let mut out: Vec<gpui::AnyElement> = vec![];
+        if let Some(pos) = self.strip_menu.map(at) {
+            let rows = self.strip_rows();
+            let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
+            out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "sm_", cx));
+        }
+        if let Some((id, pos)) = self.menu.map(|(i, p)| (i, at(p))) {
+            let pinned = self.tabs.iter().find(|x| x.id == id).map(|x| x.pinned).unwrap_or(false);
+            let muted = self.tabs.iter().find(|x| x.id == id).map(|x| x.muted).unwrap_or(false);
+            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
+                (if pinned { "Unpin tab".into() } else { "Pin tab".into() }, Box::new(move |b, cx| b.toggle_pin(id, cx))),
+                (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
+                ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
+            ];
+            let mut rows = rows;
+            // Into a window of its own, or one of the others.
+            if self.tabs.len() > 1 {
+                rows.push(("Move to new window".into(), Box::new(move |b, cx| b.move_tab(id, None, cx))));
+            }
+            for (_k, w, name) in windows::others(self.wid, cx) {
+                rows.push((format!("Move to “{name}”"), Box::new(move |b, cx| b.move_tab(id, Some(w.clone()), cx))));
+            }
+            // Groups: into a new one or one there is, or out of its own.
+            let in_group = self.tabs.iter().find(|x| x.id == id).and_then(|x| x.group);
+            let mut rows = rows;
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            match in_group {
+                Some(_) => rows.push(("Remove from group".into(), Box::new(move |b, cx| b.remove_from_group(id, cx)))),
+                None => {
+                    rows.push(("Add to new group".into(), Box::new(move |b, cx| b.new_group(id, cx))));
+                    for g in self.groups.clone() {
+                        let label = self.group_label(g.id);
+                        rows.push((format!("Add to “{label}”"), Box::new(move |b, cx| b.add_to_group(id, g.id, cx))));
+                    }
+                }
+            }
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            rows.extend::<Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>>(vec![
+                ("Close other tabs".into(), Box::new(move |b, cx| b.close_others(id, cx))),
+                ("Close duplicate tabs".into(), Box::new(move |b, cx| b.close_duplicates(cx))),
+                ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
+            ]);
+            let y = f32::from(pos.y).min(sp.h - menu_height(&rows) - 8.0).max(8.0);
+            out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "tm_", cx));
+        }
+        if self.eng_menu {
+            // The engine to search with: the same choice as in Settings → General.
+            let cur = self.prefs.search.clone();
+            let mut rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = crate::prefs::ENGINES
+                .iter()
+                .map(|e| {
+                    let key = e.0;
+                    (format!("{}{}", e.1, if e.0 == cur { "   ✓" } else { "" }), Box::new(move |b: &mut Browser, cx: &mut Context<Browser>| {
+                        b.set_prefs(|p| p.search = key.to_string(), cx);
+                    }) as Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)
+                })
+                .collect();
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            rows.push(("Search settings…".into(), Box::new(|b, cx| { b.open_settings_tab(cx); b.s_page = 0; })));
+            let ab = self.addr_bounds.get();
+            out.push(self.menu_rows(rows, (f32::from(ab.origin.x) + sp.ox).max(8.0), f32::from(ab.origin.y) + sp.oy + f32::from(ab.size.height) + 6.0, "em_", cx));
+        }
+        // A bookmark's menu, and the bar's (as Firefox has them).
+        if self.bk_menu.is_some() || self.bar_menu.is_some() {
+            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
+            let clip = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace));
+            let mut rows: Vec<Row> = vec![];
+            let pos = if let Some((url, pos)) = self.bk_menu.clone() {
+                let (u1, u2, u3, u4, u5, u6) = (url.clone(), url.clone(), url.clone(), url.clone(), url.clone(), url.clone());
+                rows.push(("Open in new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))));
+                rows.push(("Open in new private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(u2.clone()), cx))));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                rows.push(("Edit bookmark…".into(), Box::new(move |b, cx| b.open_bm_form(Some(&u3), "", "", cx))));
+                rows.push(("Delete bookmark".into(), Box::new(move |b, cx| { b.bookmarks.remove(&u4); cx.notify(); })));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                rows.push(("Cut".into(), Box::new(move |b, cx| { cx.write_to_clipboard(gpui::ClipboardItem::new_string(u5.clone())); b.bookmarks.remove(&u5); cx.notify(); })));
+                rows.push(("Copy".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u6.clone())))));
+                at(pos)
+            } else {
+                let favs: Vec<String> = self.bookmarks.favorites().into_iter().map(|i| i.url).collect();
+                rows.push((format!("{}Open all {}", if favs.is_empty() { "~" } else { "" }, if self.style == Style::Arc { "favorites" } else { "bookmarks" }), Box::new(move |b, cx| { for u in &favs { b.new_tab(Some(u.clone()), cx); } })));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                at(self.bar_menu.unwrap_or_default())
+            };
+            // Paste: an address on the clipboard, as a bookmark on the bar.
+            match clip {
+                Some(u) => rows.push(("Paste".into(), Box::new(move |b, cx| { let title = web::split_uri(&u).0; b.bookmarks.add(&u, &title, crate::bookmarks::FAVORITES); cx.notify(); }))),
+                None => rows.push(("~Paste".into(), Box::new(|_b, _cx| {}))),
+            }
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            let can_mark = self.cur().is_some_and(|x| !x.internal && !web::is_newtab(&x.uri) && !x.uri.is_empty());
+            // A new one: this page's address and name to start with (or nothing, on a page of our own).
+            rows.push(("Add bookmark…".into(), Box::new(move |b, cx| {
+                let (uri, title) = if can_mark { b.cur().map(|x| (x.uri.clone(), x.title.clone())).unwrap_or_default() } else { Default::default() };
+                let uri = if b.bookmarks.has(&uri) { String::new() } else { uri };
+                let title = if uri.is_empty() { String::new() } else { title };
+                b.open_bm_form(None, &uri, &title, cx);
+            })));
+            rows.push(("Add folder…".into(), Box::new(|b, cx| { b.bm_open = true; b.bm_creating = true; b.want_bm_focus = true; cx.notify(); })));
+            rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            rows.push((if self.style == Style::Arc { "Hide favorites".into() } else { "Hide the bookmarks bar".into() }, Box::new(|b, cx| b.set_prefs(|p| p.bookmarks_bar = false, cx))));
+            rows.push(("Manage bookmarks".into(), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })));
+            let n = menu_height(&rows);
+            let y = f32::from(pos.y).min(sp.h - n).max(8.0);
+            out.push(self.menu_rows(rows, f32::from(pos.x).min(sp.w - MENU_W - 8.0), y, "bm_", cx));
+        }
+        if self.gear {
+            out.push(self.hamburger(sp, cx));
+        }
+        if let Some(pos) = self.page_menu {
+            let tab = self.tabs.iter().find(|x| x.id == self.current);
+            let (link, image, editable, selection, back, fwd) = match tab {
+                Some(x) => (x.link.clone(), x.image_uri.clone(), x.editable, x.selection, x.back, x.fwd),
+                None => (None, None, false, false, false, false),
+            };
+            let id = self.current;
+            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
+            // As Firefox has it: back, forward, reload and the bookmark star in a row of their own at the top.
+            let mut rows: Vec<Row> = vec![("@nav".into(), Box::new(|_b, _cx| {})), ("-".into(), Box::new(|_b, _cx| {}))];
+            // A video on the page: into a window of its own.
+            if self.media.get(&id).is_some_and(|m| m.video) {
+                rows.push(("Picture-in-picture".into(), Box::new(move |b, cx| b.toggle_pip(id, cx))));
+                rows.push(("-".into(), Box::new(|_b, _cx| {})));
+            }
+            if !link.is_some() && !editable && self.tabs.iter().any(|x| x.id == self.current && x.uri.starts_with("http") && !x.internal) {
+                rows.push(("Save page".into(), Box::new(|b, cx| b.save_page(cx))));
+            }
+            let _ = (back, fwd);
+            let sep = |rows: &mut Vec<Row>| {
+                if rows.last().is_some_and(|r| r.0 != "-") {
+                    rows.push(("-".into(), Box::new(|_b, _cx| {})));
+                }
+            };
+            let page_uri = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default();
+            let engine_name = self.prefs.search_name();
+            if let Some(l) = link {
+                let (l2, l3) = (l.clone(), l.clone());
+                rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
+                let l5 = l2.clone();
+                rows.push(("Open link in a private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(l5.clone()), cx))));
+                rows.push(("Download linked file".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(l3.clone())))));
+                let l4 = l2.clone();
+                rows.push(("Open link in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&l4, cx))));
+                rows.push(("Copy link address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(l2.clone())))));
+                sep(&mut rows);
+            }
+            if let Some(i) = image {
+                let (i2, i3) = (i.clone(), i.clone());
+                rows.push(("Open image in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(i.clone()), cx))));
+                rows.push(("Save image".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(i3.clone())))));
+                rows.push(("Copy image address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(i2.clone())))));
+                sep(&mut rows);
+            }
+            if editable {
+                // A misspelled word: WebKit's suggestions first (they arrive a moment after the click).
+                if let Some((sid, guesses)) = self.spell.clone().filter(|s| s.0 == id) {
+                    if guesses.is_empty() {
+                        rows.push(("No spelling suggestions".into(), Box::new(|_b, _cx| {})));
+                    }
+                    for g in guesses.into_iter().take(6) {
+                        let word = g.clone();
+                        rows.push((g, Box::new(move |b, cx| {
+                            b.engine.send(Cmd::SpellPick { id: sid, word: word.clone() });
+                            b.spell = None;
+                            cx.notify();
+                        })));
+                    }
+                    sep(&mut rows);
+                }
+                rows.push(("Cut".into(), Box::new(|b, cx| b.edit("Cut", cx))));
+                rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+                rows.push(("Paste".into(), Box::new(|b, cx| b.edit("Paste", cx))));
+                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
+            } else {
+                if selection {
+                    rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
+                    rows.push((format!("Search {engine_name} for the selection"), Box::new(|b, cx| {
+                        // Copied first, then read back: the text is on the clipboard a moment later.
+                        b.edit("Copy", cx);
+                        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+                        if !text.is_empty() {
+                            b.new_tab(Some(web::normalize(&text)), cx);
+                        }
+                    })));
+                }
+                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
+            }
+            if !web::is_newtab(&page_uri) {
+                sep(&mut rows);
+                let u1 = page_uri.clone();
+                rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
+                let internal = self.tabs.iter().any(|x| x.id == id && x.internal);
+                if page_uri.starts_with("http") {
+                    let u3 = page_uri.clone();
+                    rows.push(("Open page in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&u3, cx))));
+                }
+                if !internal && (page_uri.starts_with("http") || page_uri.starts_with("file:")) {
+                    rows.push(("View page source".into(), Box::new(move |b, _cx| b.engine.send(Cmd::ViewSource(id)))));
+                    // As uBlock Origin has it: the picker, on what was right-clicked.
+                    let o = self.page_bounds.get().origin;
+                    let zoom = self.tabs.iter().find(|x| x.id == id).map(|x| x.zoom).unwrap_or(1.0).max(0.1) as f32;
+                    let at = ((f32::from(pos.x) - f32::from(o.x)) / zoom, (f32::from(pos.y) - f32::from(o.y)) / zoom);
+                    rows.push(("Block element…".into(), Box::new(move |b, cx| b.pick_element_at(Some(at), cx))));
+                }
+                rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
+            }
+            let n = menu_height(&rows);
+            let x = (f32::from(pos.x) + sp.ox).min(sp.w - MENU_W - 8.0).max(8.0);
+            let y = (f32::from(pos.y) + sp.oy).min(sp.h - (n + 24.0)).max(8.0);
+            out.push(self.menu_rows(rows, x, y, "pm_", cx));
+            if self.page_menu.is_none() {
+                self.page_menu = None;
+            }
+        }
+        out
+    }
+
+    fn menu_state(&self) -> MenuState {
+        MenuState { strip: self.strip_menu, menu: self.menu, eng: self.eng_menu, bk: self.bk_menu.clone(), bar: self.bar_menu, gear: self.gear, page: self.page_menu }
+    }
+
+    fn set_menu_state(&mut self, m: MenuState) {
+        self.strip_menu = m.strip;
+        self.menu = m.menu;
+        self.eng_menu = m.eng;
+        self.bk_menu = m.bk;
+        self.bar_menu = m.bar;
+        self.gear = m.gear;
+        self.page_menu = m.page;
+    }
+
+    pub(crate) fn close_menus(&mut self) {
+        self.set_menu_state(MenuState::default());
+    }
+
+    /// The menus as drawn now, opening or closing: what to draw, how far in (1: open), and whether it
+    /// is going away.
+    fn menu_frame(&mut self) -> Option<(MenuState, f32, Option<f32>)> {
+        let now = self.menu_state();
+        let t = std::time::Instant::now();
+        if now.any() {
+            if now != self.menu_last {
+                self.menu_open_at = t;
+                self.menu_last = now.clone();
+            }
+            self.menu_fade = None;
+            let k = (t.duration_since(self.menu_open_at).as_secs_f32() / 0.22).min(1.0);
+            // Out, a touch past and back (as the springs had it).
+            let (c1, c3) = (0.9f32, 1.9f32);
+            let v = 1.0 + c3 * (k - 1.0).powi(3) + c1 * (k - 1.0).powi(2);
+            return Some((now, if k >= 1.0 { 1.0 } else { v }, None));
+        }
+        if self.menu_last.any() {
+            self.menu_fade = Some((std::mem::take(&mut self.menu_last), t));
+        }
+        let (m, since) = self.menu_fade.clone()?;
+        let k = t.duration_since(since).as_secs_f32() / 0.14;
+        if k >= 1.0 {
+            self.menu_fade = None;
+            return None;
+        }
+        Some((m, 1.0 - 0.35 * k, Some((1.0 - k).powf(1.6))))
+    }
+
+    /// The menus as they are this frame (an opening one coming in, a closed one fading out), and
+    /// whether they are still moving.
+    fn draw_menus(&mut self, sp: Space, cx: &mut Context<Self>) -> (Vec<gpui::AnyElement>, bool) {
+        let Some((m, v, fading)) = self.menu_frame() else {
+            return (vec![], false);
+        };
+        let real = self.menu_state();
+        if fading.is_some() {
+            self.set_menu_state(m);
+        }
+        self.menu_v = v;
+        let els = self.menus(sp, cx);
+        if fading.is_some() {
+            self.set_menu_state(real);
+        }
+        self.menu_v = 1.0;
+        let moving = fading.is_some() || v < 1.0;
+        match fading {
+            Some(a) => (vec![div().absolute().size_full().opacity(a).children(els).into_any_element()], moving),
+            None => (els, moving),
+        }
+    }
+
+    /// Where this window is on its screen (output), for a menu drawn on a layer over it: from the
+    /// pointer, when it is over the window; else from where the compositor has the window.
+    fn screen_origin(window: &Window) -> Option<(f32, f32)> {
+        if window.is_window_hovered() {
+            let m = window.mouse_position();
+            if let Some(((ox, oy), (mx, my))) = dragcard::screen_of((f32::from(m.x) as f64, f32::from(m.y) as f64)) {
+                return Some(((ox - mx) as f32, (oy - my) as f32));
+            }
+        }
+        let w: serde_json::Value = serde_json::from_str(&dragcard::hypr("j/activewindow")?).ok()?;
+        let mons: serde_json::Value = serde_json::from_str(&dragcard::hypr("j/monitors")?).ok()?;
+        let mon = mons.as_array()?.iter().find(|m| m["id"].as_i64() == w["monitor"].as_i64())?;
+        Some(((w["at"][0].as_f64()? - mon["x"].as_f64()?) as f32, (w["at"][1].as_f64()? - mon["y"].as_f64()?) as f32))
+    }
+
+    /// The menus this frame: on a layer over the screen where the compositor has layers (so they
+    /// can reach past the window's edge), else in the window.
+    fn place_menus(&mut self, window: &mut Window, ww: f32, wh: f32, overlays: &mut Vec<gpui::AnyElement>, cx: &mut Context<Self>) {
+        self.win_w = ww;
+        let wanted = self.menu_state().any() || self.menu_fade.is_some() || self.menu_last.any();
+        let can = self.layer_menus != Some(false) && (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() || std::env::var_os("SWAYSOCK").is_some());
+        if can && wanted {
+            let now = self.menu_state();
+            if now.any() && now != self.menu_origin_for {
+                self.menu_origin_for = now;
+                self.menu_origin = Self::screen_origin(window);
+            }
+            if self.menu_origin.is_some() {
+                if self.menu_host.is_none() && !self.menu_host_opening {
+                    self.menu_host_opening = true;
+                    let me = cx.entity();
+                    cx.defer(move |cx| menuhost::open(me, cx));
+                }
+                if let Some(h) = self.menu_host {
+                    let _ = h.update(cx, |_, w, _| w.refresh());
+                }
+                // Away from this window (another window, workspace): the menus close.
+                let active = window.is_window_active();
+                if self.menu_was_active && !active && self.menu_state().any() {
+                    self.close_menus();
+                }
+                self.menu_was_active = active;
+                return;
+            }
+        }
+        if !self.menu_state().any() {
+            self.menu_origin_for = MenuState::default();
+        }
+        if self.menu_host.is_some() {
+            return;
+        }
+        let (els, moving) = self.draw_menus(Space { ox: 0.0, oy: 0.0, w: ww, h: wh, bw: ww }, cx);
+        overlays.extend(els);
+        if moving {
+            window.request_animation_frame();
+        }
+    }
+
     fn menu_rows(&mut self, rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>, x: f32, y: f32, prefix: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
-        let v = self.springs.enter(&format!("e:{prefix}"), 190.0, 0.7) as f32;
+        let _ = prefix;
+        let v = self.menu_v;
         let mut m = div().absolute().left(px(x)).top(px(y + (1.0 - v) * 10.0)).w(px(MENU_W)).opacity((v * 3.5).clamp(0.0, 1.0)).rounded(px((t.r_sm + 8.0).min(18.0))).bg(t.dialog).border_1().border_color(with_alpha(t.ink, 0.12)).shadow_lg().p(px(5.0)).flex().flex_col().occlude()
             .child(accent_edge(&t, (t.r_sm + 8.0).min(18.0)));
         for (i, (label, run)) in rows.into_iter().enumerate() {
@@ -5327,67 +5706,6 @@ impl Render for Browser {
                 );
             }
         }
-        if let Some(pos) = self.strip_menu {
-            let rows = self.strip_rows();
-            let y = f32::from(pos.y).min(wh - menu_height(&rows) - 8.0).max(8.0);
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "sm_", cx));
-        }
-        if let Some((id, pos)) = self.menu {
-            let pinned = self.tabs.iter().find(|x| x.id == id).map(|x| x.pinned).unwrap_or(false);
-            let muted = self.tabs.iter().find(|x| x.id == id).map(|x| x.muted).unwrap_or(false);
-            let rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = vec![
-                (if pinned { "Unpin tab".into() } else { "Pin tab".into() }, Box::new(move |b, cx| b.toggle_pin(id, cx))),
-                (if muted { "Unmute tab".into() } else { "Mute tab".into() }, Box::new(move |b, cx| b.toggle_mute(id, cx))),
-                ("Duplicate".into(), Box::new(move |b, cx| b.duplicate(id, cx))),
-            ];
-            let mut rows = rows;
-            // Into a window of its own, or one of the others.
-            if self.tabs.len() > 1 {
-                rows.push(("Move to new window".into(), Box::new(move |b, cx| b.move_tab(id, None, cx))));
-            }
-            for (_k, w, name) in windows::others(self.wid, cx) {
-                rows.push((format!("Move to “{name}”"), Box::new(move |b, cx| b.move_tab(id, Some(w.clone()), cx))));
-            }
-            // Groups: into a new one or one there is, or out of its own.
-            let in_group = self.tabs.iter().find(|x| x.id == id).and_then(|x| x.group);
-            let mut rows = rows;
-            rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            match in_group {
-                Some(_) => rows.push(("Remove from group".into(), Box::new(move |b, cx| b.remove_from_group(id, cx)))),
-                None => {
-                    rows.push(("Add to new group".into(), Box::new(move |b, cx| b.new_group(id, cx))));
-                    for g in self.groups.clone() {
-                        let label = self.group_label(g.id);
-                        rows.push((format!("Add to “{label}”"), Box::new(move |b, cx| b.add_to_group(id, g.id, cx))));
-                    }
-                }
-            }
-            rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            rows.extend::<Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)>>(vec![
-                ("Close other tabs".into(), Box::new(move |b, cx| b.close_others(id, cx))),
-                ("Close duplicate tabs".into(), Box::new(move |b, cx| b.close_duplicates(cx))),
-                ("Close".into(), Box::new(move |b, cx| b.close_tab(id, cx))),
-            ]);
-            let y = f32::from(pos.y).min(wh - menu_height(&rows) - 8.0).max(8.0);
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "tm_", cx));
-        }
-        if self.eng_menu {
-            // The engine to search with: the same choice as in Settings → General.
-            let cur = self.prefs.search.clone();
-            let mut rows: Vec<(String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)> = crate::prefs::ENGINES
-                .iter()
-                .map(|e| {
-                    let key = e.0;
-                    (format!("{}{}", e.1, if e.0 == cur { "   ✓" } else { "" }), Box::new(move |b: &mut Browser, cx: &mut Context<Browser>| {
-                        b.set_prefs(|p| p.search = key.to_string(), cx);
-                    }) as Box<dyn Fn(&mut Browser, &mut Context<Browser>)>)
-                })
-                .collect();
-            rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            rows.push(("Search settings…".into(), Box::new(|b, cx| { b.open_settings_tab(cx); b.s_page = 0; })));
-            let ab = self.addr_bounds.get();
-            overlays.push(self.menu_rows(rows, f32::from(ab.origin.x).max(8.0), f32::from(ab.origin.y) + f32::from(ab.size.height) + 6.0, "em_", cx));
-        }
         if let Some((g, pos)) = self.gmenu {
             overlays.push(self.group_menu(g, f32::from(pos.x).min(ww - 240.0), f32::from(pos.y), cx));
         }
@@ -5400,53 +5718,6 @@ impl Render for Browser {
         if self.pw_pop.is_some() {
             overlays.push(self.pw_pop_view(ww, cx));
         }
-        // A bookmark's menu, and the bar's (as Firefox has them).
-        if self.bk_menu.is_some() || self.bar_menu.is_some() {
-            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
-            let clip = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace));
-            let mut rows: Vec<Row> = vec![];
-            let pos = if let Some((url, pos)) = self.bk_menu.clone() {
-                let (u1, u2, u3, u4, u5, u6) = (url.clone(), url.clone(), url.clone(), url.clone(), url.clone(), url.clone());
-                rows.push(("Open in new tab".into(), Box::new(move |b, cx| b.new_tab(Some(u1.clone()), cx))));
-                rows.push(("Open in new private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(u2.clone()), cx))));
-                rows.push(("-".into(), Box::new(|_b, _cx| {})));
-                rows.push(("Edit bookmark…".into(), Box::new(move |b, cx| b.open_bm_form(Some(&u3), "", "", cx))));
-                rows.push(("Delete bookmark".into(), Box::new(move |b, cx| { b.bookmarks.remove(&u4); cx.notify(); })));
-                rows.push(("-".into(), Box::new(|_b, _cx| {})));
-                rows.push(("Cut".into(), Box::new(move |b, cx| { cx.write_to_clipboard(gpui::ClipboardItem::new_string(u5.clone())); b.bookmarks.remove(&u5); cx.notify(); })));
-                rows.push(("Copy".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u6.clone())))));
-                pos
-            } else {
-                let favs: Vec<String> = self.bookmarks.favorites().into_iter().map(|i| i.url).collect();
-                rows.push((format!("{}Open all {}", if favs.is_empty() { "~" } else { "" }, if self.style == Style::Arc { "favorites" } else { "bookmarks" }), Box::new(move |b, cx| { for u in &favs { b.new_tab(Some(u.clone()), cx); } })));
-                rows.push(("-".into(), Box::new(|_b, _cx| {})));
-                self.bar_menu.unwrap_or_default()
-            };
-            // Paste: an address on the clipboard, as a bookmark on the bar.
-            match clip {
-                Some(u) => rows.push(("Paste".into(), Box::new(move |b, cx| { let title = web::split_uri(&u).0; b.bookmarks.add(&u, &title, crate::bookmarks::FAVORITES); cx.notify(); }))),
-                None => rows.push(("~Paste".into(), Box::new(|_b, _cx| {}))),
-            }
-            rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            let can_mark = self.cur().is_some_and(|x| !x.internal && !web::is_newtab(&x.uri) && !x.uri.is_empty());
-            // A new one: this page's address and name to start with (or nothing, on a page of our own).
-            rows.push(("Add bookmark…".into(), Box::new(move |b, cx| {
-                let (uri, title) = if can_mark { b.cur().map(|x| (x.uri.clone(), x.title.clone())).unwrap_or_default() } else { Default::default() };
-                let uri = if b.bookmarks.has(&uri) { String::new() } else { uri };
-                let title = if uri.is_empty() { String::new() } else { title };
-                b.open_bm_form(None, &uri, &title, cx);
-            })));
-            rows.push(("Add folder…".into(), Box::new(|b, cx| { b.bm_open = true; b.bm_creating = true; b.want_bm_focus = true; cx.notify(); })));
-            rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            rows.push((if self.style == Style::Arc { "Hide favorites".into() } else { "Hide the bookmarks bar".into() }, Box::new(|b, cx| b.set_prefs(|p| p.bookmarks_bar = false, cx))));
-            rows.push(("Manage bookmarks".into(), Box::new(|b, cx| { b.bm_open = true; b.want_bm_focus = true; cx.notify(); })));
-            let n = menu_height(&rows);
-            let y = f32::from(pos.y).min(wh - n).max(8.0);
-            overlays.push(self.menu_rows(rows, f32::from(pos.x).min(ww - MENU_W - 8.0), y, "bm_", cx));
-        }
-        if self.gear {
-            overlays.push(self.hamburger(ww, cx));
-        }
         if self.site_open {
             overlays.push(self.site_view(ww, cx));
         }
@@ -5456,112 +5727,7 @@ impl Render for Browser {
         if self.dl_open {
             overlays.push(self.downloads_view(ww, cx));
         }
-        if let Some(pos) = self.page_menu {
-            let tab = self.tabs.iter().find(|x| x.id == self.current);
-            let (link, image, editable, selection, back, fwd) = match tab {
-                Some(x) => (x.link.clone(), x.image_uri.clone(), x.editable, x.selection, x.back, x.fwd),
-                None => (None, None, false, false, false, false),
-            };
-            let id = self.current;
-            type Row = (String, Box<dyn Fn(&mut Browser, &mut Context<Browser>)>);
-            // As Firefox has it: back, forward, reload and the bookmark star in a row of their own at the top.
-            let mut rows: Vec<Row> = vec![("@nav".into(), Box::new(|_b, _cx| {})), ("-".into(), Box::new(|_b, _cx| {}))];
-            // A video on the page: into a window of its own.
-            if self.media.get(&id).is_some_and(|m| m.video) {
-                rows.push(("Picture-in-picture".into(), Box::new(move |b, cx| b.toggle_pip(id, cx))));
-                rows.push(("-".into(), Box::new(|_b, _cx| {})));
-            }
-            if !link.is_some() && !editable && self.tabs.iter().any(|x| x.id == self.current && x.uri.starts_with("http") && !x.internal) {
-                rows.push(("Save page".into(), Box::new(|b, cx| b.save_page(cx))));
-            }
-            let _ = (back, fwd);
-            let sep = |rows: &mut Vec<Row>| {
-                if rows.last().is_some_and(|r| r.0 != "-") {
-                    rows.push(("-".into(), Box::new(|_b, _cx| {})));
-                }
-            };
-            let page_uri = self.tabs.iter().find(|x| x.id == id).map(|x| x.uri.clone()).unwrap_or_default();
-            let engine_name = self.prefs.search_name();
-            if let Some(l) = link {
-                let (l2, l3) = (l.clone(), l.clone());
-                rows.push(("Open link in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(l.clone()), cx))));
-                let l5 = l2.clone();
-                rows.push(("Open link in a private tab".into(), Box::new(move |b, cx| b.new_private_tab(Some(l5.clone()), cx))));
-                rows.push(("Download linked file".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(l3.clone())))));
-                let l4 = l2.clone();
-                rows.push(("Open link in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&l4, cx))));
-                rows.push(("Copy link address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(l2.clone())))));
-                sep(&mut rows);
-            }
-            if let Some(i) = image {
-                let (i2, i3) = (i.clone(), i.clone());
-                rows.push(("Open image in a new tab".into(), Box::new(move |b, cx| b.new_tab(Some(i.clone()), cx))));
-                rows.push(("Save image".into(), Box::new(move |b, _cx| b.engine.send(Cmd::DownloadUri(i3.clone())))));
-                rows.push(("Copy image address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(i2.clone())))));
-                sep(&mut rows);
-            }
-            if editable {
-                // A misspelled word: WebKit's suggestions first (they arrive a moment after the click).
-                if let Some((sid, guesses)) = self.spell.clone().filter(|s| s.0 == id) {
-                    if guesses.is_empty() {
-                        rows.push(("No spelling suggestions".into(), Box::new(|_b, _cx| {})));
-                    }
-                    for g in guesses.into_iter().take(6) {
-                        let word = g.clone();
-                        rows.push((g, Box::new(move |b, cx| {
-                            b.engine.send(Cmd::SpellPick { id: sid, word: word.clone() });
-                            b.spell = None;
-                            cx.notify();
-                        })));
-                    }
-                    sep(&mut rows);
-                }
-                rows.push(("Cut".into(), Box::new(|b, cx| b.edit("Cut", cx))));
-                rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
-                rows.push(("Paste".into(), Box::new(|b, cx| b.edit("Paste", cx))));
-                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
-            } else {
-                if selection {
-                    rows.push(("Copy".into(), Box::new(|b, cx| b.edit("Copy", cx))));
-                    rows.push((format!("Search {engine_name} for the selection"), Box::new(|b, cx| {
-                        // Copied first, then read back: the text is on the clipboard a moment later.
-                        b.edit("Copy", cx);
-                        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-                        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
-                        if !text.is_empty() {
-                            b.new_tab(Some(web::normalize(&text)), cx);
-                        }
-                    })));
-                }
-                rows.push(("Select all".into(), Box::new(|b, cx| b.edit("SelectAll", cx))));
-            }
-            if !web::is_newtab(&page_uri) {
-                sep(&mut rows);
-                let u1 = page_uri.clone();
-                rows.push(("Copy page address".into(), Box::new(move |_b, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(u1.clone())))));
-                let internal = self.tabs.iter().any(|x| x.id == id && x.internal);
-                if page_uri.starts_with("http") {
-                    let u3 = page_uri.clone();
-                    rows.push(("Open page in Firefox".into(), Box::new(move |b, cx| b.open_in_firefox(&u3, cx))));
-                }
-                if !internal && (page_uri.starts_with("http") || page_uri.starts_with("file:")) {
-                    rows.push(("View page source".into(), Box::new(move |b, _cx| b.engine.send(Cmd::ViewSource(id)))));
-                    // As uBlock Origin has it: the picker, on what was right-clicked.
-                    let o = self.page_bounds.get().origin;
-                    let zoom = self.tabs.iter().find(|x| x.id == id).map(|x| x.zoom).unwrap_or(1.0).max(0.1) as f32;
-                    let at = ((f32::from(pos.x) - f32::from(o.x)) / zoom, (f32::from(pos.y) - f32::from(o.y)) / zoom);
-                    rows.push(("Block element…".into(), Box::new(move |b, cx| b.pick_element_at(Some(at), cx))));
-                }
-                rows.push(("Inspect element".into(), Box::new(|b, cx| b.toggle_inspector(cx))));
-            }
-            let n = menu_height(&rows);
-            let x = f32::from(pos.x).min(ww - MENU_W - 8.0);
-            let y = f32::from(pos.y).min(wh - (n + 24.0)).max(8.0);
-            overlays.push(self.menu_rows(rows, x, y, "pm_", cx));
-            if self.page_menu.is_none() {
-                self.page_menu = None;
-            }
-        }
+        self.place_menus(window, ww, wh, &mut overlays, cx);
         if let Some(sel) = &self.select {
             let o = self.page_bounds.get().origin;
             let (id, x, y, w) = (sel.id, f32::from(o.x) + sel.x, f32::from(o.y) + sel.y, sel.w);
@@ -5903,6 +6069,34 @@ pub const MENU_W: f32 = 224.0;
 pub const MENU_ROW: f32 = 29.0;
 
 /// How tall a menu of these rows is (to keep it in the window).
+/// Where menus are drawn: offset from the window to there, its size, the window's width.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Space {
+    pub ox: f32,
+    pub oy: f32,
+    pub w: f32,
+    pub h: f32,
+    pub bw: f32,
+}
+
+/// Which menu is open, and where.
+#[derive(Clone, PartialEq, Default)]
+pub(crate) struct MenuState {
+    strip: Option<gpui::Point<Pixels>>,
+    menu: Option<(u64, gpui::Point<Pixels>)>,
+    eng: bool,
+    bk: Option<(String, gpui::Point<Pixels>)>,
+    bar: Option<gpui::Point<Pixels>>,
+    gear: bool,
+    page: Option<gpui::Point<Pixels>>,
+}
+
+impl MenuState {
+    fn any(&self) -> bool {
+        self.strip.is_some() || self.menu.is_some() || self.eng || self.bk.is_some() || self.bar.is_some() || self.gear || self.page.is_some()
+    }
+}
+
 fn menu_height<T>(rows: &[(String, T)]) -> f32 {
     rows.iter().map(|r| if r.0 == "-" { 9.0 } else if r.0 == "@nav" { 34.0 } else { MENU_ROW }).sum::<f32>() + 12.0
 }
