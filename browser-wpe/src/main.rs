@@ -5446,7 +5446,7 @@ impl Browser {
         }
         let mut handled = true;
         match self.keymap.action_for(&keys::chord(k)) {
-            Some(act) if !(self.editing && act.starts_with("tab_")) => self.run_action(act, window, cx),
+            Some(act) => self.run_action(act, window, cx),
             _ => handled = false,
         }
         if handled {
