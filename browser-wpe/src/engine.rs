@@ -1448,6 +1448,9 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         });
         view.connect_load_failed(move |v, _ev, uri, err| {
             // Stopping a load, or a page replacing it, is not a failure to show.
+            if std::env::var_os("BROWSER_DEBUG").is_some() {
+                eprintln!("load failed {uri}: {}", err.message());
+            }
             if err.matches(wk::NetworkError::Cancelled) || err.matches(wk::PolicyError::FrameLoadInterruptedByPolicyChange) {
                 return false;
             }
@@ -1467,8 +1470,9 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                     fresh
                 });
                 if again {
-                    let (v, uri) = (v.clone(), uri.to_string());
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || v.load_uri(&uri));
+                    // As a reload by hand does (which works), a moment later, once the worker is up.
+                    let v = v.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || v.reload());
                     return true;
                 }
             }
