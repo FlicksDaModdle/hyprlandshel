@@ -117,6 +117,8 @@ pub enum Cmd {
     Edit(u64, &'static str),
     /// Copy or Cut, and answer with the text that was put on the clipboard.
     EditRead { id: u64, command: &'static str, reply: std::sync::mpsc::Sender<Option<String>> },
+    /// Zoom after a pinch, and scroll so that what was between the fingers stays there.
+    ZoomAt { id: u64, zoom: f64, dx: f64, dy: f64 },
     /// What the system clipboard holds, for the page to paste from: text, or a picture (its type and bytes).
     SetClipboard { text: String, image: Option<(&'static str, Vec<u8>)> },
     /// A choice in a `<select>` (None: dismissed).
@@ -381,6 +383,8 @@ pub enum Ev {
     DlEnd { id: u64, ok: bool, why: String },
     /// Text a page copied: for the system clipboard.
     Clipboard(String),
+    /// A pinch's zoom has been given to the page: its next picture is at that size.
+    Zooming(u64),
     /// A `<select>` wants a menu at this rectangle (page pixels).
     Select { id: u64, items: Vec<SelectItem>, x: i32, y: i32, w: i32, h: i32 },
     SelectClosed(u64),
@@ -536,6 +540,15 @@ struct Host {
 /// The engine started early (in main, before the window), taken by the first window.
 pub static EARLY: Mutex<Option<(Engine, UnboundedReceiver<Ev>)>> = Mutex::new(None);
 
+/// In megabytes.
+fn page_memory_limit() -> u32 {
+    let total_mb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()))
+        .map_or(4096, |kb| kb / 1024);
+    (total_mb / 4).clamp(1024, 4096) as u32
+}
+
 pub fn start_early() {
     *EARLY.lock().unwrap() = Some(start());
 }
@@ -574,7 +587,9 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
             // WebKit's browser caches (resources in memory, pages kept for Back and Forward, which then
             // come back at once), let go of as memory gets short.
             let mut mp = wk::MemoryPressureSettings::new();
-            mp.set_memory_limit(1024);
+            // A quarter of the memory for each page before they are made to let things go (a low limit
+            // had busy pages throwing away their compiled code every few seconds).
+            mp.set_memory_limit(page_memory_limit());
             mp.set_poll_interval(5.0);
             mp.set_conservative_threshold(0.45);
             mp.set_strict_threshold(0.65);
@@ -1799,7 +1814,7 @@ fn handle(host: &Rc<Host>, c: Cmd) {
             Cmd::New { .. } => "New", Cmd::Close(_) => "Close", Cmd::Load(..) => "Load", Cmd::Html(..) => "Html", Cmd::Back(_) => "Back",
             Cmd::Forward(_) => "Forward", Cmd::Reload(_) => "Reload", Cmd::Stop(_) => "Stop", Cmd::Resize { .. } => "Resize", Cmd::Move { .. } => "Move",
             Cmd::Forms(_) => "Forms", Cmd::AddCookies(_) => "AddCookies", Cmd::GenericHides(..) => "GenericHides", Cmd::PrefetchDns(_) => "PrefetchDns", Cmd::Underlay(..) => "Underlay", Cmd::UlPresented(_) => "UlPresented", Cmd::UlReleased(_) => "UlReleased",
-            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard { .. } => "SetClipboard", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Shot { .. } => "Shot", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
+            Cmd::Button { .. } => "Button", Cmd::Scroll { .. } => "Scroll", Cmd::Key { .. } => "Key", Cmd::Focus(..) => "Focus", Cmd::Zoom(..) => "Zoom", Cmd::Visible(..) => "Visible", Cmd::Edit(..) => "Edit", Cmd::SetClipboard { .. } => "SetClipboard", Cmd::ZoomAt { .. } => "ZoomAt", Cmd::EditRead { .. } => "EditRead", Cmd::SelectPick(..) => "SelectPick", Cmd::DialogAnswer { .. } => "DialogAnswer", Cmd::Theme { .. } => "Theme", Cmd::Find { .. } => "Find", Cmd::FindStep { .. } => "FindStep", Cmd::Permission { .. } => "Permission", Cmd::Prefs(_) => "Prefs", Cmd::DlCancel(_) => "DlCancel", Cmd::Reader(_) => "Reader", Cmd::Capture(_) => "Capture", Cmd::Mute(..) => "Mute", Cmd::PwFill { .. } => "PwFill", Cmd::SpellPick { .. } => "SpellPick", Cmd::SelectWord(_) => "SelectWord", Cmd::MediaAct { .. } => "MediaAct", Cmd::NoteClicked(_) => "NoteClicked", Cmd::NoteClose(_) => "NoteClose", Cmd::NoteSites { .. } => "NoteSites", Cmd::LoadHtml { .. } => "LoadHtml", Cmd::BlockerSet(_) => "BlockerSet", Cmd::BlockerLoad => "BlockerLoad", Cmd::BlockerOff => "BlockerOff", Cmd::SiteRules(_) => "SiteRules", Cmd::PickElement(..) => "PickElement", Cmd::Scriptlets(_) => "Scriptlets", Cmd::InspectorCss(_) => "InspectorCss", Cmd::DownloadUri(_) => "DownloadUri", Cmd::SavePage(..) => "SavePage", Cmd::RunJs(..) => "RunJs", Cmd::Translate { .. } => "Translate", Cmd::TranslateOff(_) => "TranslateOff", Cmd::TranslatorReset => "TranslatorReset", Cmd::PageLang(_) => "PageLang", Cmd::Sleep { .. } => "Sleep", Cmd::Shot { .. } => "Shot", Cmd::Pip { .. } => "Pip", Cmd::PipRect(_) => "PipRect", Cmd::DropFiles { .. } => "DropFiles", Cmd::ViewSource(_) => "ViewSource", Cmd::SiteInfo(_) => "SiteInfo", Cmd::ClearSiteCookies(_) => "ClearSiteCookies", Cmd::ClearData(_) => "ClearData", Cmd::ListSiteData => "ListSiteData", Cmd::RemoveSiteData(_) => "RemoveSiteData",
         };
         eprintln!("cmd {name}");
     }
@@ -2554,6 +2569,22 @@ return JSON.stringify({w:W,h:H,title:document.title||'',bg:bg,items:out});}catch
         Cmd::Visible(id, on) => {
             if let Some((_, wv, _)) = tab(id) {
                 wv.set_visible(on);
+            }
+        }
+        Cmd::ZoomAt { id, zoom, dx, dy } => {
+            if let Some((v, _, _)) = tab(id) {
+                let tx = host.ev.clone();
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    // Where it is scrolled to is read first, and set once the page is laid out at the new
+                    // size: moved before that, the move is shrunk along with everything else.
+                    let before = v.evaluate_javascript_future("scrollX+','+scrollY", None, None).await.ok().map(|x| x.to_str().to_string());
+                    v.set_zoom_level(zoom);
+                    if let Some((x, y)) = before.as_deref().and_then(|s| s.split_once(',')).and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))) {
+                        let script = format!("await new Promise(r=>{{requestAnimationFrame(()=>requestAnimationFrame(r));setTimeout(r,150)}});scrollTo({{left:{},top:{},behavior:'instant'}})", x + dx, y + dy);
+                        let _ = v.call_async_javascript_function_future(&script, None, None, None).await;
+                    }
+                    let _ = tx.unbounded_send(Ev::Zooming(id));
+                });
             }
         }
         Cmd::Zoom(id, z) => {

@@ -16,13 +16,24 @@
     }
     return null;
   }
-  var announced = false;
+  // Looked for a few times a second at most while the page changes, not at every change (searching the
+  // whole page each time slows a busy one badly); once found, no longer.
+  var watch = null, waiting = 0;
   function announce() {
-    if (announced) return;
-    if (pwFields().length) { announced = true; post({ t: 'seen', site: host, href: location.href }); }
+    waiting = 0;
+    if (!watch || !pwFields().length) return;
+    watch.disconnect();
+    watch = null;
+    post({ t: 'seen', site: host, href: location.href });
   }
+  // Not watching while waiting: being told of every change is itself what slows a busy page.
+  function look() { if (watch) watch.observe(document.documentElement, { childList: true, subtree: true }); }
+  watch = new MutationObserver(function () {
+    watch.disconnect();
+    if (!waiting) waiting = setTimeout(function () { announce(); look(); }, 300);
+  });
+  look();
   announce();
-  new MutationObserver(announce).observe(document.documentElement, { childList: true, subtree: true });
   function setv(el, v) {
     var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
     if (d && d.set) d.set.call(el, v); else el.value = v;

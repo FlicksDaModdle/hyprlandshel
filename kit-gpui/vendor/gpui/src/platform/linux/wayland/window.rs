@@ -162,6 +162,8 @@ struct UnderlayBuf {
     /// What to call when the compositor releases it (set each time it is shown).
     release: UnderlaySlot,
     used: u64,
+    /// In its own pixels.
+    size: (u32, u32),
 }
 
 struct Underlay {
@@ -170,7 +172,9 @@ struct Underlay {
     viewport: Option<wp_viewport::WpViewport>,
     bufs: HashMap<u64, UnderlayBuf>,
     /// Being made: the callbacks of the frame that asked.
-    importing: HashMap<u64, (Option<Box<dyn FnOnce() + Send>>, Box<dyn FnOnce() + Send>)>,
+    importing: HashMap<u64, (Option<Box<dyn FnOnce() + Send>>, Box<dyn FnOnce() + Send>, (u32, u32))>,
+    /// The picture scaled by this much about a point of its place (a pinch under way): (scale, x, y).
+    zoom: Option<(f32, f32, f32)>,
     /// The newest asked to be shown, and the one that is.
     want: Option<u64>,
     shown: Option<u64>,
@@ -185,13 +189,43 @@ impl Underlay {
             return;
         }
         self.placed = Some(self.bounds);
-        let b = self.bounds;
-        self.sub.set_position(f32::from(b.origin.x).round() as i32, f32::from(b.origin.y).round() as i32);
-        if let Some(v) = &self.viewport {
-            v.set_destination((f32::from(b.size.width).round() as i32).max(1), (f32::from(b.size.height).round() as i32).max(1));
-        }
+        self.lay_out();
         // The position is the parent's state: applied with its next commit, made now.
         parent.commit();
+    }
+
+    /// Where the picture goes and how much of it is shown: all of it in its place; scaled up, the part
+    /// of it that then fills the place; scaled down, all of it, smaller.
+    fn lay_out(&self) {
+        let b = self.bounds;
+        let (mut x, mut y) = (f32::from(b.origin.x), f32::from(b.origin.y));
+        let (mut w, mut h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let mut source = None;
+        if let Some((f, fx, fy)) = self.zoom {
+            let size = self.shown.and_then(|k| self.bufs.get(&k)).map(|b| b.size);
+            if f < 1.0 {
+                x += fx * (1.0 - f);
+                y += fy * (1.0 - f);
+                w *= f;
+                h *= f;
+            } else if let Some((bw, bh)) = size {
+                // Whole pixels, kept inside the picture (a part reaching outside it ends the connection).
+                let part = |len: u32, at: f32, place: f32| {
+                    let n = ((len as f32 / f).floor() as u32).clamp(1, len.max(1));
+                    let from = ((at / place.max(1.0)).clamp(0.0, 1.0) * (len.saturating_sub(n)) as f32).floor() as u32;
+                    (f64::from(from), f64::from(n))
+                };
+                let (sx, sw) = part(bw, fx, w);
+                let (sy, sh) = part(bh, fy, h);
+                source = Some((sx, sy, sw, sh));
+            }
+        }
+        self.sub.set_position(x.round() as i32, y.round() as i32);
+        if let Some(v) = &self.viewport {
+            let (sx, sy, sw, sh) = source.unwrap_or((-1.0, -1.0, -1.0, -1.0));
+            v.set_source(sx, sy, sw, sh);
+            v.set_destination((w.round() as i32).max(1), (h.round() as i32).max(1));
+        }
     }
 
     fn attach(&mut self, key: u64, release: Option<Box<dyn FnOnce() + Send>>, presented: Box<dyn FnOnce() + Send>, qh: &wayland_client::QueueHandle<WaylandClientStatePtr>) {
@@ -207,13 +241,10 @@ impl Underlay {
         b.release.set(release);
         self.surface.attach(Some(&b.buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        if let Some(v) = &self.viewport {
-            let s = self.bounds.size;
-            v.set_destination((f32::from(s.width).round() as i32).max(1), (f32::from(s.height).round() as i32).max(1));
-        }
+        self.shown = Some(key);
+        self.lay_out();
         self.surface.frame(qh, UnderlaySlot::new(presented));
         self.surface.commit();
-        self.shown = Some(key);
         // Kept: the few the producer goes round (its swapchain); older ones go.
         while self.bufs.len() > 6 {
             let Some((&old, _)) = self.bufs.iter().filter(|(k, _)| Some(**k) != self.shown).min_by_key(|(_, b)| b.used) else { break };
@@ -229,7 +260,7 @@ impl Underlay {
             b.buffer.destroy();
             b.release.fire();
         }
-        for (_, (r, p)) in self.importing.drain() {
+        for (_, (r, p, _)) in self.importing.drain() {
             if let Some(r) = r {
                 r();
             }
@@ -573,9 +604,10 @@ impl WaylandWindowStatePtr {
         if let Some(buffer) = buffer {
             // Its user data was made with the object: the slot it has is the one kept.
             let release = buffer.data::<UnderlaySlot>().cloned().unwrap_or_default();
-            u.bufs.insert(key, UnderlayBuf { buffer, release, used: 0 });
+            let size = asked.as_ref().map(|a| a.2).unwrap_or((1, 1));
+            u.bufs.insert(key, UnderlayBuf { buffer, release, used: 0, size });
         }
-        let Some((r, p)) = asked else { return };
+        let Some((r, p, _)) = asked else { return };
         if !failed && u.want == Some(key) {
             u.attach(key, r, p, &qh);
         } else {
@@ -1407,7 +1439,7 @@ state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state
             surface.set_input_region(Some(&region));
             region.destroy();
             let viewport = state.globals.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
-            state.underlay = Some(Underlay { surface, sub, viewport, bufs: HashMap::default(), importing: HashMap::default(), want: None, shown: None, bounds, placed: None, tick: 0 });
+            state.underlay = Some(Underlay { surface, sub, viewport, bufs: HashMap::default(), importing: HashMap::default(), want: None, shown: None, bounds, placed: None, tick: 0, zoom: None });
         }
         let u = state.underlay.as_mut().unwrap();
         u.bounds = bounds;
@@ -1425,7 +1457,7 @@ state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state
         }
         params.create(frame.width as i32, frame.height as i32, frame.format, wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty());
         // Only the newest waits; one asked before it and still being made is let go when it comes.
-        u.importing.insert(frame.key, (frame.on_release, presented));
+        u.importing.insert(frame.key, (frame.on_release, presented, (frame.width, frame.height)));
     }
 
     fn underlay_move(&self, bounds: Bounds<Pixels>) {
@@ -1434,6 +1466,19 @@ state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state
         if let Some(u) = state.underlay.as_mut() {
             u.bounds = bounds;
             u.place(&parent);
+        }
+    }
+
+    fn underlay_zoom(&self, zoom: Option<(f32, f32, f32)>, now: bool) {
+        let mut state = self.borrow_mut();
+        let parent = state.surface.clone();
+        if let Some(u) = state.underlay.as_mut() {
+            u.zoom = zoom;
+            if now && u.shown.is_some() {
+                u.lay_out();
+                u.surface.commit();
+                parent.commit();
+            }
         }
     }
 
@@ -1447,6 +1492,7 @@ state.globals.subcompositor.is_some() && state.globals.dmabuf.is_some() && state
                 u.shown = None;
             }
             u.want = None;
+            u.zoom = None;
             if forget {
                 u.forget();
             }

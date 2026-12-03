@@ -218,6 +218,21 @@ pub fn internal_page(q: &str) -> Option<u8> {
     }
 }
 
+/// A pinch: the page's picture is scaled as the fingers move, and the page itself laid out at the new
+/// size once, when they lift (laying it out at every movement lags far behind them).
+#[derive(Clone, Copy)]
+struct Pinch {
+    tab: u64,
+    /// The zoom it began at, and how much the picture is scaled from there.
+    base: f64,
+    scale: f64,
+    /// Between the fingers, in the page's place.
+    at: (f32, f32),
+    /// Let go: Some(true) once the page has the new zoom, so its next picture replaces the scaled one.
+    done: Option<bool>,
+    serial: u64,
+}
+
 #[derive(Clone)]
 struct Sugg {
     label: String,
@@ -356,6 +371,8 @@ struct Browser {
     /// The tab whose frames go to the window as they are (shown under its drawing, nothing copied),
     /// and whether one is there now (the window leaves the page's place clear for it then).
     ul_tab: Option<u64>,
+    /// Two fingers pinching the page (or just let go).
+    pinch: Option<Pinch>,
     ul_live: bool,
     /// A tab from another window dragged over this one: where the pointer is (where it would go).
     drop_hint: Option<gpui::Point<Pixels>>,
@@ -933,6 +950,7 @@ impl Browser {
             focus: cx.focus_handle(),
             page_bounds: Rc::new(Cell::new(Bounds::default())),
             ul_tab: None,
+            pinch: None,
             ul_live: false,
             drop_hint: None,
             drop_at: Rc::new(Cell::new(None)),
@@ -1128,6 +1146,33 @@ impl Browser {
                 let _ = this.update(cx, |b: &mut Browser, cx| b.dropped(paths, gpui::point(px(x), px(y)), cx));
             })
             .detach();
+        }
+        // Tests: a pinch, made up (HS_TEST_PINCH="x,y,step,count"; with BROWSER_DEBUG only).
+        if let (Ok(spec), Ok(_)) = (std::env::var("HS_TEST_PINCH"), std::env::var("BROWSER_DEBUG")) {
+            let v: Vec<f32> = spec.split(',').filter_map(|v| v.parse().ok()).collect();
+            if let [x, y, step, count] = v[..] {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(6)).await;
+                    for i in 0..=count as u32 {
+                        let last = i == count as u32;
+                        if last {
+                            // Held, to be looked at.
+                            cx.background_executor().timer(Duration::from_secs(3)).await;
+                        }
+                        let _ = this.update(cx, |b: &mut Browser, cx| {
+                            let e = ScrollWheelEvent {
+                                position: gpui::point(px(x), px(y)),
+                                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(if last { 0.0 } else { step }))),
+                                modifiers: gpui::Modifiers { control: true, function: true, ..Default::default() },
+                                touch_phase: if last { gpui::TouchPhase::Ended } else { gpui::TouchPhase::Moved },
+                            };
+                            b.scroll_zoom(&e, cx);
+                        });
+                        cx.background_executor().timer(Duration::from_millis(60)).await;
+                    }
+                })
+                .detach();
+            }
         }
         // Privacy & data → "Start each session signed out": before any page loads.
         if self.prefs.fresh_start && self.primary {
@@ -2004,6 +2049,10 @@ impl Browser {
                 if bounds.size.width <= px(1.0) {
                     return;
                 }
+                // The page's first picture at a pinch's new size takes the scaled one's place.
+                if self.pinch.is_some_and(|p| p.tab == id && p.done == Some(true)) {
+                    self.pinch_over(false, cx);
+                }
                 let crate::engine::DmaFrame { w, h, format, modifier, planes, key, presented, released } = frame;
                 let gf = gpui::DmabufFrame { width: w, height: h, format, modifier, planes, key, on_release: Some(Box::new(move || released.fire())) };
                 let win = self.win;
@@ -2018,7 +2067,16 @@ impl Browser {
                 }
                 return;
             }
+            Ev::Zooming(id) => {
+                if let Some(p) = self.pinch.as_mut().filter(|p| p.tab == id && p.done.is_some()) {
+                    p.done = Some(true);
+                }
+                return;
+            }
             Ev::Frame(id) => {
+                if !self.ul_live && self.pinch.is_some_and(|p| p.tab == id && p.done == Some(true)) {
+                    self.pinch_over(false, cx);
+                }
                 if let Some((_, _, v)) = self.pip.as_ref().filter(|p| p.0 == id) {
                     let _ = v.update(cx, |_, cx| cx.notify());
                 }
@@ -3609,21 +3667,80 @@ impl Browser {
         cx.notify();
     }
 
-    /// Zoom from a pinch (Control+Function from the windowing: e^(pixels / 300), smoothly, as the fingers
-    /// move) or from Control and the wheel or touchpad (a tenth a notch, or so much a stroke).
-    fn scroll_zoom(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        // The fingers lifted: near 100% it settles on 100%.
-        if e.modifiers.function && matches!(e.touch_phase, gpui::TouchPhase::Ended) {
-            let id = self.current;
-            if let Some(t) = self.cur().filter(|t| !t.internal && (t.zoom - 1.0).abs() < 0.04 && t.zoom != 1.0) {
-                t.zoom = 1.0;
-                self.engine.send(Cmd::Zoom(id, 1.0));
-                self.say("Zoom 100%", cx);
+    /// The picture scaled by the pinch under way, or put back (`now`: at once, else with the next one).
+    fn pinch_show(&self, zoom: Option<(f32, f32, f32)>, now: bool, cx: &mut Context<Self>) {
+        let win = self.win;
+        cx.defer(move |cx| {
+            let _ = win.update(cx, |_, w, _| w.underlay_zoom(zoom, now));
+        });
+    }
+
+    fn pinch_over(&mut self, now: bool, cx: &mut Context<Self>) {
+        if self.pinch.take().is_some() {
+            self.pinch_show(None, now, cx);
+            cx.notify();
+        }
+    }
+
+    /// Two fingers on the touchpad (Control+Function from the windowing: e^(pixels / 300) as they move).
+    fn pinch_zoom(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let id = self.current;
+        if matches!(e.touch_phase, gpui::TouchPhase::Ended) {
+            let Some(mut p) = self.pinch.filter(|p| p.tab == id && p.done.is_none()) else { return };
+            let mut z = p.base * p.scale;
+            // Near 100% it settles on 100%.
+            if (z - 1.0).abs() < 0.04 {
+                z = 1.0;
             }
+            let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+            t.zoom = z;
+            if (z - p.base).abs() < 1e-3 {
+                self.pinch_over(true, cx);
+                return;
+            }
+            let moved = |at: f32| f64::from(at) / p.base - f64::from(at) / z;
+            self.engine.send(Cmd::ZoomAt { id, zoom: z, dx: moved(p.at.0), dy: moved(p.at.1) });
+            self.say(&format!("Zoom {}%", (z * 100.0).round()), cx);
+            p.done = Some(false);
+            self.pinch = Some(p);
+            // Should no picture come, the scaled one does not stay.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let _ = this.update(cx, |b: &mut Browser, cx| {
+                    if b.pinch.is_some_and(|q| q.serial == p.serial && q.done.is_some()) {
+                        b.pinch_over(true, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let gpui::ScrollDelta::Pixels(d) = e.delta else { return };
+        let Some(base) = self.cur().filter(|t| !t.internal).map(|t| t.zoom) else { return };
+        let mut p = match self.pinch.filter(|p| p.tab == id && p.done.is_none()) {
+            Some(p) => p,
+            None => {
+                self.stop_scroll();
+                let o = self.page_bounds.get().origin;
+                let serial = self.pinch.map_or(1, |q| q.serial + 1);
+                Pinch { tab: id, base, scale: 1.0, at: (f32::from(e.position.x - o.x), f32::from(e.position.y - o.y)), done: None, serial }
+            }
+        };
+        let z = (p.base * p.scale * (f64::from(f32::from(d.y)) / 300.0).exp()).clamp(0.3, 5.0);
+        p.scale = z / p.base;
+        self.pinch = Some(p);
+        self.pinch_show(Some((p.scale as f32, p.at.0, p.at.1)), true, cx);
+        self.say(&format!("Zoom {}%", (z * 100.0).round()), cx);
+        cx.notify();
+    }
+
+    /// Zoom from Control and the wheel or touchpad (a tenth a notch, or so much a stroke), or a pinch.
+    fn scroll_zoom(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        if e.modifiers.function {
+            self.pinch_zoom(e, cx);
             return;
         }
         let factor = match e.delta {
-            gpui::ScrollDelta::Pixels(p) if e.modifiers.function => (f64::from(f32::from(p.y)) / 300.0).exp(),
             gpui::ScrollDelta::Pixels(p) => (f64::from(f32::from(p.y)) / 600.0).exp(),
             gpui::ScrollDelta::Lines(l) if l.y > 0.0 => 1.1,
             gpui::ScrollDelta::Lines(l) if l.y < 0.0 => 1.0 / 1.1,
@@ -5787,6 +5904,7 @@ impl Render for Browser {
             }
             window.underlay_hide(false);
             self.ul_live = false;
+            self.pinch = None;
             if let Some(n) = want_ul {
                 self.engine.send(Cmd::Underlay(n, true));
             }
@@ -5871,8 +5989,20 @@ impl Render for Browser {
                 let id = b.current;
                 b.scroll_input(id, x, y, e, cx);
             }));
+        let pinch = self.pinch.filter(|p| p.tab == cid);
         if let Some((ri, pw, ph)) = image {
-            page = page.child(img(ri).absolute().top_0().left_0().w(px(pw as f32 / scale)).h(px(ph as f32 / scale)));
+            let (f, x, y) = pinch.map_or((1.0, 0.0, 0.0), |p| (p.scale as f32, p.at.0, p.at.1));
+            page = page.child(img(ri).absolute().left(px(x * (1.0 - f))).top(px(y * (1.0 - f))).w(px(pw as f32 / scale * f)).h(px(ph as f32 / scale * f)));
+        }
+        // Pinched smaller, the picture under the window leaves a margin: plain ground.
+        if let Some(p) = pinch.filter(|p| ul_live && p.scale < 1.0) {
+            let (f, b) = (p.scale as f32, bounds_cell.get().size);
+            let (w, h) = (f32::from(b.width), f32::from(b.height));
+            let (l, tp) = ((p.at.0 * (1.0 - f)).round(), (p.at.1 * (1.0 - f)).round());
+            let (r, bt) = (l + (w * f).round(), tp + (h * f).round());
+            for (x, y, mw, mh) in [(0.0, 0.0, w, tp), (0.0, bt, w, h - bt), (0.0, tp, l, bt - tp), (r, tp, w - r, bt - tp)] {
+                page = page.child(div().absolute().left(px(x)).top(px(y)).w(px(mw.max(0.0))).h(px(mh.max(0.0))).bg(t.ground));
+            }
         }
         if let Some(sent) = sent {
             let e2 = engine.clone();

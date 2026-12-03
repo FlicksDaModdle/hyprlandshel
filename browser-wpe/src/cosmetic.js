@@ -8,7 +8,6 @@
     const seen = new Set();
     let pending = new Set();
     let timer = 0;
-    let style = null;
     const add = (el) => {
         if (el.id) { const k = '#' + el.id; if (!seen.has(k)) { seen.add(k); pending.add(k); } }
         const c = el.classList;
@@ -20,32 +19,42 @@
         const all = root.querySelectorAll('[id],[class]');
         for (let i = 0; i < all.length; i++) add(all[i]);
     };
+    // A style element for each answer: adding to one would have all of it read again each time.
     const put = (css) => {
         if (!css) return;
-        if (!style || !style.isConnected) {
-            style = document.createElement('style');
-            (document.head || document.documentElement).append(style);
-        }
-        style.append(document.createTextNode(css));
+        const style = document.createElement('style');
+        style.textContent = css;
+        (document.head || document.documentElement).append(style);
+    };
+    // The page is not followed change by change: being told of every element put in and taken out costs
+    // a busy page a good part of its speed, however little is then done with them. At the first change
+    // the watching stops; a little later the page is looked through once, and watched again.
+    let watching = false;
+    const watch = () => {
+        watching = true;
+        observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
     };
     const flush = async () => {
         timer = 0;
+        const began = performance.now();
+        if (document.documentElement) scan(document.documentElement);
+        // Soon while a page is arriving; less often for one that never stops changing, and the less the
+        // longer a look takes (a very large page).
+        wait = Math.min(2000, Math.max(rounds++ < 20 ? 50 : 300, (performance.now() - began) * 50));
+        if (!watching) watch();
         if (!pending.size) return;
         const keys = Array.from(pending);
         pending = new Set();
         try {
-            const css = await webkit.messageHandlers.hsCos.postMessage(JSON.stringify({ h: location.href, k: keys }));
-            put(css);
+            put(await webkit.messageHandlers.hsCos.postMessage(JSON.stringify({ h: location.href, k: keys })));
         } catch (e) {}
     };
-    const later = (wait) => { if (!timer) timer = setTimeout(flush, wait); };
-    new MutationObserver((list) => {
-        for (const m of list) {
-            if (m.type === 'attributes') add(m.target);
-            else for (const n of m.addedNodes) scan(n);
-        }
-        if (pending.size) later(seen.size < 200 ? 0 : 60);
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
-    if (document.documentElement) scan(document.documentElement);
-    later(0);
+    let rounds = 0;
+    let wait = 50;
+    const observer = new MutationObserver(() => {
+        observer.disconnect();
+        watching = false;
+        if (!timer) timer = setTimeout(flush, wait);
+    });
+    flush();
 })();

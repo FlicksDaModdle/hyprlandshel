@@ -1813,6 +1813,11 @@ impl Window {
         self.platform_window.underlay_move(bounds)
     }
 
+    /// Hyprshell patch: scale the picture under the window (see PlatformWindow).
+    pub fn underlay_zoom(&self, zoom: Option<(f32, f32, f32)>, now: bool) {
+        self.platform_window.underlay_zoom(zoom, now)
+    }
+
     /// Hyprshell patch: take the picture away (and, `forget`, the buffers kept for it).
     pub fn underlay_hide(&self, forget: bool) {
         self.platform_window.underlay_hide(forget)

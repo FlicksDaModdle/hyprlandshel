@@ -569,6 +569,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     /// Move the picture under the window (the next time the window is drawn).
     fn underlay_move(&self, _bounds: Bounds<Pixels>) {}
+    /// Scale the picture under the window by `zoom.0` about the point (`zoom.1`, `zoom.2`) of its place
+    /// (None: as it is). `now`: at once; else with the next picture shown.
+    fn underlay_zoom(&self, _zoom: Option<(f32, f32, f32)>, _now: bool) {}
     /// No picture under the window; its buffers forgotten too (`forget`).
     fn underlay_hide(&self, _forget: bool) {}
     /// A buffer could not be shown (the compositor refused its format): the caller should stop.
