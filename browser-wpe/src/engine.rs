@@ -1609,6 +1609,18 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
                 decision.download();
                 return true;
             }
+            // A page, whatever WebKit makes of how it came (YouTube's comes from its service worker
+            // with no type, and was saved as a download instead of shown): shown, unless the site
+            // says it is a file.
+            let mime = resp.response().and_then(|r| r.mime_type()).map(|m| m.to_ascii_lowercase()).unwrap_or_default();
+            if std::env::var_os("BROWSER_DEBUG").is_some() {
+                eprintln!("response {} mime={mime:?} supported={} attachment={attachment}", resp.request().and_then(|r| r.uri()).unwrap_or_default(), resp.is_mime_type_supported());
+            }
+            let page_like = mime.is_empty() || mime.starts_with("text/") || mime.contains("html") || mime.contains("xml") || mime.contains("json") || mime.contains("javascript");
+            if !attachment && page_like && !resp.is_mime_type_supported() {
+                decision.use_();
+                return true;
+            }
             if attachment || !resp.is_mime_type_supported() {
                 // Nothing to save: an empty answer (204, 205, no body), or one that failed. Sites send
                 // these as they go (YouTube did on every visit), and each became an empty "download".
