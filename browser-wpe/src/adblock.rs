@@ -901,13 +901,18 @@ mod tests {
 
     #[test]
     fn cosmetic_and_whole_list() {
-        let text = "! comment\n##.ad-banner\nexample.com##.sidebar-ad\nexample.org##.x:has-text(sponsored)\n||doubleclick.net^\n@@||doubleclick.net^$domain=ok.com\n".to_string();
-        let (json, n) = convert(&[text]);
+        let text = "! comment\n##.ad-banner\n##div[data-ad]\nexample.com##.sidebar-ad\nexample.org##.x:has-text(sponsored)\n||doubleclick.net^\n@@||doubleclick.net^$domain=ok.com\n".to_string();
+        let (json, n) = convert(&[text.clone()]);
         let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(n, 4); // block, generic hide, site hide, exception
+        // block, generic hide (div[data-ad]), site hide, exception; :has-text is not WebKit's.
+        assert_eq!(n, 4);
         let kinds: Vec<&str> = v.as_array().unwrap().iter().map(|r| r["action"]["type"].as_str().unwrap()).collect();
         assert_eq!(kinds.last(), Some(&"ignore-previous-rules"));
         assert!(kinds.contains(&"css-display-none"));
+        // Generic hiding by a class or an id is not a WebKit rule (it would be matched on every page):
+        // the page asks for it by the classes and ids it has.
+        assert!(!json.contains(".ad-banner"));
+        assert_eq!(generic_keyed(&[text]).get(".ad-banner").map(|v| v.as_slice()), Some(&[".ad-banner".to_string()][..]));
     }
 }
 
