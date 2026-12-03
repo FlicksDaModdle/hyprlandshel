@@ -21,7 +21,7 @@ fn glyph_of(name: &str) -> &'static str {
 }
 
 fn folder_of(path: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     let dir = path.rsplit_once('/').map(|x| x.0).unwrap_or("");
     if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir.to_string() }
 }

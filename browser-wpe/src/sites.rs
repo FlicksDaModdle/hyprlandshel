@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub const KINDS: &[(&str, &str)] = &[("location", "Location"), ("notifications", "Notifications"), ("media", "Camera and microphone")];
 
 fn path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".config/hyprshell-browser-wpe/sites.json")
 }
 

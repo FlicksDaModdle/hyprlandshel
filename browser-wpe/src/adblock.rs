@@ -38,8 +38,8 @@ pub const EXTRA: &[(&str, &str, &str)] = &[
 
 /// Your own rules ("My filters"), one a line, in the lists' own syntax.
 pub fn my_filters_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let base = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| std::path::Path::new(&home).join(".config"));
+    let home = crate::home_var().unwrap_or_default();
+    let base = std::env::var("XDG_CONFIG_HOME").ok().filter(|_| !cfg!(test)).map(PathBuf::from).ok_or(()).unwrap_or_else(|_| std::path::Path::new(&home).join(".config"));
     base.join("hyprshell-browser-wpe/my-filters.txt")
 }
 
@@ -170,7 +170,7 @@ pub fn host_blocked(url: &str) -> bool {
 const MAX_RULES: usize = 125_000;
 
 pub fn dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe/lists")
 }
 

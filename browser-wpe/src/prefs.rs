@@ -189,7 +189,7 @@ impl Default for Prefs {
 }
 
 fn path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".config/hyprshell-browser-wpe/prefs.json")
 }
 
@@ -313,9 +313,9 @@ impl Prefs {
 
     pub fn downloads_dir(&self) -> String {
         if self.downloads.trim().is_empty() {
-            format!("{}/Downloads", std::env::var("HOME").unwrap_or_default())
+            format!("{}/Downloads", crate::home_var().unwrap_or_default())
         } else {
-            self.downloads.trim().replace('~', &std::env::var("HOME").unwrap_or_default())
+            self.downloads.trim().replace('~', &crate::home_var().unwrap_or_default())
         }
     }
 
@@ -357,7 +357,7 @@ pub fn spell_langs(given: &str) -> Vec<String> {
 /// The spelling languages with no dictionary for enchant to find (hunspell's, in the system's folder
 /// or the person's own).
 pub fn spell_missing(langs: &[String]) -> Vec<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     let dirs = ["/usr/share/hunspell".to_string(), "/usr/share/myspell/dicts".to_string(), format!("{home}/.config/enchant/hunspell")];
     langs.iter().filter(|l| !dirs.iter().any(|d| std::path::Path::new(&format!("{d}/{l}.dic")).exists())).cloned().collect()
 }

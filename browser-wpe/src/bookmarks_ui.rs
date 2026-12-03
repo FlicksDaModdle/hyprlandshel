@@ -385,7 +385,7 @@ impl Browser {
     }
 
     fn bm_export(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::home_var().unwrap_or_default();
         let dir = std::path::Path::new(&home).join("Downloads");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("bookmarks.html");

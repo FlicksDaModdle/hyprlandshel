@@ -13,7 +13,7 @@ pub fn on_hyprland() -> bool {
 }
 
 fn file() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     PathBuf::from(home).join(".config/hypr/browser.lua")
 }
 
@@ -25,7 +25,7 @@ pub fn command() -> String {
 
 /// Whether the shell's hyprland.lua reads browser.lua (without it the bind lasts until a reload).
 pub fn loader_present() -> bool {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::fs::read_to_string(PathBuf::from(home).join(".config/hypr/hyprland.lua")).is_ok_and(|s| s.contains("browser.lua"))
 }
 

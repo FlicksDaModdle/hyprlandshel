@@ -457,7 +457,7 @@ fn mods(m: &gpui::Modifiers) -> u32 {
 }
 
 fn icon_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe/icons")
 }
 
@@ -486,7 +486,7 @@ fn icon_file(host: &str) -> String {
 }
 
 pub fn config_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".config/hyprshell-browser-wpe")
 }
 
@@ -599,7 +599,7 @@ fn start_picture(chosen: &str) -> Option<String> {
     let path = if !chosen.trim().is_empty() {
         chosen.trim().to_string()
     } else {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::home_var().unwrap_or_default();
         let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/hyprshell/theme.json")).ok().and_then(|s| serde_json::from_str(&s).ok())?;
         ["wallpaper", "wallpaperLast"].iter().filter_map(|k| v[*k].as_str()).find(|p| !p.is_empty() && std::path::Path::new(p).is_file())?.to_string()
     };
@@ -610,7 +610,7 @@ fn start_picture(chosen: &str) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&path, when).hash(&mut h);
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     let dir = std::path::Path::new(&home).join(".cache/hyprshell-browser-wpe");
     let small = dir.join(format!("start-{:016x}.jpg", h.finish()));
     if !small.is_file() {
@@ -637,8 +637,26 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The home folder. In tests, a throwaway one of the test run's own: a test that saves (bookmarks,
+/// settings…) must never write over the user's files, as one did.
+pub fn home_var() -> Result<String, std::env::VarError> {
+    #[cfg(test)]
+    {
+        static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return Ok(DIR
+            .get_or_init(|| {
+                let d = std::env::temp_dir().join(format!("hyprshell-browser-test-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&d);
+                d.to_string_lossy().to_string()
+            })
+            .clone());
+    }
+    #[allow(unreachable_code)]
+    std::env::var("HOME")
+}
+
 fn session_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".local/share/hyprshell-browser-wpe/session.json")
 }
 

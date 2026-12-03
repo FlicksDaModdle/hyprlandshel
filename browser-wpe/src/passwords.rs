@@ -176,7 +176,7 @@ fn shell_binary() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("HYPRSHELL_RS").map(std::path::PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     [std::path::Path::new(&home).join(".local/share/hyprshell/rust/bin/hyprshell-rs"), std::path::PathBuf::from("/usr/local/bin/hyprshell-rs"), std::path::PathBuf::from("/usr/bin/hyprshell-rs")].into_iter().find(|p| p.exists())
 }
 

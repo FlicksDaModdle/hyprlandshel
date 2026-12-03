@@ -44,7 +44,7 @@ pub struct PwEdit {
 }
 
 fn never_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_var().unwrap_or_default();
     std::path::Path::new(&home).join(".config/hyprshell-browser-wpe/passwords-never.json")
 }
 

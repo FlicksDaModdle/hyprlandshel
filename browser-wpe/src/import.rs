@@ -116,7 +116,7 @@ const MOBILE: &str = "Mobile bookmarks";
 const HISTORY_MAX: usize = 5000;
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+    PathBuf::from(crate::home_var().unwrap_or_default())
 }
 
 // ── finding them ───────────────────────────────────────────────────────

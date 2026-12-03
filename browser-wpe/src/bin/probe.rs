@@ -1,5 +1,10 @@
 #[path = "../engine.rs"]
 mod engine;
+
+/// What the browser's own crate root gives engine.rs: the home folder.
+pub fn home_var() -> Result<String, std::env::VarError> {
+    std::env::var("HOME")
+}
 use futures::StreamExt;
 fn main() {
     let url = std::env::args().nth(1).unwrap_or("https://example.com".into());
