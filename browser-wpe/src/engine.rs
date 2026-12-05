@@ -277,8 +277,13 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     if let Some(all) = wk::Settings::all_features() {
         for i in 0..all.length() {
             if let Some(f) = all.get(i) {
-                if f.identifier().is_some_and(|n| n == "PreferPageRenderingUpdatesNear60FPSEnabled" || n == "PreferPageRenderingUpdatesNear60FPS") {
+                let Some(n) = f.identifier() else { continue };
+                if n == "PreferPageRenderingUpdatesNear60FPSEnabled" || n == "PreferPageRenderingUpdatesNear60FPS" {
                     st.set_feature_enabled(&f, false);
+                }
+                // Spelling checked after the keystroke is on the page, not before it.
+                if (n == "AsynchronousSpellCheckingEnabled" || n == "AsynchronousSpellChecking") {
+                    st.set_feature_enabled(&f, true);
                 }
             }
         }

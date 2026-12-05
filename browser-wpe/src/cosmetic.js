@@ -26,17 +26,28 @@
         style.textContent = css;
         (document.head || document.documentElement).append(style);
     };
-    // What came since the last look waits a moment, and is looked through a few milliseconds at a time:
-    // never a long stop on a large page, and nothing for what was taken out again meanwhile.
-    let added = [];
-    const flush = async () => {
+    // The page is looked through now and then, not watched: being told of its changes (even doing
+    // nothing with them) cost a busy page a tenth of its speed. Often while it arrives and after a
+    // scroll or a click, which is when more comes; then every second, every two when nothing new has
+    // turned up for a while, and the longer a look takes (a very large page) the further apart.
+    let looked = 0;
+    let rounds = 0;
+    let quiet = 0;
+    let due = 0;
+    let spacing = 0;
+    const look = async () => {
         timer = 0;
-        const began = performance.now();
-        while (added.length && performance.now() - began < 3) {
-            const n = added.pop();
-            if (n.isConnected) scan(n);
+        let cost = 0;
+        if (!document.hidden && document.documentElement) {
+            looked = performance.now();
+            scan(document.documentElement);
+            cost = performance.now() - looked;
         }
-        if (added.length) later(30);
+        const arriving = rounds++ < 3;
+        quiet = pending.size || arriving ? 0 : quiet + 1;
+        const base = arriving ? 500 : quiet < 15 ? 1200 : 2000;
+        spacing = cost * 200;
+        later(Math.max(base, spacing));
         if (!pending.size) return;
         const keys = Array.from(pending);
         pending = new Set();
@@ -44,16 +55,16 @@
             put(await webkit.messageHandlers.hsCos.postMessage(JSON.stringify({ h: location.href, k: keys })));
         } catch (e) {}
     };
-    const later = (wait) => { if (!timer) timer = setTimeout(flush, wait); };
-    // Soon while a page is arriving; less often for one that never stops changing.
-    let rounds = 0;
-    new MutationObserver((list) => {
-        for (const m of list) {
-            if (m.type === 'attributes') add(m.target);
-            else for (const n of m.addedNodes) if (n.nodeType === 1) added.push(n);
-        }
-        if (added.length || pending.size) later(rounds++ < 20 ? 30 : 120);
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
-    if (document.documentElement) scan(document.documentElement);
-    later(0);
+    const later = (wait) => {
+        const at = performance.now() + wait;
+        if (timer && due <= at) return;
+        clearTimeout(timer);
+        due = at;
+        timer = setTimeout(look, wait);
+    };
+    const soon = () => { quiet = 0; if (performance.now() - looked > Math.max(1000, spacing)) later(300); };
+    for (const ev of ['scroll', 'click', 'keyup', 'visibilitychange']) addEventListener(ev, soon, { capture: true, passive: true });
+    addEventListener('DOMContentLoaded', () => later(0), true);
+    addEventListener('load', () => later(100), true);
+    look();
 })();
