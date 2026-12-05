@@ -577,6 +577,27 @@ pub fn fetch_lists(max_age: Duration) -> (Vec<String>, bool) {
     (t.into_iter().map(|x| x.1).collect(), c)
 }
 
+/// How old a list may get before it is fetched again (`most`: when none is nearer). uBlock's quick
+/// fixes are where sites that find the blocker (YouTube above all) are answered, often within hours.
+fn refresh_after(c: &Chosen, most: Duration) -> Duration {
+    // Refreshing off: nothing is fetched that is there.
+    if most > Duration::from_secs(365 * 86400) {
+        return most;
+    }
+    let hours = if c.name == "uBlock quick fixes" { 8 } else if c.name.starts_with("uBlock ") { 24 } else { 120 };
+    most.min(Duration::from_secs(hours * 3600))
+}
+
+fn old(c: &Chosen, most: Duration) -> bool {
+    let age = std::fs::metadata(dir().join(&c.file)).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+    !age.is_some_and(|a| a < refresh_after(c, most))
+}
+
+/// Whether any of the lists is due.
+pub fn due(lists: &[Chosen]) -> bool {
+    lists.iter().any(|c| old(c, Duration::from_secs(5 * 86400)))
+}
+
 /// The chosen lists that are missing or old, fetched into the cache; each list's text (with whether it
 /// is trusted), and whether any changed.
 pub fn fetch_chosen(max_age: Duration, lists: &[Chosen]) -> (Vec<(bool, String)>, bool) {
@@ -586,8 +607,7 @@ pub fn fetch_chosen(max_age: Duration, lists: &[Chosen]) -> (Vec<(bool, String)>
     let mut changed = false;
     for c in lists {
         let path = d.join(&c.file);
-        let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < max_age);
-        if !fresh {
+        if old(c, max_age) {
             match ureq::get(&c.url).timeout(Duration::from_secs(40)).call().and_then(|r| r.into_string().map_err(|e| e.into())) {
                 Ok(body) if body.len() > 200 => {
                     let _ = std::fs::write(&path, &body);

@@ -219,6 +219,40 @@ pub fn internal_page(q: &str) -> Option<u8> {
     }
 }
 
+/// Every how many logical pixels one falls on a whole screen pixel: 3 at a scale of 1⅔ (five screen
+/// pixels), 4 at 1¼, 1 at a whole scale. (Wayland's scales are 120ths.)
+fn grid(scale: f32) -> u32 {
+    let n = (scale * 120.0).round() as u32;
+    let (mut a, mut b) = (n.max(1), 120u32);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let q = 120 / a;
+    if q > 8 { 1 } else { q }
+}
+
+/// The part of `b` that begins and ends on whole screen pixels. A page's picture shown under the
+/// window has to: placed between pixels it is resampled, and all its text goes soft and uneven.
+fn on_pixels(b: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let q = grid(scale) as f32;
+    let up = |v: f32| ((v - 0.01) / q).ceil() * q;
+    let down = |v: f32| ((v + 0.01) / q).floor() * q;
+    let (x, y) = (up(f32::from(b.origin.x)), up(f32::from(b.origin.y)));
+    let (r, bt) = (down(f32::from(b.origin.x + b.size.width)), down(f32::from(b.origin.y + b.size.height)));
+    Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px((r - x).max(0.0)), px((bt - y).max(0.0))) }
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::*;
+    #[test]
+    fn pages_start_and_end_on_screen_pixels() {
+        assert_eq!((grid(1.0), grid(1.5), grid(1.25), grid(5.0 / 3.0), grid(2.0)), (1, 2, 4, 3, 1));
+        let b = on_pixels(Bounds { origin: gpui::point(px(0.0), px(85.0)), size: gpui::size(px(1728.0), px(995.0)) }, 5.0 / 3.0);
+        assert_eq!((f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)), (87.0, 1728.0, 993.0));
+    }
+}
+
 /// A pinch: the page's picture is scaled as the fingers move, and the page itself laid out at the new
 /// size once, when they lift (laying it out at every movement lags far behind them).
 #[derive(Clone, Copy)]
@@ -1174,6 +1208,22 @@ impl Browser {
                 })
                 .detach();
             }
+        }
+        // Lists that fall due while the browser stays open are fetched then too.
+        if self.primary {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(3600)).await;
+                let alive = this.update(cx, |b: &mut Browser, _cx| {
+                    let p = &b.prefs;
+                    if p.blocker && p.lists_auto && adblock::due(&adblock::chosen(&p.lists_off, &p.lists_on, &p.lists_custom)) {
+                        b.start_blocker(false);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            })
+            .detach();
         }
         // Privacy & data → "Start each session signed out": before any page loads.
         if self.prefs.fresh_start && self.primary {
@@ -3534,7 +3584,7 @@ impl Browser {
             return;
         }
         let engine = self.engine.clone();
-        // Refreshed by itself every five days, unless that is off (then only when asked, or when a
+        // Refreshed by itself as each list needs (a few hours to five days), unless that is off (then only when asked, or when a
         // list is missing).
         let max_age = if force || self.prefs.lists_auto { Duration::from_secs(5 * 86400) } else { Duration::from_secs(u64::MAX / 4) };
         let off = self.prefs.block_off.clone();
@@ -5924,7 +5974,31 @@ impl Render for Browser {
         let local = |b: &Bounds<Pixels>, p: gpui::Point<Pixels>| (f64::from(f32::from(p.x - b.origin.x)), f64::from(f32::from(p.y - b.origin.y)));
         let mut page = div().id("page").size_full().relative().overflow_hidden().when(!ul_live, |e| e.bg(t.ground)).cursor(cursor).track_focus(&self.focus)
             // Where the page is: its frames, shown under the window, go there.
-            .when(ul_live, |e| e.child(canvas(|b: Bounds<Pixels>, window: &mut Window, _cx| window.underlay_move(b), |_, _, _, _| {}).absolute().size_full()))
+            // The picture is on whole screen pixels; the sliver round it that leaves is painted as ground.
+            .when(ul_live, |e| {
+                let ground = t.ground;
+                e.child(canvas(
+                    |b: Bounds<Pixels>, window: &mut Window, _cx| {
+                        let p = on_pixels(b, window.scale_factor());
+                        window.underlay_move(p);
+                        p
+                    },
+                    move |b: Bounds<Pixels>, p: Bounds<Pixels>, window: &mut Window, _cx| {
+                        let rect = |x: Pixels, y: Pixels, w: Pixels, h: Pixels| Bounds { origin: gpui::point(x, y), size: gpui::size(w, h) };
+                        let (br, bb, pr, pb) = (b.origin.x + b.size.width, b.origin.y + b.size.height, p.origin.x + p.size.width, p.origin.y + p.size.height);
+                        for r in [
+                            rect(b.origin.x, b.origin.y, b.size.width, p.origin.y - b.origin.y),
+                            rect(b.origin.x, pb, b.size.width, bb - pb),
+                            rect(b.origin.x, p.origin.y, p.origin.x - b.origin.x, p.size.height),
+                            rect(pr, p.origin.y, br - pr, p.size.height),
+                        ] {
+                            if r.size.width > px(0.0) && r.size.height > px(0.0) {
+                                window.paint_quad(gpui::fill(r, ground));
+                            }
+                        }
+                    },
+                ).absolute().size_full())
+            })
             .on_mouse_move(cx.listener(move |b, e: &MouseMoveEvent, _w, _cx| {
                 let (x, y) = local(&b1.get(), e.position);
                 let mut m = mods(&e.modifiers);
@@ -6010,8 +6084,9 @@ impl Render for Browser {
             page = page.child(
                 canvas(
                     move |b: Bounds<Pixels>, window: &mut Window, _cx| {
-                        bounds_cell.set(b);
                         let s = window.scale_factor();
+                        let b = if want_ul.is_some() { on_pixels(b, s) } else { b };
+                        bounds_cell.set(b);
                         let want = (f32::from(b.size.width).round() as i32, f32::from(b.size.height).round() as i32, (s * 100.0).round() as i32);
                         if want.0 > 0 && want.1 > 0 && sent.get() != want {
                             sent.set(want);

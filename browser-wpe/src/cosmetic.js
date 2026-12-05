@@ -26,22 +26,17 @@
         style.textContent = css;
         (document.head || document.documentElement).append(style);
     };
-    // The page is not followed change by change: being told of every element put in and taken out costs
-    // a busy page a good part of its speed, however little is then done with them. At the first change
-    // the watching stops; a little later the page is looked through once, and watched again.
-    let watching = false;
-    const watch = () => {
-        watching = true;
-        observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
-    };
+    // What came since the last look waits a moment, and is looked through a few milliseconds at a time:
+    // never a long stop on a large page, and nothing for what was taken out again meanwhile.
+    let added = [];
     const flush = async () => {
         timer = 0;
         const began = performance.now();
-        if (document.documentElement) scan(document.documentElement);
-        // Soon while a page is arriving; less often for one that never stops changing, and the less the
-        // longer a look takes (a very large page).
-        wait = Math.min(2000, Math.max(rounds++ < 20 ? 50 : 300, (performance.now() - began) * 50));
-        if (!watching) watch();
+        while (added.length && performance.now() - began < 3) {
+            const n = added.pop();
+            if (n.isConnected) scan(n);
+        }
+        if (added.length) later(30);
         if (!pending.size) return;
         const keys = Array.from(pending);
         pending = new Set();
@@ -49,12 +44,16 @@
             put(await webkit.messageHandlers.hsCos.postMessage(JSON.stringify({ h: location.href, k: keys })));
         } catch (e) {}
     };
+    const later = (wait) => { if (!timer) timer = setTimeout(flush, wait); };
+    // Soon while a page is arriving; less often for one that never stops changing.
     let rounds = 0;
-    let wait = 50;
-    const observer = new MutationObserver(() => {
-        observer.disconnect();
-        watching = false;
-        if (!timer) timer = setTimeout(flush, wait);
-    });
-    flush();
+    new MutationObserver((list) => {
+        for (const m of list) {
+            if (m.type === 'attributes') add(m.target);
+            else for (const n of m.addedNodes) if (n.nodeType === 1) added.push(n);
+        }
+        if (added.length || pending.size) later(rounds++ < 20 ? 30 : 120);
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
+    if (document.documentElement) scan(document.documentElement);
+    later(0);
 })();

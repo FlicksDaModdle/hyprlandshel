@@ -1201,6 +1201,8 @@ thread_local! {
     static UL_VIEWS: RefCell<HashMap<usize, (u64, bool)>> = RefCell::new(HashMap::new());
     static UL_ORIG: std::cell::Cell<Option<RenderFn>> = const { std::cell::Cell::new(None) };
     static UL_HELD: RefCell<HashMap<u64, Held>> = RefCell::new(HashMap::new());
+    /// Each tab's newest picture shown as it is.
+    static SHOWN: RefCell<HashMap<u64, wp::Buffer>> = RefCell::new(HashMap::new());
     static UL_NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static UL_CMD: RefCell<Option<UnboundedSender<Cmd>>> = const { RefCell::new(None) };
 }
@@ -1344,16 +1346,13 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
         let latest: Rc<RefCell<Option<wp::Buffer>>> = Rc::new(RefCell::new(None));
         let scheduled = Rc::new(std::cell::Cell::new(false));
         let last = Rc::new(std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_millis(100)));
-        let snap = Rc::new(std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(5)));
         wpe.connect_buffer_rendered(move |_v, buf| {
-            // Shown as it is: only a copy now and then, for its thumbnail (and as it was, should it
-            // stop being shown so).
+            // Shown as it is: nothing is copied. (A copy, even one a second, is the whole page read
+            // back from the graphics card with input waiting meanwhile.) The newest is only
+            // remembered, and copied when the tab stops being shown so: for its thumbnail, and as
+            // it was.
             if ul_on(id) {
-                if snap.get().elapsed() < std::time::Duration::from_millis(1000) {
-                    return;
-                }
-                snap.set(std::time::Instant::now());
-                deliver(&h, id, buf);
+                SHOWN.with(|m| m.borrow_mut().insert(id, buf.clone()));
                 return;
             }
             *latest.borrow_mut() = Some(buf.clone());
@@ -2111,6 +2110,9 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         Cmd::AddCookies(list) => add_cookies(host, list),
         Cmd::GenericHides(map, off) => GENERIC.with(|g| *g.borrow_mut() = (map, off)),
         Cmd::Underlay(id, on) => {
+            if let Some(buf) = SHOWN.with(|m| m.borrow_mut().remove(&id)).filter(|_| !on) {
+                deliver(host, id, &buf);
+            }
             UL_VIEWS.with(|m| {
                 for (i, o) in m.borrow_mut().values_mut() {
                     if *i == id {
