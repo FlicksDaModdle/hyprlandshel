@@ -55,6 +55,9 @@ struct Slot {
     dir: i32,
     phase: Phase,
     fitted: bool,
+    /// Fit was asked for: a picture smaller than the window is enlarged to it too (as it opens, one
+    /// is shown no larger than it is).
+    fill: bool,
     zoom: f32,
     pan: (f32, f32),
     rot: i32,
@@ -63,11 +66,12 @@ struct Slot {
 
 impl Slot {
     fn new() -> Slot {
-        Slot { path: None, loaded: None, failed: false, token: 0, dir: 0, phase: Phase::Hidden, fitted: true, zoom: 1.0, pan: (0.0, 0.0), rot: 0, glide: false }
+        Slot { path: None, loaded: None, failed: false, token: 0, dir: 0, phase: Phase::Hidden, fitted: true, fill: false, zoom: 1.0, pan: (0.0, 0.0), rot: 0, glide: false }
     }
     fn reset(&mut self) {
         self.glide = false;
         self.fitted = true;
+        self.fill = false;
         self.zoom = 1.0;
         self.pan = (0.0, 0.0);
         self.rot = 0;
@@ -93,6 +97,7 @@ struct Viewer {
     toast_last: String,
     last_move: Instant,
     stage_hover: bool,
+    bar_hover: bool,
     strip_hover: bool,
     hovered: Option<String>,
     pressed: Option<String>,
@@ -127,6 +132,7 @@ impl Viewer {
             toast_last: String::new(),
             last_move: Instant::now() - Duration::from_secs(60),
             stage_hover: false,
+            bar_hover: false,
             strip_hover: false,
             hovered: None,
             pressed: None,
@@ -175,6 +181,7 @@ impl Viewer {
 
     // ── the folder ───────────────────────────────────────────────────────
     fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.wake(cx);
         let list = backend::siblings(path);
         if list.is_empty() {
             self.say("No pictures there", cx);
@@ -188,6 +195,7 @@ impl Viewer {
     }
 
     fn open_many(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.wake(cx);
         if paths.len() > 1 {
             self.files = paths.into_iter().filter(|p| backend::is_image(p)).collect();
             self.home.show = false;
@@ -305,7 +313,31 @@ impl Viewer {
         if w <= 0.0 || h <= 0.0 {
             return 1.0;
         }
-        self.actual().min(self.stage.0 / w).min(self.stage.1 / h)
+        let most = if s.fill { f32::MAX } else { self.actual() };
+        most.min(self.stage.0 / w).min(self.stage.1 / h)
+    }
+
+    /// The zoom button: fit the window, or the picture's own size.
+    fn toggle_fit(&mut self) {
+        if self.cur().loaded.is_none() {
+            return;
+        }
+        let (own, filled) = (self.actual(), { let (w, h) = self.cur().nat(); (self.stage.0 / w.max(1.0)).min(self.stage.1 / h.max(1.0)) });
+        let small = filled > own * 1.001;
+        if self.cur().fitted && (self.cur().fill || !small) {
+            let s = self.cur_mut();
+            s.fill = false;
+            // A small picture's own size is how it opened.
+            if small {
+                s.glide = true;
+                s.fitted = true;
+                s.pan = (0.0, 0.0);
+            } else {
+                self.actual_size(None);
+            }
+        } else {
+            self.fit();
+        }
     }
 
     fn mag(&self, s: &Slot) -> f32 {
@@ -358,6 +390,7 @@ impl Viewer {
         let s = self.cur_mut();
         s.glide = true;
         s.fitted = true;
+        s.fill = true;
         s.pan = (0.0, 0.0);
     }
 
@@ -421,6 +454,37 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Something was done with the pointer: the controls show, and go again after a few seconds.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        self.last_move = Instant::now();
+        let t = self.last_move;
+        cx.spawn(async move |this, cx| {
+            for wait in [2300u64, 800] {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.last_move == t {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether the title bar and the filmstrip are out of the picture's way: nothing has moved for a
+    /// while, and none of the controls is in use.
+    fn put_away(&self) -> bool {
+        self.current().is_some()
+            && !self.home.show
+            && !self.info_open
+            && !self.more_open
+            && !(self.stage_hover && self.strip_hover)
+            && !self.bar_hover
+            && self.drag.is_none()
+            && self.last_move.elapsed() >= Duration::from_millis(3000)
+    }
+
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
         let (ctrl, shift) = (m.control, m.shift);
@@ -471,8 +535,8 @@ impl Viewer {
 
     // ── mouse ────────────────────────────────────────────────────────────
     fn stage_top(&mut self, window: &Window) -> f32 {
-        let fs = window.is_fullscreen();
-        let y = self.springs.get("bar_y", if fs { -(BAR as f64) } else { 0.0 }, 360.0, if fs { 0.0 } else { 0.8 }) as f32;
+        let away = window.is_fullscreen() || self.put_away();
+        let y = self.springs.get("bar_y", if away { -(BAR as f64) } else { 0.0 }, 360.0, if away { 0.0 } else { 0.8 }) as f32;
         y + BAR
     }
 
@@ -542,7 +606,6 @@ impl Viewer {
     fn mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let top = self.stage_top(window);
         let at = self.rel(e.position, top);
-        self.last_move = Instant::now();
         self.stage_hover = true;
         if let (Some(from), Some(MouseButton::Left)) = (self.drag, e.pressed_button) {
             self.cur_mut().glide = false;
@@ -550,18 +613,6 @@ impl Viewer {
             self.set_pan(px_ + at.0 - from.0, py_ + at.1 - from.1);
             self.drag = Some(at);
         }
-        // The side arrows and filmstrip go away again when the pointer rests.
-        let t = self.last_move;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2300)).await;
-            let _ = this.update(cx, |v, cx| {
-                if v.last_move == t {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn chrome_shown(&self) -> bool {
@@ -640,8 +691,9 @@ impl Render for Viewer {
         let has = self.current().is_some();
         let n = self.files.len();
 
-        // Geometry: the bar slides away in full screen, the info panel in and out.
-        let bar_y = self.springs.get("bar_y", if fs { -(BAR as f64) } else { 0.0 }, 360.0, if fs { 0.0 } else { 0.8 }) as f32;
+        // Geometry: the bar slides away in full screen and when nothing moves, the info panel in and out.
+        let away = self.put_away();
+        let bar_y = self.springs.get("bar_y", if fs || away { -(BAR as f64) } else { 0.0 }, 360.0, if fs || away { 0.0 } else { 0.8 }) as f32;
         let stage_top = bar_y + BAR;
         let info_w = self.springs.get("info_w", if self.info_open && has && !self.home.show { 280.0 } else { 0.0 }, 380.0, 0.5) as f32;
         let (sw, sh) = ((ww - info_w).max(1.0), (wh - stage_top).max(1.0));
@@ -664,7 +716,7 @@ impl Render for Viewer {
             let Some(l) = self.slots[k].loaded.as_ref() else { continue };
             let image = l.image.clone();
             let (nw, nh) = (l.w as f32, l.h as f32);
-            let fit = if nw > 0.0 && nh > 0.0 { self.actual().min(sw / nw).min(sh / nh) } else { 1.0 };
+            let fit = self.fit_for(&self.slots[k]);
             let mag = if fitted { fit } else { zoom };
             let (tw, th) = ((nw * mag) as f64, (nh * mag) as f64);
             let leaving = phase == Phase::Leaving;
@@ -700,11 +752,12 @@ impl Render for Viewer {
             );
         }
         let failed = self.cur().failed;
-        let zoom_text = if !has || self.home.show { "—".to_string() } else if self.cur().fitted { "Fit".to_string() } else { format!("{}", (self.mag(self.cur()) / self.actual() * 100.0).round() as i32) + "%" };
+        let as_opened = self.cur().fitted && !self.cur().fill && (self.mag(self.cur()) - self.actual()).abs() < 1e-4;
+        let zoom_text = if !has || self.home.show { "—".to_string() } else if self.cur().fitted && !as_opened { "Fit".to_string() } else { format!("{}", (self.mag(self.cur()) / self.actual() * 100.0).round() as i32) + "%" };
 
         // ── the stage ────────────────────────────────────────────────────
         let chrome = self.chrome_shown();
-        let strip_wanted = n > 1 && (!fs || self.strip_hover || chrome);
+        let strip_wanted = n > 1 && !away && (!fs || self.strip_hover || chrome);
         let mut stage = div()
             .id("stage")
             .absolute()
@@ -948,9 +1001,7 @@ impl Render for Viewer {
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|_v, _e, _w, cx| cx.stop_propagation()))
                 .on_click(cx.listener(|v, _e: &ClickEvent, _w, cx| {
-                    if v.cur().loaded.is_some() {
-                        if v.cur().fitted { v.actual_size(None) } else { v.fit() }
-                    }
+                    v.toggle_fit();
                     cx.notify();
                 })),
         );
@@ -1035,6 +1086,10 @@ impl Render for Viewer {
 
         let bar = div()
             .id("bar")
+            .on_hover(cx.listener(|v, h: &bool, _w, cx| {
+                v.bar_hover = *h;
+                v.wake(cx);
+            }))
             .absolute()
             .left_0()
             .top(px(bar_y))
@@ -1162,6 +1217,8 @@ impl Render for Viewer {
         }
 
         div()
+            .id("root")
+            .on_mouse_move(cx.listener(|v, _e: &MouseMoveEvent, _w, cx| v.wake(cx)))
             .key_context("Images")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| v.key(e, w, cx)))
