@@ -10,6 +10,7 @@ mod adblock;
 mod bookmarks;
 mod bookmarks_ui;
 mod complete;
+mod screen;
 mod devtools;
 mod downloads;
 mod downloads_page;

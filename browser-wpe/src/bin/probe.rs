@@ -1,5 +1,7 @@
 #[path = "../engine.rs"]
 mod engine;
+#[path = "../screen.rs"]
+mod screen;
 #[path = "../translate.rs"]
 #[allow(dead_code)]
 mod translate;

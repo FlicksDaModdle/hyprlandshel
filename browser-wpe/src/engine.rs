@@ -273,6 +273,16 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
     st.set_sans_serif_font_family(sans);
     st.set_serif_font_family(serif);
     st.set_monospace_font_family(mono);
+    // WebKit holds pages near 60 frames a second on faster screens unless told not to.
+    if let Some(all) = wk::Settings::all_features() {
+        for i in 0..all.length() {
+            if let Some(f) = all.get(i) {
+                if f.identifier().is_some_and(|n| n == "PreferPageRenderingUpdatesNear60FPSEnabled" || n == "PreferPageRenderingUpdatesNear60FPS") {
+                    st.set_feature_enabled(&f, false);
+                }
+            }
+        }
+    }
     st.set_enable_javascript(p.javascript);
     st.set_auto_load_images(p.images);
     st.set_javascript_can_open_windows_automatically(p.popups);
@@ -570,6 +580,10 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 return;
             }
             display.set_primary();
+            let hz = crate::screen::monitor_rate();
+            if hz > 60 {
+                crate::screen::add(&display, hz);
+            }
             let home = crate::home_var().unwrap_or_default();
             let data = format!("{home}/.local/share/hyprshell-browser-wpe/data");
             let cache = format!("{home}/.cache/hyprshell-browser-wpe");
@@ -1320,6 +1334,9 @@ fn wire(host: &Rc<Host>, id: u64, view: &wk::WebView, private: bool) -> Tab {
     let wpe = view.wpe_view().expect("a WPE view");
     watch_cursor(host, id, &wpe);
     let toplevel = wpe.toplevel();
+    if let Some(t) = &toplevel {
+        crate::screen::place(t);
+    }
     // Pixels: at most a copy every 16 ms, always of the newest frame, so a page that paints
     // faster than the screen (or never stops animating) costs what the screen can show.
     {
