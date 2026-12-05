@@ -917,6 +917,35 @@ fn make_spare(h: &Rc<Host>) {
     *h.spare.borrow_mut() = Some(v);
 }
 
+thread_local! {
+    /// Tabs just given a new size, with the newest asked for since.
+    static RESIZING: RefCell<HashMap<u64, Option<(i32, i32, f64)>>> = RefCell::new(HashMap::new());
+}
+
+fn resize(host: &Rc<Host>, id: u64, w: i32, h: i32, scale: f64) {
+    let tl = host.tabs.borrow().get(&id).and_then(|t| t.toplevel.clone());
+    if let Some(tl) = tl {
+        if (tl.scale() - scale).abs() > 1e-6 {
+            tl.scale_changed(scale);
+        }
+        tl.resize(w.max(1), h.max(1));
+    }
+}
+
+fn resize_later(host: Rc<Host>, id: u64) {
+    after(std::time::Duration::from_millis(50), move || {
+        match RESIZING.with(|m| m.borrow_mut().get_mut(&id).and_then(Option::take)) {
+            Some((w, h, scale)) => {
+                resize(&host, id, w, h, scale);
+                resize_later(host, id);
+            }
+            None => {
+                RESIZING.with(|m| m.borrow_mut().remove(&id));
+            }
+        }
+    });
+}
+
 fn after(d: std::time::Duration, f: impl FnOnce() + 'static) {
     glib::MainContext::ref_thread_default().spawn_local(async move {
         glib::timeout_future(d).await;
@@ -1915,12 +1944,16 @@ fn handle(host: &Rc<Host>, c: Cmd) {
                 v.stop_loading();
             }
         }
+        // A window being dragged by its corner asks for a new size many times a second, and laying a
+        // large page out takes longer than that: the first is given at once, then the newest every
+        // little while, and the last always.
         Cmd::Resize { id, w, h, scale } => {
-            if let Some((_, _, Some(tl))) = tab(id) {
-                if (tl.scale() - scale).abs() > 1e-6 {
-                    tl.scale_changed(scale);
-                }
-                tl.resize(w.max(1), h.max(1));
+            if RESIZING.with(|m| m.borrow().contains_key(&id)) {
+                RESIZING.with(|m| m.borrow_mut().insert(id, Some((w, h, scale))));
+            } else {
+                resize(host, id, w, h, scale);
+                RESIZING.with(|m| m.borrow_mut().insert(id, None));
+                resize_later(host.clone(), id);
             }
         }
         Cmd::Move { id, x, y, mods } => {

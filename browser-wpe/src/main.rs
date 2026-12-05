@@ -6614,6 +6614,11 @@ fn main() {
     let _ = GPU_AT_START.set((p0.gpu_draw, p0.hw_video));
     #[allow(unused_unsafe)]
     unsafe {
+        // The engine's link to screen readers is left off: its library crashed the browser
+        // (spi_register_object_to_path, from WebKit, 2026-12-05). BROWSER_ACCESSIBILITY=1 turns it on.
+        if std::env::var_os("BROWSER_ACCESSIBILITY").is_none() {
+            std::env::set_var("NO_AT_BRIDGE", "1");
+        }
         if !p0.gpu_draw {
             std::env::set_var("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1");
         }
