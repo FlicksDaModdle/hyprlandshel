@@ -394,6 +394,8 @@ struct Browser {
     layout: Layout,
     pub style: Style,
     history: Vec<(String, String, u64)>,
+    /// Visits not yet written (they are, a moment later: a page reports its address and then its title).
+    history_unsaved: bool,
     history_open: bool,
     h_search: Entity<TextInput>,
     menu: Option<(u64, gpui::Point<Pixels>)>,
@@ -973,6 +975,7 @@ impl Browser {
             layout: if load_style() == Style::Arc || load_settings().0 == "side" { Layout::Side } else { Layout::Bar },
             style: load_style(),
             history: load_history(),
+            history_unsaved: false,
             history_open: false,
             h_search,
             menu: None,
@@ -2070,10 +2073,33 @@ impl Browser {
             self.history.insert(0, (url.to_string(), title.to_string(), now_secs()));
         }
         self.history.truncate(HISTORY_KEEP);
-        save_history(&self.history);
+        self.history_unsaved = true;
+    }
+
+    /// Visits written two seconds after the first not yet written: the whole history once, not at every
+    /// address and title a page reports.
+    fn save_history_soon(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |b: &mut Browser, _cx| {
+                if b.history_unsaved {
+                    b.history_unsaved = false;
+                    save_history(&b.history);
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_event(&mut self, ev: Ev, cx: &mut Context<Self>) {
+        let was_unsaved = self.history_unsaved;
+        self.on_event_inner(ev, cx);
+        if self.history_unsaved && !was_unsaved {
+            self.save_history_soon(cx);
+        }
+    }
+
+    fn on_event_inner(&mut self, ev: Ev, cx: &mut Context<Self>) {
         match ev {
             Ev::Dmabuf { id, frame } => {
                 // Not the tab shown as it is (any more): dropped, which gives WebKit its buffer back.
