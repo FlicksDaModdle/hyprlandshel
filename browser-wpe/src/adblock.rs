@@ -116,8 +116,8 @@ pub fn rules_key(off: &[String], cosmetic_off: &[String], lists: &[Chosen], mine
         }
     }
     let names: Vec<&str> = lists.iter().map(|c| c.file.as_str()).collect();
-    // ("g2": generic hiding by class and id left to the pages.)
-    format!("g2|{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
+    // ("g3": generic hiding by class and id left to the pages, and the rest looked for by them.)
+    format!("g3|{}|{}|{}|{h:x}", off_key(off), off_key(cosmetic_off), names.join(","))
 }
 
 /// The servers the lists block outright (`||host^`, less those let through), for the shield's count.
@@ -426,6 +426,43 @@ pub fn generic_key(sel: &str) -> Option<String> {
     Some(format!("{kind}{name}"))
 }
 
+/// The hiding selectors that could match on any page but need no class or id to (`a[href^=…]`,
+/// `div[id^=…]`, and those for every site but a few), with the sites they are not for. They are not
+/// WebKit's: as style rules they are checked against every element of every page at each style change
+/// (and one that reads an attribute makes every change of it a style change). The page looks for
+/// them now and then instead, and only those it finds become style rules (cosmetic.js).
+pub fn generic_lazy(texts: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
+    for t in texts {
+        for line in t.lines() {
+            let line = line.trim();
+            if line.starts_with('!') || line.contains("#@#") {
+                continue;
+            }
+            let Some(i) = line.find("##") else { continue };
+            let (domains, sel) = (&line[..i], &line[i + 2..]);
+            if !plain_selector(sel) || !seen.insert(line.to_string()) {
+                continue;
+            }
+            if domains.is_empty() {
+                if generic_key(sel).is_none() {
+                    out.push((sel.to_string(), vec![]));
+                }
+            } else if lazy_domains(domains) {
+                let not: Vec<String> = domains.split(',').map(|d| d.trim().trim_start_matches('~').to_string()).filter(|d| !d.is_empty()).collect();
+                out.push((sel.to_string(), not));
+            }
+        }
+    }
+    out
+}
+
+/// "~a.com,~b.com": for every site but those.
+fn lazy_domains(domains: &str) -> bool {
+    domains.split(',').all(|d| d.trim().starts_with('~'))
+}
+
 /// The generic hiding selectors that start with a class or id, by it ("." or "#" and the name).
 pub fn generic_keyed(texts: &[String]) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
@@ -520,6 +557,9 @@ fn convert_lists(texts: &[String]) -> Parts {
                 }
                 if domains.is_empty() {
                     generic.push(sel.to_string());
+                } else if lazy_domains(domains) {
+                    // Looked for by the page (generic_lazy).
+                    continue;
                 } else {
                     let (y, n) = domain_list(domains);
                     if y.is_empty() && n.is_empty() {
@@ -549,12 +589,9 @@ fn convert_lists(texts: &[String]) -> Parts {
     }
     // Element hiding, many selectors to a rule.
     let mut hides: Vec<Value> = vec![];
-    // Generic hiding that starts with a class or an id is not WebKit's (it would match every rule
-    // against every page): the page asks for the ones its classes and ids have (generic_keyed).
-    generic.retain(|s| generic_key(s).is_none());
-    for chunk in generic.chunks(120) {
-        hides.push(json!({ "trigger": { "url-filter": ".*" }, "action": { "type": "css-display-none", "selector": chunk.join(", ") } }));
-    }
+    // Generic hiding is not WebKit's: the page asks for the rules its classes and ids call for
+    // (generic_keyed), and looks for the rest itself (generic_lazy).
+    generic.clear();
     for (y, n, sels) in by_site.values() {
         for chunk in sels.chunks(60) {
             let mut trig = serde_json::Map::new();
@@ -921,11 +958,16 @@ mod tests {
 
     #[test]
     fn cosmetic_and_whole_list() {
-        let text = "! comment\n##.ad-banner\n##div[data-ad]\nexample.com##.sidebar-ad\nexample.org##.x:has-text(sponsored)\n||doubleclick.net^\n@@||doubleclick.net^$domain=ok.com\n".to_string();
+        let text = "! comment\n##.ad-banner\n##div[data-ad]\n~skip.com##.everywhere-ad\nexample.com##.sidebar-ad\nexample.org##.x:has-text(sponsored)\n||doubleclick.net^\n@@||doubleclick.net^$domain=ok.com\n".to_string();
         let (json, n) = convert(&[text.clone()]);
         let v: Value = serde_json::from_str(&json).unwrap();
-        // block, generic hide (div[data-ad]), site hide, exception; :has-text is not WebKit's.
-        assert_eq!(n, 4);
+        // block, site hide, exception; :has-text is not WebKit's, and generic hiding is the page's.
+        assert_eq!(n, 3);
+        assert!(!json.contains("data-ad") && !json.contains("everywhere-ad"));
+        let lazy = generic_lazy(&[text.clone()]);
+        assert!(lazy.contains(&("div[data-ad]".to_string(), vec![])));
+        assert!(lazy.contains(&(".everywhere-ad".to_string(), vec!["skip.com".to_string()])));
+        assert!(!lazy.iter().any(|l| l.0 == ".ad-banner" || l.0 == ".sidebar-ad"));
         let kinds: Vec<&str> = v.as_array().unwrap().iter().map(|r| r["action"]["type"].as_str().unwrap()).collect();
         assert_eq!(kinds.last(), Some(&"ignore-previous-rules"));
         assert!(kinds.contains(&"css-display-none"));

@@ -11,6 +11,7 @@ mod bookmarks;
 mod bookmarks_ui;
 mod complete;
 mod screen;
+mod perf;
 mod devtools;
 mod downloads;
 mod downloads_page;
@@ -3580,7 +3581,7 @@ impl Browser {
         self.send_site_rules();
         if !self.prefs.blocker {
             self.engine.send(Cmd::BlockerOff);
-            self.engine.send(Cmd::GenericHides(Default::default(), vec![]));
+            self.engine.send(Cmd::GenericHides(Default::default(), vec![], vec![]));
             return;
         }
         let engine = self.engine.clone();
@@ -3629,7 +3630,7 @@ impl Browser {
                 let plain: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
                 let mut none: Vec<String> = off.clone();
                 none.extend(cosmetic_off.iter().cloned());
-                engine.send(Cmd::GenericHides(adblock::generic_keyed(&plain), none));
+                engine.send(Cmd::GenericHides(adblock::generic_keyed(&plain), none, adblock::generic_lazy(&plain)));
             }
             if texts.is_empty() || (!changed && same && marker.exists()) {
                 engine.send(Cmd::BlockerLoad);
@@ -5841,8 +5842,8 @@ impl Browser {
     }
 }
 
-impl Render for Browser {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Browser {
+    fn render_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let moving = self.springs.step();
         self.tab_bounds.borrow_mut().clear();
         let in_front = window.is_window_active();
@@ -6529,6 +6530,15 @@ impl Render for Browser {
             window.request_animation_frame();
         }
         root
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t0 = perf::start();
+        let el = self.render_all(window, cx).into_any_element();
+        perf::frame(t0);
+        el
     }
 }
 

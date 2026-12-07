@@ -35,12 +35,34 @@
     let quiet = 0;
     let due = 0;
     let spacing = 0;
+    // Rules that need no class or id (`a[href^=…]`): looked for, a few at a time in one search; those
+    // found become style rules, so a page pays for the few that match it, not all of them.
+    let lazy = null;
+    const findLazy = () => {
+        if (!lazy || !lazy.length) return;
+        const rest = [];
+        const found = [];
+        for (let i = 0; i < lazy.length; i += 40) {
+            const part = lazy.slice(i, i + 40);
+            let hit = true;
+            try { hit = !!document.querySelector(part.join(',')); } catch (e) {}
+            if (!hit) { rest.push(...part); continue; }
+            for (const sel of part) {
+                let m = false;
+                try { m = !!document.querySelector(sel); } catch (e) { continue; }
+                (m ? found : rest).push(sel);
+            }
+        }
+        lazy = rest;
+        if (found.length) put(found.map((s) => s + '{display:none!important}').join('\n'));
+    };
     const look = async () => {
         timer = 0;
         let cost = 0;
         if (!document.hidden && document.documentElement) {
             looked = performance.now();
             scan(document.documentElement);
+            findLazy();
             cost = performance.now() - looked;
         }
         const arriving = rounds++ < 3;
@@ -66,5 +88,9 @@
     for (const ev of ['scroll', 'click', 'keyup', 'visibilitychange']) addEventListener(ev, soon, { capture: true, passive: true });
     addEventListener('DOMContentLoaded', () => later(0), true);
     addEventListener('load', () => later(100), true);
+    webkit.messageHandlers.hsCos.postMessage(JSON.stringify({ h: location.href, lazy: true })).then((j) => {
+        try { lazy = JSON.parse(j); } catch (e) { lazy = []; }
+        findLazy();
+    }, () => {});
     look();
 })();

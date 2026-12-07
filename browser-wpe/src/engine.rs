@@ -88,7 +88,7 @@ pub enum Cmd {
     /// Cookies brought in from another browser.
     AddCookies(Vec<ImportCookie>),
     /// Generic element hiding, by the class or id each rule needs; and the sites it is off on.
-    GenericHides(HashMap<String, Vec<String>>, Vec<String>),
+    GenericHides(HashMap<String, Vec<String>>, Vec<String>, Vec<(String, Vec<String>)>),
     /// Look this site's address up (DNS) now: it is likely to be opened.
     PrefetchDns(String),
     /// The tab's frames go to the window as they are (dmabufs), or (false) as pixels.
@@ -282,7 +282,7 @@ fn apply_settings(st: &wk::Settings, p: &EnginePrefs) {
                     st.set_feature_enabled(&f, false);
                 }
                 // Spelling checked after the keystroke is on the page, not before it.
-                if (n == "AsynchronousSpellCheckingEnabled" || n == "AsynchronousSpellChecking") {
+                if n == "AsynchronousSpellCheckingEnabled" || n == "AsynchronousSpellChecking" {
                     st.set_feature_enabled(&f, true);
                 }
             }
@@ -692,7 +692,8 @@ pub fn start() -> (Engine, UnboundedReceiver<Ev>) {
                 ucm.connect_script_message_with_reply_received(Some("hsCos"), move |_m, value, reply| {
                     let v: serde_json::Value = serde_json::from_str(&value.to_str()).unwrap_or_default();
                     let keys: Vec<String> = v["k"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                    let css = generic_css(v["h"].as_str().unwrap_or(""), &keys);
+                    let href = v["h"].as_str().unwrap_or("");
+                    let css = if v["lazy"].as_bool() == Some(true) { lazy_json(href) } else { generic_css(href, &keys) };
                     let ctx = value.context();
                     if let Some(c) = ctx {
                         reply.return_value(&wpe_java_script_core::Value::new_string(&c, Some(&css)));
@@ -852,6 +853,22 @@ fn form_suggestions(keys: &[String], typed: &str) -> Vec<String> {
 thread_local! {
     /// Generic hiding rules by the class or id they need, and the sites hiding is off on.
     static GENERIC: RefCell<(HashMap<String, Vec<String>>, Vec<String>)> = RefCell::new(Default::default());
+    /// The generic hiding rules the page looks for itself, with the sites each is not for.
+    static LAZY: RefCell<Vec<(String, Vec<String>)>> = const { RefCell::new(vec![]) };
+}
+
+/// The rules a page on `href` looks for itself, as a JSON list (none where hiding is off).
+fn lazy_json(href: &str) -> String {
+    let host = host_of(href);
+    let on = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if GENERIC.with(|g| g.borrow().1.iter().any(|d| on(d))) {
+        return "[]".into();
+    }
+    LAZY.with(|l| {
+        let l = l.borrow();
+        let list: Vec<&str> = l.iter().filter(|(_, not)| !not.iter().any(|d| on(d))).map(|(s, _)| s.as_str()).collect();
+        serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())
+    })
 }
 
 /// The hiding rules a page's classes and ids call for, as a style sheet (each rule on its own: one
@@ -2146,7 +2163,10 @@ fn handle(host: &Rc<Host>, c: Cmd) {
         Cmd::PrefetchDns(h) => prefetch(host, &h),
         Cmd::Forms(list) => FORMS.with(|f| *f.borrow_mut() = list),
         Cmd::AddCookies(list) => add_cookies(host, list),
-        Cmd::GenericHides(map, off) => GENERIC.with(|g| *g.borrow_mut() = (map, off)),
+        Cmd::GenericHides(map, off, lazy) => {
+            GENERIC.with(|g| *g.borrow_mut() = (map, off));
+            LAZY.with(|l| *l.borrow_mut() = lazy);
+        }
         Cmd::Underlay(id, on) => {
             if let Some(buf) = SHOWN.with(|m| m.borrow_mut().remove(&id)).filter(|_| !on) {
                 deliver(host, id, &buf);
