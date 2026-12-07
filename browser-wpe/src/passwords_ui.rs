@@ -4,7 +4,7 @@
 use crate::engine::Cmd;
 use crate::passwords::{self, Gate, Login};
 use crate::{quick, Browser, BAR_H};
-use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, Entity, FontWeight, MouseButton, MouseDownEvent, SharedString};
+use gpui::{div, prelude::*, px, ClickEvent, Context, CursorStyle, Entity, FontWeight, MouseDownEvent, SharedString};
 use hyprshell_gpui_kit::{icons, input::{InputEvent, TextInput}, theme};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};

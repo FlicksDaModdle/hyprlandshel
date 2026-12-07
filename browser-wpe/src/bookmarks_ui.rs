@@ -342,18 +342,6 @@ impl Browser {
 
     // ── the manager ──────────────────────────────────────────────────────
 
-    pub fn bm_start_edit(&mut self, url: &str, cx: &mut Context<Self>) {
-        let t = self.theme;
-        let Some(i) = self.bookmarks.find(url) else { return };
-        let it = self.bookmarks.items[i].clone();
-        let name = cx.new(|cx| TextInput::new(cx, "Name", t.ink, t.ink3, t.accent, 13.0));
-        name.update(cx, |n, cx| n.set_text(&it.title, cx));
-        let addr = cx.new(|cx| TextInput::new(cx, "Address", t.ink, t.ink3, t.accent, 13.0));
-        addr.update(cx, |n, cx| n.set_text(&it.url, cx));
-        self.bm_edit = Some(BmEdit { url: it.url, name, addr, folder: it.folder });
-        cx.notify();
-    }
-
     fn bm_save_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = self.bm_edit.take() {
             if let Some(i) = self.bookmarks.find(&e.url) {

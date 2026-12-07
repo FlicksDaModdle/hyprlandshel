@@ -468,6 +468,7 @@ impl ChromeKeys {
         ChromeKeys { v10: vec![chrome_key(b"peanuts"), chrome_key(b"")], v11 }
     }
 
+#[cfg(test)]
     pub fn test(secret: &str) -> ChromeKeys {
         ChromeKeys { v10: vec![chrome_key(b"peanuts")], v11: vec![chrome_key(secret.as_bytes())] }
     }

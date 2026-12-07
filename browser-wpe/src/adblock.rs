@@ -482,11 +482,13 @@ pub fn generic_keyed(texts: &[String]) -> HashMap<String, Vec<String>> {
     map
 }
 
+#[cfg(test)]
 /// All the lists' text into one rule list (JSON) and how many rules it has.
 pub fn convert(texts: &[String]) -> (String, usize) {
     convert_with(texts, &[])
 }
 
+#[cfg(test)]
 /// The rules, with blocking left off on the sites in `off` (and their subdomains): one rule at the very
 /// end tells WebKit to forget every rule before it on those sites' pages.
 pub fn convert_with(texts: &[String], off: &[String]) -> (String, usize) {
@@ -607,6 +609,7 @@ fn convert_lists(texts: &[String]) -> Parts {
     (blocks, hides, exceptions, important)
 }
 
+#[cfg(test)]
 /// Fetch the lists that are missing or old, into the cache; returns each list's text, and whether any changed.
 pub fn fetch_lists(max_age: Duration) -> (Vec<String>, bool) {
     let all = chosen(&[], &[], &[]);
@@ -753,6 +756,7 @@ pub struct Scriptlet {
     pub args: Vec<String>,
 }
 
+#[cfg(test)]
 /// The `##+js(...)` rules of the lists (in LISTS order) that scriptlets.js can run, with the lists'
 /// exceptions (`#@#+js(...)`) taken out. Rules for every site are left out: too broad to run blind.
 pub fn scriptlet_rules(texts: &[String]) -> Vec<Scriptlet> {
@@ -811,6 +815,7 @@ pub fn scriptlet_rules_t(texts: &[(bool, String)]) -> Vec<Scriptlet> {
     rules
 }
 
+#[cfg(test)]
 /// The scripts to run, in order: for each site, a few lines that leave its rules for the runner (WebKit
 /// matches it by the patterns); then the runner, on every page, which holds the scriptlets once and
 /// runs what was left for it (and the "example.*" rules, checking the site itself). What is left is

@@ -2,10 +2,8 @@
 //! tabs closed lately to bring back, duplicates closed in one go; and tabs put to sleep when they
 //! have not been looked at for a while (nothing of them runs until they are shown again).
 
-use crate::engine::Cmd;
 use crate::{icons, now_secs, quick, web, Browser};
 use gpui::{div, img, prelude::*, px, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, ObjectFit, SharedString};
-use std::time::Duration;
 
 impl Browser {
     pub fn open_overview(&mut self, cx: &mut Context<Self>) {

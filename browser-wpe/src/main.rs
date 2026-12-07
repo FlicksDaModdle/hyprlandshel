@@ -50,9 +50,9 @@ mod dragcard;
 use engine::{Cmd, Engine, Ev, SelectItem};
 use futures::StreamExt;
 use gpui::{AnyWindowHandle, 
-    canvas, div, img, prelude::*, px, rgb, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Entity, FocusHandle,
+    canvas, div, img, prelude::*, px, rgb, App, Application, Bounds, ClickEvent, Context, CursorStyle, Entity, FocusHandle,
     FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage,
-    ScrollWheelEvent, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions,
+    ScrollWheelEvent, SharedString, Window,
 };
 use hyprshell_gpui_kit::{
     icons,
@@ -429,8 +429,6 @@ struct Browser {
     rail_small: bool,
     toast: Option<String>,
     win: gpui::AnyWindowHandle,
-    pressed: u32,
-    clicks: (u32, std::time::Instant),
     want_page: bool,
     want_dialog: bool,
     media_said: bool,
@@ -999,8 +997,6 @@ impl Browser {
             rail_small: load_settings().1,
             toast: None,
             win: window.window_handle(),
-            pressed: 0,
-            clicks: (0, std::time::Instant::now()),
             want_page: false,
             want_dialog: false,
             media_said: false,
@@ -2014,7 +2010,7 @@ impl Browser {
             let win = self.win;
             let _ = cx.update_window(win, move |_, w, _| {
                 for i in ready {
-                    w.drop_image(i);
+                    let _ = w.drop_image(i);
                 }
             });
         }
@@ -2046,19 +2042,6 @@ impl Browser {
         }
         let _ = std::fs::remove_file(remote::socket_path());
         exit_soon(cx.background_executor());
-    }
-
-    /// Closing: what is kept is written, then the browser goes at once. Taking WebKit and its processes
-    /// down in order took seconds with a few pages open, the window waiting all that time; its web
-    /// and network processes end by themselves when this one has gone.
-    fn quit_now(&self) -> ! {
-        if std::env::var("BROWSER_DEBUG").is_ok() {
-            eprintln!("quit at {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
-        }
-        self.save();
-        save_history(&self.history);
-        let _ = std::fs::remove_file(remote::socket_path());
-        exit_now()
     }
 
     fn say(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -3307,21 +3290,7 @@ impl Browser {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.pinned = !t.pinned;
         }
-        // Pinned tabs come first, in the order they were pinned.
-        let pins: Vec<Tab> = {
-            let mut p = vec![];
-            let mut i = 0;
-            while i < self.tabs.len() {
-                if self.tabs[i].pinned && i >= p.len() + 0 && false {
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            let _ = &mut p;
-            p
-        };
-        let _ = pins;
+        // Pinned tabs come first, each kept in its order (the sort is stable).
         self.tabs.sort_by_key(|t| !t.pinned);
         self.menu = None;
         self.save();
@@ -3401,12 +3370,6 @@ impl Browser {
         // The Arc style is always a sidebar.
         self.layout = if self.style == Style::Arc { Layout::Side } else { l };
         self.gear = false;
-        save_settings(self.layout, self.rail_small, self.style);
-        cx.notify();
-    }
-
-    fn fold(&mut self, cx: &mut Context<Self>) {
-        self.rail_small = !self.rail_small;
         save_settings(self.layout, self.rail_small, self.style);
         cx.notify();
     }

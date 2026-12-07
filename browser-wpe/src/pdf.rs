@@ -187,7 +187,6 @@ impl Browser {
         cx.subscribe(&find, move |b: &mut Browser, _i, ev: &InputEvent, cx| match ev {
             InputEvent::Change => b.pdf_search(id, cx),
             InputEvent::Enter => b.pdf_step(id, 1, cx),
-            _ => {}
         })
         .detach();
         self.pdfs.insert(

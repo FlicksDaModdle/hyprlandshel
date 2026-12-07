@@ -158,13 +158,6 @@ impl Bookmarks {
         self.save();
     }
 
-    pub fn remove_at(&mut self, index: usize) {
-        if index < self.items.len() {
-            self.items.remove(index);
-            self.save();
-        }
-    }
-
     /// Move an item one place earlier or later among those in its folder.
     pub fn nudge(&mut self, index: usize, later: bool) {
         let Some(me) = self.items.get(index) else { return };
